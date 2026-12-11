@@ -1,5 +1,50 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
 import { getActivePreviewPort, sanitizeSandboxSessionId } from './previewRuntime';
+
+function resolveChromiumExecutablePath(): string | undefined {
+  try {
+    const defaultPath = chromium.executablePath();
+    if (defaultPath && fs.existsSync(defaultPath)) {
+      return defaultPath;
+    }
+  } catch {
+    // ignore default lookup failure
+  }
+
+  const staticCandidates = [
+    process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+    '/ms-playwright/chrome-headless-shell-linux64/chrome-headless-shell',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome',
+  ].filter((p): p is string => Boolean(p && p.trim()));
+
+  for (const candidate of staticCandidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+
+  // Scan /ms-playwright for any installed headless shell or chromium revision
+  const msRoot = process.env.PLAYWRIGHT_BROWSERS_PATH || '/ms-playwright';
+  try {
+    if (fs.existsSync(msRoot)) {
+      const entries = fs.readdirSync(msRoot);
+      for (const entry of entries) {
+        const headlessBin = path.join(msRoot, entry, 'chrome-headless-shell-linux64', 'chrome-headless-shell');
+        if (fs.existsSync(headlessBin)) return headlessBin;
+        const chromeBin = path.join(msRoot, entry, 'chrome-linux64', 'chrome');
+        if (fs.existsSync(chromeBin)) return chromeBin;
+      }
+    }
+  } catch {
+    // ignore directory scan errors
+  }
+
+  return undefined;
+}
 
 export type VisualViewportMode = 'desktop' | 'mobile' | 'both';
 export type VisualSingleViewport = 'desktop' | 'mobile';
@@ -104,9 +149,11 @@ async function getBrowserInstance(): Promise<Browser> {
     return sharedBrowser;
   }
   if (!browserLaunchPromise) {
+    const executablePath = resolveChromiumExecutablePath();
     browserLaunchPromise = chromium
       .launch({
         headless: true,
+        ...(executablePath ? { executablePath } : {}),
         args: [
           '--no-sandbox',
           '--disable-setuid-sandbox',
