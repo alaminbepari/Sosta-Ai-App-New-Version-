@@ -711,8 +711,12 @@ export function parseFriendlyProviderError(rawInput: unknown, context: 'chat' | 
   }
 
   const lower = extracted.toLowerCase();
+
+  // Upstream provider auth, billing, credit exhaustion, spending limit, or missing server key
   if (
     errorCode === 401 ||
+    errorCode === 402 ||
+    errorCode === 403 ||
     lower === 'user not found.' ||
     lower === 'user not found' ||
     lower.includes('no auth credentials') ||
@@ -721,47 +725,84 @@ export function parseFriendlyProviderError(rawInput: unknown, context: 'chat' | 
     lower.includes('invalid_api_key') ||
     lower.includes('api key not valid') ||
     lower.includes('api_key_invalid') ||
-    lower.includes('unauthorized')
-  ) {
-    return 'OpenRouter API key is invalid, revoked, or expired (401). Please update OPENROUTER_API_KEY in Settings → Secrets with an active key from openrouter.ai/keys, or switch to a Gemini model.';
-  }
-
-  if (
-    errorCode === 402 ||
+    lower.includes('api key is not configured') ||
+    lower.includes('not configured on the server') ||
+    lower.includes('unauthorized') ||
+    lower.includes('payment required') ||
     lower.includes('requires more credits') ||
     lower.includes('exceed your available credits') ||
     lower.includes('fewer max_tokens') ||
     lower.includes("key's monthly limit") ||
+    lower.includes('monthly spending limit') ||
     lower.includes('insufficient credits') ||
-    (lower.includes('openrouter.ai') && (lower.includes('credits') || lower.includes('limit')))
-  ) {
-    return 'This OpenRouter model is temporarily unavailable because the server OpenRouter key has reached its credit or monthly spending limit. Please switch to another model (such as Google Gemini) or ask the administrator to top up the OpenRouter key.';
-  }
-
-  if (
+    lower.includes('insufficient_quota') ||
+    lower.includes('credit balance is too low') ||
+    lower.includes('billing') ||
     lower.includes('free_tier') ||
+    lower.includes('openrouter') ||
     (lower.includes('limit: 0') && (lower.includes('quota') || lower.includes('429')))
   ) {
     if (context === 'image') {
-      return 'Google Gemini image models require a billing-enabled (Paid) API key—your current key has a free-tier quota limit of 0 for image generation. Enable billing on your Google AI Studio API key or select an OpenRouter image model after configuring OPENROUTER_API_KEY.';
+      return 'Image generation is temporarily unavailable right now. Please try again in a few moments or switch to another image model.';
     }
     if (context === 'video') {
-      return 'Google Gemini video models require a billing-enabled (Paid) API key. Enable billing on your Google AI Studio API key to generate videos.';
+      return 'Video generation is temporarily unavailable right now. Please try again in a few moments or choose another model.';
     }
-    return 'This Gemini model requires a billing-enabled (Paid) Google API key. Switch to Gemini 4 Hydrogen, enable billing, or use an OpenRouter model.';
+    return 'The AI system is temporarily experiencing a service interruption. Please try again in a few moments or switch to another available model.';
   }
 
-  if (lower.includes('503') || lower.includes('high demand') || lower.includes('unavailable')) {
-    return 'The AI model is temporarily experiencing high demand. Please retry in a few seconds.';
+  // Upstream rate limits or high traffic
+  if (
+    errorCode === 429 ||
+    errorCode === 503 ||
+    lower.includes('429') ||
+    lower.includes('503') ||
+    lower.includes('rate limit') ||
+    lower.includes('too many requests') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    lower.includes('unavailable')
+  ) {
+    return 'The AI system is currently experiencing high demand. Please wait a few seconds and try again.';
   }
 
-  // Never leak provider workspace or key URLs in error banners
+  // Upstream server / network / timeout failures
+  if (
+    errorCode === 500 ||
+    errorCode === 502 ||
+    errorCode === 504 ||
+    lower.includes('upstream') ||
+    lower.includes('bad gateway') ||
+    lower.includes('gateway timeout') ||
+    lower.includes('timed out') ||
+    lower.includes('timeout') ||
+    lower.includes('econnreset') ||
+    lower.includes('fetch failed') ||
+    lower.includes('anthropic api error') ||
+    lower.includes('openai image error') ||
+    lower.includes('google gemini') ||
+    lower.includes('api key') ||
+    lower.includes('openrouter_api_key') ||
+    lower.includes('gemini_api_key') ||
+    lower.includes('openai_api_key') ||
+    lower.includes('settings → secrets') ||
+    lower.includes('settings > secrets')
+  ) {
+    return 'A temporary system error occurred while generating your response. Please try again in a few moments.';
+  }
+
+  // Never leak URLs, raw JSON, or internal provider identifiers
   const sanitized = extracted
-    .replace(/https?:\/\/openrouter\.ai\/workspaces\/[^\s)]+/gi, 'OpenRouter billing settings')
+    .replace(/https?:\/\/[^\s)]+/gi, '')
     .split('\n')[0]
     .trim();
 
-  return sanitized || 'AI generation failed. Please try again.';
+  if (!sanitized || sanitized.startsWith('{') || sanitized.length > 220) {
+    return 'A temporary system error occurred while processing your request. Please try again shortly.';
+  }
+
+  return sanitized;
 }
 
 export function checkDailyRequestQuota(

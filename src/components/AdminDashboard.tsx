@@ -8,6 +8,9 @@ import {
 import { CustomSelectDropdown } from './CustomSelectDropdown';
 import { AdminModelsCatalog } from './AdminModelsCatalog';
 import { AdminModelHub } from './AdminModelHub';
+import { AdminTrioAgentPanel } from './AdminTrioAgentPanel';
+import { AdminMcpPanel } from './AdminMcpPanel';
+import { AdminMotionVideoPanel } from './AdminMotionVideoPanel';
 import { AdminLiveModelPicker, type LiveModelSuggestionItem } from './AdminLiveModelPicker';
 import {
   CREDITS_PER_USD,
@@ -16,14 +19,26 @@ import {
   getRetailMultiplierForMargin,
 } from '../../shared/billingLogic';
 import {
+  getPlanTotalDailyChat,
+  getPlanTotalWeeklyChat,
+  parsePlanQuotaLimits,
+  type PlanQuotaLimits,
+} from '../../shared/quotaPolicy';
+import {
   classifyModelProviderFamily,
   DEFAULT_PROVIDER_FAMILY_VISIBILITY,
   getProviderFamilyMeta,
+  parseProviderFamilyBranding,
   parseProviderFamilyVisibility,
+  setGlobalProviderFamilyBranding,
   type AdminModelGroupId,
   type AIProviderFamilyId,
+  type ProviderFamilyBrandingMap,
+  type ProviderFamilyBrandOverride,
   type ProviderFamilyVisibilityMap,
 } from '../lib/providerFamilyUtils';
+import { processLogoImageFile } from '../lib/logoUploadUtils';
+import { ProviderBrandLogo } from './ProviderBrandLogo';
 import {
   Activity,
   ArrowLeft,
@@ -37,6 +52,7 @@ import {
   CreditCard,
   DollarSign,
   Download,
+  Film,
   History,
   KeyRound,
   Layers,
@@ -46,6 +62,7 @@ import {
   Moon,
   Pencil,
   Percent,
+  Plug,
   PlugZap,
   Plus,
   RefreshCw,
@@ -57,8 +74,10 @@ import {
   Sun,
   Tag,
   Trash2,
+  Upload,
   Users,
   Wifi,
+  Workflow,
   X,
   XCircle,
 } from 'lucide-react';
@@ -154,7 +173,11 @@ type AdminTab =
   | 'providers'
   | 'model-hub'
   | 'models'
+  | 'trio-agent'
+  | 'motion-video'
+  | 'mcp'
   | 'plans'
+  | 'payment-gateways'
   | 'financials'
   | 'usage'
   | 'settings';
@@ -227,6 +250,8 @@ export function AdminDashboard({
   const [models, setModels] = useState<AIModelRecord[]>([]);
   const [providerFamilyVisibility, setProviderFamilyVisibility] =
     useState<ProviderFamilyVisibilityMap>(DEFAULT_PROVIDER_FAMILY_VISIBILITY);
+  const [providerFamilyBranding, setProviderFamilyBranding] =
+    useState<ProviderFamilyBrandingMap>({});
   const [togglingFamilyId, setTogglingFamilyId] = useState<string | null>(null);
   const [togglingModelId, setTogglingModelId] = useState<string | null>(null);
   const [showAddModel, setShowAddModel] = useState(false);
@@ -238,6 +263,7 @@ export function AdminDashboard({
     modelKey: '',
     displayName: '',
     description: '',
+    logoUrl: '',
     capabilities: ['chat', 'writing', 'coding'] as ModelCapability[],
     creditCostBase: 0,
     creditCostPer1kTokens: 450,
@@ -360,6 +386,9 @@ export function AdminDashboard({
         const [mRes, pRes] = await Promise.all([api.adminModels(), api.adminProviders()]);
         setModels(mRes.models);
         setProviderFamilyVisibility(parseProviderFamilyVisibility(mRes.providerFamilyVisibility));
+        const parsedBranding = parseProviderFamilyBranding(mRes.providerFamilyBranding);
+        setProviderFamilyBranding(parsedBranding);
+        setGlobalProviderFamilyBranding(parsedBranding);
         setProviders(pRes.providers);
       } else if (tab === 'plans') {
         const [pRes, mRes] = await Promise.all([api.adminPlans(), api.adminModels()]);
@@ -371,7 +400,7 @@ export function AdminDashboard({
           setAdminBdtRate(pRes.bdtRate);
         }
         setModels(mRes.models);
-      } else if (tab === 'financials') {
+      } else if (tab === 'payment-gateways' || tab === 'financials') {
         const res = await api.adminFinancials();
         setPayments(res.payments);
         setSubscriptions(res.subscriptions);
@@ -727,12 +756,30 @@ export function AdminDashboard({
     }
   };
 
+  const handleSaveProviderBranding = async (
+    familyId: AIProviderFamilyId,
+    payload: ProviderFamilyBrandOverride & { reset?: boolean }
+  ) => {
+    const res = await api.adminUpdateProviderFamilyBranding(familyId, payload);
+    const parsedBranding = parseProviderFamilyBranding(res.providerFamilyBranding);
+    setProviderFamilyBranding(parsedBranding);
+    setGlobalProviderFamilyBranding(parsedBranding);
+    const meta = getProviderFamilyMeta(familyId, parsedBranding);
+    flashNotice(
+      payload.reset
+        ? `Restored default branding for ${meta.label}.`
+        : `Saved brand identity for ${meta.label} — live across the app.`
+    );
+    onCatalogUpdated();
+  };
+
   const handleSelectLiveSuggestion = (item: LiveModelSuggestionItem) => {
     setNewModel({
       providerId: item.providerId || 'prov-openrouter',
       modelKey: item.modelKey,
       displayName: item.displayName,
       description: item.description,
+      logoUrl: '',
       capabilities: item.capabilities.length > 0 ? item.capabilities : (['chat'] as ModelCapability[]),
       creditCostBase: item.creditCostBase,
       creditCostPer1kTokens: item.creditCostPer1kTokens,
@@ -790,6 +837,7 @@ export function AdminDashboard({
     try {
       const res = await api.adminCreateModel({
         ...newModel,
+        logoUrl: newModel.logoUrl.trim() || null,
         capabilities:
           newModel.capabilities.length > 0 ? newModel.capabilities : (['chat'] as ModelCapability[]),
         isActive: true,
@@ -805,6 +853,7 @@ export function AdminDashboard({
         modelKey: '',
         displayName: '',
         description: '',
+        logoUrl: '',
         capabilities: ['chat', 'writing', 'coding'],
       });
       flashNotice(
@@ -830,6 +879,7 @@ export function AdminDashboard({
         modelKey: editingModel.modelKey.trim(),
         displayName: editingModel.displayName.trim(),
         description: editingModel.description.trim(),
+        logoUrl: editingModel.logoUrl?.trim() ? editingModel.logoUrl.trim() : null,
         capabilities:
           editingModel.capabilities.length > 0 ? editingModel.capabilities : ['chat'],
         creditCostBase: Number(editingModel.creditCostBase),
@@ -924,6 +974,11 @@ export function AdminDashboard({
         .split('\n')
         .map((line) => line.trim())
         .filter(Boolean);
+      const normalizedQuotas = parsePlanQuotaLimits(
+        editingPlan.quotaLimits,
+        editingPlan.slug,
+        editingPlan.tierLevel
+      );
       await api.adminUpdatePlan(editingPlan.id, {
         name: editingPlan.name.trim(),
         targetAudience: editingPlan.targetAudience.trim(),
@@ -934,10 +989,11 @@ export function AdminDashboard({
         maxInputTokens: Number(editingPlan.maxInputTokens),
         maxOutputTokens: Number(editingPlan.maxOutputTokens),
         maxFileSizeMb: Number(editingPlan.maxFileSizeMb),
-        dailyRequestLimit: Number(editingPlan.dailyRequestLimit),
+        dailyRequestLimit: getPlanTotalDailyChat(normalizedQuotas),
         allowedModelIds:
           editingPlan.allowedModelIds.length > 0 ? editingPlan.allowedModelIds : ['*'],
         features,
+        quotaLimits: normalizedQuotas,
         isActive: editingPlan.isActive,
       });
       setEditingPlan(null);
@@ -1164,7 +1220,11 @@ export function AdminDashboard({
     { id: 'providers', group: 'AI Router', label: 'AI Providers', icon: Server },
     { id: 'model-hub', group: 'AI Router', label: 'API & Model Hub', icon: PlugZap },
     { id: 'models', group: 'AI Router', label: 'AI Models & Pricing', icon: Cpu },
+    { id: 'trio-agent', group: 'AI Router', label: 'Trio Agent', icon: Workflow },
+    { id: 'motion-video', group: 'AI Router', label: 'Motion Video', icon: Film },
+    { id: 'mcp', group: 'AI Router', label: 'MCP Connectors', icon: Plug },
     { id: 'plans', group: 'Subscriptions', label: 'Subscription Plans', icon: Layers },
+    { id: 'payment-gateways', group: 'Financials', label: 'Payment Gateway', icon: CreditCard },
     { id: 'financials', group: 'Financials', label: 'Payments & Revenue', icon: DollarSign },
     { id: 'usage', group: 'Telemetry', label: 'Usage & API Costs', icon: Activity },
     { id: 'settings', group: 'System', label: 'Settings & Audit Logs', icon: Settings },
@@ -2195,6 +2255,33 @@ export function AdminDashboard({
               />
             )}
 
+            {/* TRIO AGENT CONTROL TAB */}
+            {tab === 'trio-agent' && (
+              <AdminTrioAgentPanel
+                onSaved={(msg) => {
+                  flashNotice(msg);
+                }}
+              />
+            )}
+
+            {/* AI MOTION VIDEO STUDIO CONTROL TAB */}
+            {tab === 'motion-video' && (
+              <AdminMotionVideoPanel
+                onSaved={(msg) => {
+                  flashNotice(msg);
+                }}
+              />
+            )}
+
+            {/* MCP CONNECTORS CONTROL TAB */}
+            {tab === 'mcp' && (
+              <AdminMcpPanel
+                onSaved={(msg) => {
+                  flashNotice(msg);
+                }}
+              />
+            )}
+
             {/* MODELS TAB */}
             {tab === 'models' && (
               <div className="space-y-5">
@@ -2288,15 +2375,82 @@ export function AdminDashboard({
                       </div>
                       <div className="md:col-span-3">
                         <label htmlFor="nm-desc" className="block text-xs mb-1 text-slate-500">
-                          Description
+                          Short Description
                         </label>
                         <input
                           id="nm-desc"
                           value={newModel.description}
                           onChange={(e) => setNewModel({ ...newModel, description: e.target.value })}
-                          placeholder="Short capability summary shown in Explore"
+                          placeholder="Short capability summary shown to users"
                           className="w-full rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] px-3 py-2 text-xs"
                         />
+                      </div>
+                      <div className="md:col-span-3">
+                        <label htmlFor="nm-logo" className="block text-xs mb-1 text-slate-500">
+                          Custom Model Logo (Optional — Upload PNG/JPG/WebP or paste HTTPS URL)
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <span className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-[#161C2C] border border-slate-200 dark:border-[#242B3E] flex items-center justify-center shrink-0 overflow-hidden">
+                            <ProviderBrandLogo
+                              family={
+                                classifyModelProviderFamily({
+                                  id: 'new-preview',
+                                  modelKey: newModel.modelKey || 'openai/gpt',
+                                  displayName: newModel.displayName || 'Model',
+                                  capabilities:
+                                    newModel.capabilities.length > 0 ? newModel.capabilities : ['chat'],
+                                }) || 'chatgpt'
+                              }
+                              logoUrl={newModel.logoUrl || null}
+                              size="md"
+                            />
+                          </span>
+                          <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#131826] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1B2234] whitespace-nowrap shrink-0 cursor-pointer">
+                            <Upload className="w-3.5 h-3.5 shrink-0" />
+                            <span>Upload</span>
+                            <input
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp,image/gif"
+                              className="hidden"
+                              onChange={async (e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                if (!file) return;
+                                try {
+                                  const dataUrl = await processLogoImageFile(file);
+                                  setNewModel((prev) => ({ ...prev, logoUrl: dataUrl }));
+                                } catch (err) {
+                                  setError(
+                                    err instanceof Error ? err.message : 'Invalid logo image.'
+                                  );
+                                }
+                              }}
+                            />
+                          </label>
+                          <input
+                            id="nm-logo"
+                            type="text"
+                            value={newModel.logoUrl.startsWith('data:') ? '' : newModel.logoUrl}
+                            onChange={(e) =>
+                              setNewModel({ ...newModel, logoUrl: e.target.value })
+                            }
+                            placeholder={
+                              newModel.logoUrl.startsWith('data:')
+                                ? 'Uploaded custom logo active'
+                                : 'https://example.com/model-icon.png'
+                            }
+                            className="flex-1 min-w-0 rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] px-3 py-1.5 text-xs font-mono"
+                          />
+                          {newModel.logoUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setNewModel({ ...newModel, logoUrl: '' })}
+                              className="h-8 px-2.5 rounded-lg border border-slate-300 dark:border-[#242B3E] text-xs text-slate-500 hover:text-red-600 cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <div>
                         <label htmlFor="nm-base" className="block text-xs mb-1 text-slate-500">
@@ -2334,13 +2488,13 @@ export function AdminDashboard({
                       </div>
                       <div>
                         <label htmlFor="nm-tier" className="block text-xs mb-1 text-slate-500">
-                          Min Plan Tier (0=Free, 2=Pro)
+                          Min Plan Tier (0=Free, 1–2=Student, 3=Dev, 4=Business)
                         </label>
                         <input
                           id="nm-tier"
                           type="number"
                           min={0}
-                          max={3}
+                          max={5}
                           value={newModel.minPlanTier}
                           onChange={(e) =>
                             setNewModel({ ...newModel, minPlanTier: Number(e.target.value) })
@@ -2508,7 +2662,7 @@ export function AdminDashboard({
                       </div>
                       <div className="md:col-span-3">
                         <label htmlFor="em-desc" className="block text-xs mb-1 text-slate-500">
-                          Description
+                          Short Description
                         </label>
                         <input
                           id="em-desc"
@@ -2516,8 +2670,74 @@ export function AdminDashboard({
                           onChange={(e) =>
                             setEditingModel({ ...editingModel, description: e.target.value })
                           }
+                          placeholder="Short summary shown to users in the model switcher"
                           className="w-full rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] px-3 py-2 text-xs"
                         />
+                      </div>
+                      <div className="md:col-span-3">
+                        <label htmlFor="em-logo" className="block text-xs mb-1 text-slate-500">
+                          Custom Model Logo (Optional — Upload PNG/JPG/WebP or paste HTTPS URL)
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <span className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-[#161C2C] border border-slate-200 dark:border-[#242B3E] flex items-center justify-center shrink-0 overflow-hidden">
+                            <ProviderBrandLogo
+                              family={classifyModelProviderFamily(editingModel) || 'chatgpt'}
+                              logoUrl={editingModel.logoUrl}
+                              size="md"
+                            />
+                          </span>
+                          <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#131826] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1B2234] whitespace-nowrap shrink-0 cursor-pointer">
+                            <Upload className="w-3.5 h-3.5 shrink-0" />
+                            <span>Upload Logo</span>
+                            <input
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp,image/gif"
+                              className="hidden"
+                              onChange={async (e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                if (!file) return;
+                                try {
+                                  const dataUrl = await processLogoImageFile(file);
+                                  setEditingModel((prev) =>
+                                    prev ? { ...prev, logoUrl: dataUrl } : prev
+                                  );
+                                } catch (err) {
+                                  setError(
+                                    err instanceof Error ? err.message : 'Invalid logo image.'
+                                  );
+                                }
+                              }}
+                            />
+                          </label>
+                          <input
+                            id="em-logo"
+                            type="text"
+                            value={
+                              editingModel.logoUrl && editingModel.logoUrl.startsWith('data:')
+                                ? ''
+                                : editingModel.logoUrl || ''
+                            }
+                            onChange={(e) =>
+                              setEditingModel({ ...editingModel, logoUrl: e.target.value })
+                            }
+                            placeholder={
+                              editingModel.logoUrl?.startsWith('data:')
+                                ? 'Uploaded custom logo image active'
+                                : 'https://example.com/model-icon.png'
+                            }
+                            className="flex-1 min-w-0 rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] px-3 py-1.5 text-xs font-mono"
+                          />
+                          {editingModel.logoUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setEditingModel({ ...editingModel, logoUrl: null })}
+                              className="h-8 px-2.5 rounded-lg border border-slate-300 dark:border-[#242B3E] text-xs text-slate-500 hover:text-red-600 cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <div>
                         <label htmlFor="em-base" className="block text-xs mb-1 text-slate-500">
@@ -2558,13 +2778,13 @@ export function AdminDashboard({
                       </div>
                       <div>
                         <label htmlFor="em-tier" className="block text-xs mb-1 text-slate-500">
-                          Min Plan Tier (0–3)
+                          Min Plan Tier (0–4)
                         </label>
                         <input
                           id="em-tier"
                           type="number"
                           min={0}
-                          max={3}
+                          max={5}
                           value={editingModel.minPlanTier}
                           onChange={(e) =>
                             setEditingModel({
@@ -2690,12 +2910,14 @@ export function AdminDashboard({
                 <AdminModelsCatalog
                   models={models}
                   providerFamilyVisibility={providerFamilyVisibility}
+                  providerFamilyBranding={providerFamilyBranding}
                   togglingFamilyId={togglingFamilyId}
                   togglingModelId={togglingModelId}
                   confirmDeleteModelId={confirmDeleteModelId}
                   onToggleProviderFamily={(familyId, enabled) =>
                     void handleToggleProviderFamily(familyId, enabled)
                   }
+                  onSaveProviderBranding={handleSaveProviderBranding}
                   onBulkToggleFamilyModels={(groupId, isActive) =>
                     void handleBulkToggleFamilyModels(groupId, isActive)
                   }
@@ -3245,11 +3467,26 @@ export function AdminDashboard({
                             ≈ ৳{bdtMonthly.toLocaleString()} BDT/mo
                           </p>
                         )}
-                        <p className="mt-1 text-xs font-mono text-slate-500 tabular-nums">
-                          {p.monthlyCredits.toLocaleString()} credits · {p.maxFileSizeMb} MB ·{' '}
-                          {p.dailyRequestLimit} req/day
-                        </p>
-                        <p className="mt-1 text-[11px] text-slate-500">
+                        {(() => {
+                          const q = parsePlanQuotaLimits(p.quotaLimits, p.slug, p.tierLevel);
+                          return (
+                            <div className="mt-2 space-y-1 text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                              <p>
+                                Chat: {getPlanTotalDailyChat(q)}/day · {getPlanTotalWeeklyChat(q)}/wk
+                              </p>
+                              <p>
+                                Images: {q.dailyImages}/d · {q.weeklyImages}/w · {q.monthlyImages}/mo
+                              </p>
+                              <p>
+                                Video: {q.monthlyVideos}/mo · Trio: {q.monthlyTrio}/mo
+                              </p>
+                              <p className="text-emerald-600 dark:text-emerald-400">
+                                Fair-Use Cap: ${(q.fairUseMaxMonthlyApiCostUsd ?? 0).toFixed(2)}/mo · {p.maxFileSizeMb} MB
+                              </p>
+                            </div>
+                          );
+                        })()}
+                        <p className="mt-1.5 text-[11px] text-slate-500">
                           Tier {p.tierLevel} ·{' '}
                           {p.allowedModelIds.includes('*')
                             ? 'All models'
@@ -3264,6 +3501,7 @@ export function AdminDashboard({
                               ...p,
                               allowedModelIds: [...p.allowedModelIds],
                               features: [...p.features],
+                              quotaLimits: parsePlanQuotaLimits(p.quotaLimits, p.slug, p.tierLevel),
                             });
                             setEditingPlanFeaturesText(p.features.join('\n'));
                             setShowAddPlan(false);
@@ -3496,6 +3734,231 @@ export function AdminDashboard({
                       </div>
                     </div>
 
+                    {/* 3-Layer Daily / Weekly / Monthly Quota Editor */}
+                    {(() => {
+                      const q = parsePlanQuotaLimits(
+                        editingPlan.quotaLimits,
+                        editingPlan.slug,
+                        editingPlan.tierLevel
+                      );
+                      const updateQuotaField = (key: keyof PlanQuotaLimits, value: number) => {
+                        const safeVal = Number.isFinite(value) ? Math.max(0, value) : 0;
+                        const nextQuotas: PlanQuotaLimits = { ...q, [key]: safeVal };
+                        setEditingPlan({
+                          ...editingPlan,
+                          quotaLimits: nextQuotas,
+                          dailyRequestLimit: getPlanTotalDailyChat(nextQuotas),
+                        });
+                      };
+
+                      return (
+                        <div className="pt-3 border-t border-slate-200 dark:border-[#1E2436] space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <h3 className="font-display text-xs font-semibold text-slate-900 dark:text-white">
+                                3-Layer Quotas (Daily Burst · Weekly Auto-Reset · Monthly Caps)
+                              </h3>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                Controls user chat, image, video, and Trio Agent limits plus the silent
+                                backend monthly API spend ceiling.
+                              </p>
+                            </div>
+                            <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                              Total Chat: {getPlanTotalDailyChat(q)}/day · {getPlanTotalWeeklyChat(q)}/wk
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+                            <div>
+                              <label htmlFor="eq-dfast" className="block text-[11px] mb-1 text-slate-500">
+                                Daily Fast Chat
+                              </label>
+                              <input
+                                id="eq-dfast"
+                                type="number"
+                                min={0}
+                                value={q.dailyFastChat}
+                                onChange={(e) => updateQuotaField('dailyFastChat', Number(e.target.value))}
+                                className="w-full rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] px-2.5 py-1.5 text-xs font-mono"
+                              />
+                            </div>
+                            <div>
+                              <label htmlFor="eq-dsmart" className="block text-[11px] mb-1 text-slate-500">
+                                Daily Smart Chat
+                              </label>
+                              <input
+                                id="eq-dsmart"
+                                type="number"
+                                min={0}
+                                value={q.dailySmartChat}
+                                onChange={(e) => updateQuotaField('dailySmartChat', Number(e.target.value))}
+                                className="w-full rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] px-2.5 py-1.5 text-xs font-mono"
+                              />
+                            </div>
+                            <div>
+                              <label htmlFor="eq-dflag" className="block text-[11px] mb-1 text-slate-500">
+                                Daily Flagship Chat
+                              </label>
+                              <input
+                                id="eq-dflag"
+                                type="number"
+                                min={0}
+                                value={q.dailyFlagshipChat}
+                                onChange={(e) => updateQuotaField('dailyFlagshipChat', Number(e.target.value))}
+                                className="w-full rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] px-2.5 py-1.5 text-xs font-mono"
+                              />
+                            </div>
+                            <div>
+                              <label htmlFor="eq-fairuse" className="block text-[11px] mb-1 text-emerald-600 dark:text-emerald-400 font-medium">
+                                Silent Fair-Use Cap ($/mo)
+                              </label>
+                              <input
+                                id="eq-fairuse"
+                                type="number"
+                                min={0}
+                                step="0.05"
+                                value={q.fairUseMaxMonthlyApiCostUsd}
+                                onChange={(e) =>
+                                  updateQuotaField('fairUseMaxMonthlyApiCostUsd', Number(e.target.value))
+                                }
+                                className="w-full rounded-lg border border-emerald-400/60 dark:border-emerald-500/40 bg-white dark:bg-[#0B0E17] px-2.5 py-1.5 text-xs font-mono"
+                              />
+                            </div>
+
+                            <div>
+                              <label htmlFor="eq-wfast" className="block text-[11px] mb-1 text-slate-500">
+                                Weekly Fast Pool
+                              </label>
+                              <input
+                                id="eq-wfast"
+                                type="number"
+                                min={0}
+                                value={q.weeklyFastChat}
+                                onChange={(e) => updateQuotaField('weeklyFastChat', Number(e.target.value))}
+                                className="w-full rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] px-2.5 py-1.5 text-xs font-mono"
+                              />
+                            </div>
+                            <div>
+                              <label htmlFor="eq-wsmart" className="block text-[11px] mb-1 text-slate-500">
+                                Weekly Smart Pool
+                              </label>
+                              <input
+                                id="eq-wsmart"
+                                type="number"
+                                min={0}
+                                value={q.weeklySmartChat}
+                                onChange={(e) => updateQuotaField('weeklySmartChat', Number(e.target.value))}
+                                className="w-full rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] px-2.5 py-1.5 text-xs font-mono"
+                              />
+                            </div>
+                            <div>
+                              <label htmlFor="eq-wflag" className="block text-[11px] mb-1 text-slate-500">
+                                Weekly Flagship Pool
+                              </label>
+                              <input
+                                id="eq-wflag"
+                                type="number"
+                                min={0}
+                                value={q.weeklyFlagshipChat}
+                                onChange={(e) => updateQuotaField('weeklyFlagshipChat', Number(e.target.value))}
+                                className="w-full rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] px-2.5 py-1.5 text-xs font-mono"
+                              />
+                            </div>
+                            <div>
+                              <label htmlFor="eq-dimg" className="block text-[11px] mb-1 text-slate-500">
+                                Daily Images
+                              </label>
+                              <input
+                                id="eq-dimg"
+                                type="number"
+                                min={0}
+                                value={q.dailyImages}
+                                onChange={(e) => updateQuotaField('dailyImages', Number(e.target.value))}
+                                className="w-full rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] px-2.5 py-1.5 text-xs font-mono"
+                              />
+                            </div>
+
+                            <div>
+                              <label htmlFor="eq-wimg" className="block text-[11px] mb-1 text-slate-500">
+                                Weekly Images
+                              </label>
+                              <input
+                                id="eq-wimg"
+                                type="number"
+                                min={0}
+                                value={q.weeklyImages}
+                                onChange={(e) => updateQuotaField('weeklyImages', Number(e.target.value))}
+                                className="w-full rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] px-2.5 py-1.5 text-xs font-mono"
+                              />
+                            </div>
+                            <div>
+                              <label htmlFor="eq-mimg" className="block text-[11px] mb-1 text-slate-500">
+                                Monthly Images
+                              </label>
+                              <input
+                                id="eq-mimg"
+                                type="number"
+                                min={0}
+                                value={q.monthlyImages}
+                                onChange={(e) => updateQuotaField('monthlyImages', Number(e.target.value))}
+                                className="w-full rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] px-2.5 py-1.5 text-xs font-mono"
+                              />
+                            </div>
+                            <div>
+                              <label htmlFor="eq-wvid" className="block text-[11px] mb-1 text-slate-500">
+                                Weekly / Monthly Videos
+                              </label>
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <input
+                                  id="eq-wvid"
+                                  type="number"
+                                  min={0}
+                                  title="Weekly Videos"
+                                  value={q.weeklyVideos}
+                                  onChange={(e) => updateQuotaField('weeklyVideos', Number(e.target.value))}
+                                  className="w-full rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] px-2 py-1.5 text-xs font-mono"
+                                />
+                                <input
+                                  id="eq-mvid"
+                                  type="number"
+                                  min={0}
+                                  title="Monthly Videos"
+                                  value={q.monthlyVideos}
+                                  onChange={(e) => updateQuotaField('monthlyVideos', Number(e.target.value))}
+                                  className="w-full rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] px-2 py-1.5 text-xs font-mono"
+                                />
+                              </div>
+                            </div>
+                            <div>
+                              <label htmlFor="eq-wtrio" className="block text-[11px] mb-1 text-slate-500">
+                                Weekly / Monthly Trio
+                              </label>
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <input
+                                  id="eq-wtrio"
+                                  type="number"
+                                  min={0}
+                                  title="Weekly Trio Projects"
+                                  value={q.weeklyTrio}
+                                  onChange={(e) => updateQuotaField('weeklyTrio', Number(e.target.value))}
+                                  className="w-full rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] px-2 py-1.5 text-xs font-mono"
+                                />
+                                <input
+                                  id="eq-mtrio"
+                                  type="number"
+                                  min={0}
+                                  title="Monthly Trio Projects"
+                                  value={q.monthlyTrio}
+                                  onChange={(e) => updateQuotaField('monthlyTrio', Number(e.target.value))}
+                                  className="w-full rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] px-2 py-1.5 text-xs font-mono"
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+
                     <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-[#1E2436]">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <label className="inline-flex items-center gap-2 text-xs font-medium">
@@ -3573,23 +4036,64 @@ export function AdminDashboard({
               );
             })()}
 
-            {/* FINANCIALS TAB */}
-            {tab === 'financials' && (() => {
+            {/* PAYMENT GATEWAY TAB (Dedicated Manual + Automated Gateway Hub) */}
+            {tab === 'payment-gateways' && (() => {
               const pendingManualCount = payments.filter(
                 (p) => p.gateway === 'manual' && p.status === 'pending'
               ).length;
-              const filteredPayments = payments.filter((p) =>
-                paymentFilter === 'all' ? true : p.status === paymentFilter
-              );
               const bkashConfigured =
                 manualPaymentConfig.bkashEnabled && manualPaymentConfig.bkashNumber.trim().length > 0;
               const nagadConfigured =
                 manualPaymentConfig.nagadEnabled && manualPaymentConfig.nagadNumber.trim().length > 0;
               const anyManualReady =
                 manualPaymentConfig.enabled && (bkashConfigured || nagadConfigured);
+              const activeAutoCount = [
+                automatedGatewayConfig.stripe,
+                automatedGatewayConfig.sslcommerz,
+                automatedGatewayConfig.bkash,
+              ].filter(Boolean).length;
 
               return (
-                <div className="space-y-6">
+                <div data-testid="admin-payment-gateways-panel" className="space-y-6">
+                  {/* Top Gateway Overview Header */}
+                  <div className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div className="flex items-start gap-3">
+                      <div className="w-10 h-10 rounded-lg bg-[#4F6BFF]/10 text-[#4F6BFF] inline-flex items-center justify-center shrink-0">
+                        <CreditCard className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h2 className="font-display text-base font-semibold text-slate-950 dark:text-white">
+                          Payment Gateway Center
+                        </h2>
+                        <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400 max-w-2xl">
+                          Manage live Manual bKash/Nagad checkout today and enable Automated Gateways (SSLCommerz, bKash PGW, Stripe) whenever you are ready.
+                        </p>
+                        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                          <span className={anyManualReady ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : 'text-amber-600 dark:text-amber-400 font-semibold'}>
+                            Manual: {anyManualReady ? 'Live (bKash/Nagad)' : 'Needs Number'}
+                          </span>
+                          <span className="text-slate-300 dark:text-slate-700">·</span>
+                          <span>Auto Gateways: {activeAutoCount}/3 Active</span>
+                          <span className="text-slate-300 dark:text-slate-700">·</span>
+                          <span>Rate: $1 = ৳{manualPaymentConfig.bdtRate || DEFAULT_MANUAL_BDT_RATE}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setTab('financials')}
+                      className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-[#242B3E] bg-slate-50 dark:bg-[#0D1018] hover:bg-slate-100 dark:hover:bg-[#171C2C] text-xs font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap shrink-0 transition-colors"
+                    >
+                      <Clock className="w-3.5 h-3.5 text-[#4F6BFF]" />
+                      <span>
+                        {pendingManualCount > 0
+                          ? `Review ${pendingManualCount} Pending Payment${pendingManualCount > 1 ? 's' : ''}`
+                          : 'View Payment Ledger'}
+                      </span>
+                    </button>
+                  </div>
+
                   {/* Manual bKash & Nagad Gateway Configuration */}
                   <form
                     onSubmit={handleSaveManualPaymentConfig}
@@ -3602,18 +4106,19 @@ export function AdminDashboard({
                         </div>
                         <div>
                           <div className="flex items-center gap-2">
-                            <h2 className="font-display text-sm font-semibold">
-                              Manual bKash & Nagad Gateway
-                            </h2>
+                            <h3 className="font-display text-sm font-semibold">
+                              Manual bKash &amp; Nagad Gateway (Active Now)
+                            </h3>
                             <span
-                              className={`px-2 py-0.5 rounded text-[11px] font-medium ${
+                              className={`text-[11px] font-mono font-medium ${
                                 !manualPaymentConfig.enabled
-                                  ? 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+                                  ? 'text-slate-500'
                                   : anyManualReady
-                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                                    : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-amber-600 dark:text-amber-400'
                               }`}
                             >
+                              ·{' '}
                               {!manualPaymentConfig.enabled
                                 ? 'Disabled'
                                 : anyManualReady
@@ -3622,7 +4127,7 @@ export function AdminDashboard({
                             </span>
                           </div>
                           <p className="text-xs text-slate-500 dark:text-slate-400">
-                            Set your bKash/Nagad receiving numbers and USD to BDT rate. Approve submitted TrxIDs below to auto-activate plans.
+                            When users click Purchase on any package, a bKash/Nagad popup opens with these receiver numbers and exact BDT price.
                           </p>
                         </div>
                       </div>
@@ -3833,8 +4338,8 @@ export function AdminDashboard({
                             }
                             className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0D1018] text-xs font-mono"
                           />
-                          <p className="mt-1 text-[11px] text-slate-500">
-                            Example: $10 plan = ৳{Math.round(10 * (manualPaymentConfig.bdtRate || DEFAULT_MANUAL_BDT_RATE)).toLocaleString()}
+                          <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
+                            Example: $8.25 Student Pro = ৳{Math.round(8.25 * (manualPaymentConfig.bdtRate || DEFAULT_MANUAL_BDT_RATE)).toLocaleString()}
                           </p>
                         </div>
 
@@ -3889,7 +4394,7 @@ export function AdminDashboard({
                     </div>
                   </form>
 
-                  {/* Automated Payment Gateways Visibility Controls */}
+                  {/* Automated Payment Gateways (Ready for Future Setup) */}
                   <form
                     onSubmit={handleSaveAutomatedGateways}
                     className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] overflow-hidden"
@@ -3897,24 +4402,19 @@ export function AdminDashboard({
                     <div className="px-5 py-4 border-b border-slate-200 dark:border-[#1B2030] flex flex-wrap items-center justify-between gap-3">
                       <div className="flex items-center gap-2.5">
                         <div className="w-8 h-8 rounded-lg bg-[#4F6BFF]/10 text-[#4F6BFF] flex items-center justify-center">
-                          <CreditCard className="w-4 h-4" />
+                          <PlugZap className="w-4 h-4" />
                         </div>
                         <div>
-                          <h2 className="font-display text-sm font-semibold">
-                            Automated Payment Gateways
-                          </h2>
+                          <h3 className="font-display text-sm font-semibold">
+                            Automated Payment Gateways (Future Setup)
+                          </h3>
                           <p className="text-xs text-slate-500 dark:text-slate-400">
-                            Disabled gateways stay hidden on user Billing. Turn them on here anytime you are ready.
+                            Keep these OFF while using Manual bKash/Nagad. When you add merchant API keys in Server Secrets later, toggle them ON here for instant auto-checkout.
                           </p>
                         </div>
                       </div>
-                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                        {[
-                          automatedGatewayConfig.stripe,
-                          automatedGatewayConfig.sslcommerz,
-                          automatedGatewayConfig.bkash,
-                        ].filter(Boolean).length}{' '}
-                        / 3 Active
+                      <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                        {activeAutoCount} / 3 Active
                       </span>
                     </div>
 
@@ -3925,28 +4425,28 @@ export function AdminDashboard({
                             ? automatedGateways
                             : [
                                 {
-                                  gateway: 'stripe' as const,
-                                  label: 'Stripe Checkout',
-                                  region: 'Global (Cards, Apple Pay, Google Pay)',
-                                  currencies: ['USD'],
-                                  configured: false,
-                                  requiredEnvVars: ['STRIPE_SECRET_KEY'],
-                                },
-                                {
                                   gateway: 'sslcommerz' as const,
                                   label: 'SSLCommerz',
-                                  region: 'Bangladesh (Visa, Mastercard, Nagad, Mobile Banking)',
+                                  region: 'Bangladesh (Visa, Mastercard, bKash, Nagad, Rocket)',
                                   currencies: ['BDT', 'USD'],
                                   configured: false,
                                   requiredEnvVars: ['SSLCOMMERZ_STORE_ID', 'SSLCOMMERZ_STORE_PASSWORD'],
                                 },
                                 {
                                   gateway: 'bkash' as const,
-                                  label: 'bKash Tokenized Checkout',
-                                  region: 'Bangladesh (bKash Wallet)',
+                                  label: 'bKash Tokenized PGW',
+                                  region: 'Bangladesh (Direct Official bKash API)',
                                   currencies: ['BDT'],
                                   configured: false,
                                   requiredEnvVars: ['BKASH_APP_KEY', 'BKASH_APP_SECRET'],
+                                },
+                                {
+                                  gateway: 'stripe' as const,
+                                  label: 'Stripe Checkout',
+                                  region: 'International (Cards, Apple Pay, Google Pay)',
+                                  currencies: ['USD'],
+                                  configured: false,
+                                  requiredEnvVars: ['STRIPE_SECRET_KEY'],
                                 },
                               ]
                         ).map((gw) => {
@@ -3979,33 +4479,41 @@ export function AdminDashboard({
                                   </span>
                                 </div>
                                 <span
-                                  className={`px-2 py-0.5 rounded text-[10px] font-mono shrink-0 ${
+                                  className={`text-[10.5px] font-mono shrink-0 ${
                                     !isEnabled
-                                      ? 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                                      ? 'text-slate-500 dark:text-slate-400'
                                       : gw.configured
-                                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                                        : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                        ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                                        : 'text-amber-600 dark:text-amber-400 font-semibold'
                                   }`}
                                 >
                                   {!isEnabled
-                                    ? 'Disabled'
+                                    ? 'Off'
                                     : gw.configured
-                                      ? 'Active'
-                                      : 'Active · Env Unset'}
+                                      ? 'Live'
+                                      : 'Env Unset'}
                                 </span>
                               </div>
                               <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
                                 {gw.region}
                               </p>
-                              <p className="mt-1 text-[11px] font-mono text-slate-400">
+                              <p className="mt-1.5 text-[11px] font-mono text-slate-400">
                                 Currencies: {gw.currencies.join(', ')}
                               </p>
+                              {gw.requiredEnvVars && gw.requiredEnvVars.length > 0 && (
+                                <p className="mt-1 text-[10.5px] font-mono text-slate-400 dark:text-slate-500 truncate">
+                                  Secrets: {gw.requiredEnvVars.join(', ')}
+                                </p>
+                              )}
                             </label>
                           );
                         })}
                       </div>
 
-                      <div className="flex items-center justify-end">
+                      <div className="flex items-center justify-between gap-3 flex-wrap">
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Gateway API secrets stay safely on the server via environment variables and are never exposed to browsers.
+                        </p>
                         <button
                           type="submit"
                           disabled={savingAutomatedGateways}
@@ -4013,12 +4521,58 @@ export function AdminDashboard({
                         >
                           <Check className="w-3.5 h-3.5" />
                           <span>
-                            {savingAutomatedGateways ? 'Saving...' : 'Save Gateway Visibility'}
+                            {savingAutomatedGateways ? 'Saving...' : 'Save Automated Gateways'}
                           </span>
                         </button>
                       </div>
                     </div>
                   </form>
+                </div>
+              );
+            })()}
+
+            {/* FINANCIALS TAB */}
+            {tab === 'financials' && (() => {
+              const pendingManualCount = payments.filter(
+                (p) => p.gateway === 'manual' && p.status === 'pending'
+              ).length;
+              const filteredPayments = payments.filter((p) =>
+                paymentFilter === 'all' ? true : p.status === paymentFilter
+              );
+              const bkashConfigured =
+                manualPaymentConfig.bkashEnabled && manualPaymentConfig.bkashNumber.trim().length > 0;
+              const nagadConfigured =
+                manualPaymentConfig.nagadEnabled && manualPaymentConfig.nagadNumber.trim().length > 0;
+              const anyManualReady =
+                manualPaymentConfig.enabled && (bkashConfigured || nagadConfigured);
+
+              return (
+                <div className="space-y-6">
+                  {/* Quick Gateway Status Strip linking to dedicated Payment Gateway menu */}
+                  <div className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Smartphone className="w-4 h-4 text-[#E2136E] shrink-0" />
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                          Active Checkout:{' '}
+                          <span className={anyManualReady ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
+                            {anyManualReady ? 'Manual bKash & Nagad Live' : 'Setup Required'}
+                          </span>
+                        </p>
+                        <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                          bKash: {manualPaymentConfig.bkashNumber || 'Not set'} · Nagad: {manualPaymentConfig.nagadNumber || 'Not set'} · $1 = ৳{manualPaymentConfig.bdtRate || DEFAULT_MANUAL_BDT_RATE}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setTab('payment-gateways')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#242B3E] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#171C2C] transition-colors shrink-0"
+                    >
+                      <CreditCard className="w-3.5 h-3.5 text-[#4F6BFF]" />
+                      <span>Configure Payment Gateways</span>
+                    </button>
+                  </div>
 
                   {/* Payment Transactions & Manual Approvals */}
                   <div className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] overflow-hidden">
@@ -4705,6 +5259,34 @@ export function AdminDashboard({
                             label: m.displayName,
                           }))}
                       />
+                    </div>
+                    <div>
+                      <label htmlFor="sys-background-model" className="block text-xs mb-1 text-slate-500">
+                        App Background AI Model (Agent &amp; Auto Mode)
+                      </label>
+                      <CustomSelectDropdown
+                        id="sys-background-model"
+                        ariaLabel="App Background AI Model"
+                        value={settings.backgroundModelId || 'auto'}
+                        onChange={(val) =>
+                          setSettings({ ...settings, backgroundModelId: val })
+                        }
+                        options={[
+                          {
+                            value: 'auto',
+                            label: 'Auto (Smart Brain Cost-Saver Router)',
+                          },
+                          ...models
+                            .filter((m) => m.isActive && isChatCapableModel(m))
+                            .map((m) => ({
+                              value: m.id,
+                              label: m.displayName,
+                            })),
+                        ]}
+                      />
+                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                        Choose which AI model runs silently in the background for Auto Mode, Web Agent research, and AI Writing Agent tasks.
+                      </p>
                     </div>
                   </div>
 

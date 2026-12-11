@@ -22,37 +22,50 @@ import {
 
 const app = initializeApp(firebaseConfig);
 
-function initFirestoreClient(): Firestore {
-  // Let Firestore 13 use native HTTP/2 Fetch streams when available and
-  // auto-detect long-polling only when a carrier proxy or iframe buffers streams.
-  const transportSettings = {
-    experimentalAutoDetectLongPolling: true,
-    experimentalLongPollingOptions: { timeoutSeconds: 20 },
-  };
+function isEmbeddedIframe(): boolean {
+  if (typeof window === 'undefined') return false;
   try {
-    return initializeFirestore(
-      app,
-      {
-        ...transportSettings,
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
-      },
-      firebaseConfig.firestoreDatabaseId
-    );
+    return window.self !== window.top;
   } catch {
+    return true;
+  }
+}
+
+function initFirestoreClient(): Firestore {
+  // Force HTTPS long-polling so Firestore connects reliably behind preview iframes,
+  // mobile carrier proxies, and reverse proxies that buffer WebChannel streaming responses.
+  const transportSettings = {
+    experimentalForceLongPolling: true,
+    experimentalLongPollingOptions: { timeoutSeconds: 15 },
+  };
+  const useMemoryOnly = isEmbeddedIframe();
+  if (!useMemoryOnly) {
     try {
       return initializeFirestore(
         app,
         {
           ...transportSettings,
-          localCache: memoryLocalCache(),
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
         },
         firebaseConfig.firestoreDatabaseId
       );
     } catch {
-      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+      // Fall through to memoryLocalCache below
     }
+  }
+  try {
+    return initializeFirestore(
+      app,
+      {
+        ...transportSettings,
+        localCache: memoryLocalCache(),
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
   }
 }
 

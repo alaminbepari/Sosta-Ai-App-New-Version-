@@ -8,6 +8,12 @@ import {
   normalizeProjectFilePath,
   type ArtifactProjectFile,
 } from '../src/lib/nextjsProjectBuilder';
+import {
+  inspectPreviewSession,
+  interactWithPreviewSession,
+  type VisualInteractAction,
+  type VisualViewportMode,
+} from './visualBrowser';
 
 export interface WorkspaceFileEntry {
   path: string;
@@ -15,11 +21,18 @@ export interface WorkspaceFileEntry {
   content: string;
 }
 
+export interface ToolImageAttachment {
+  mimeType: string;
+  dataBase64: string;
+  label?: string;
+}
+
 export interface AgentToolExecutionResult {
   ok: boolean;
   output: string;
   detail?: string;
   targetPath?: string;
+  images?: ToolImageAttachment[];
 }
 
 export interface AgentToolDefinition {
@@ -254,6 +267,7 @@ export class AgentWorkspaceStore {
 export function getAgentToolDefinitions(options: {
   includeWorkspaceTools: boolean;
   includeWebTools: boolean;
+  includeVisualBrowser?: boolean;
 }): AgentToolDefinition[] {
   const tools: AgentToolDefinition[] = [];
 
@@ -331,6 +345,66 @@ export function getAgentToolDefinitions(options: {
         },
       }
     );
+    if (options.includeVisualBrowser) {
+      tools.push(
+        {
+          name: 'browser_inspect',
+          description:
+            'Open the compiled preview app in a real headless Chromium browser to inspect desktop and mobile layouts, detect console/runtime errors, horizontal overflow, blank screens, broken images, and view real screenshots.',
+          parameters: {
+            type: 'object',
+            properties: {
+              route: {
+                type: 'string',
+                description: 'App route to inspect (default "/").',
+              },
+              viewport: {
+                type: 'string',
+                enum: ['desktop', 'mobile', 'both'],
+                description: 'Viewport to capture: "desktop" (1280x800), "mobile" (390x844), or "both" (recommended after building).',
+              },
+            },
+          },
+        },
+        {
+          name: 'browser_interact',
+          description:
+            'Click buttons/tabs, fill inputs, scroll, or press keys inside the live headless Chromium preview to test interactive flows and capture an updated screenshot + console check.',
+          parameters: {
+            type: 'object',
+            properties: {
+              action: {
+                type: 'string',
+                enum: ['click', 'fill', 'scroll', 'press_key'],
+                description: 'Interaction type to perform.',
+              },
+              selector: {
+                type: 'string',
+                description: 'CSS or Playwright selector (e.g., button:has-text("Save"), #email, [data-testid="tab"]). Required for click/fill.',
+              },
+              text: {
+                type: 'string',
+                description: 'Text to type when action is "fill".',
+              },
+              key: {
+                type: 'string',
+                description: 'Key name when action is "press_key" (e.g., "Enter", "Escape").',
+              },
+              route: {
+                type: 'string',
+                description: 'Optional route path (default "/").',
+              },
+              viewport: {
+                type: 'string',
+                enum: ['desktop', 'mobile'],
+                description: 'Viewport size (default "desktop").',
+              },
+            },
+            required: ['action'],
+          },
+        }
+      );
+    }
   }
 
   if (options.includeWebTools) {
@@ -464,47 +538,99 @@ export async function runLiveWebSearch(
     }
   }
 
-  // Primary zero-key public search via DuckDuckGo HTML endpoint
-  try {
-    const resp = await fetch(
-      `https://html.duckduckgo.com/html/?q=${encodeURIComponent(cleanQuery)}`,
-      {
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-          Accept: 'text/html',
-        },
-        signal: signal ?? AbortSignal.timeout(9000),
-      }
-    );
-    if (resp.ok) {
-      const html = await resp.text();
-      const results: Array<{ title: string; url: string; snippet: string }> = [];
-      const titleRe =
-        /<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
-      const snippetRe =
-        /<(?:a|div)[^>]*class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/(?:a|div)>/gi;
+  // Primary zero-key public search via DuckDuckGo HTML endpoint (with concise query retry)
+  const ddgQueries = [cleanQuery];
+  const conciseQuery = cleanQuery
+    .replace(/[?!.,;:'"()[\]{}]/g, ' ')
+    .replace(/\b(?:please|tell|me|what|is|the|how|can|you|bolo|ajker|latest)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (conciseQuery && conciseQuery.toLowerCase() !== cleanQuery.toLowerCase() && conciseQuery.split(' ').length >= 2) {
+    ddgQueries.push(conciseQuery);
+  }
 
-      const snippets: string[] = [];
-      let sMatch: RegExpExecArray | null;
-      while ((sMatch = snippetRe.exec(html)) !== null) {
-        snippets.push(decodeHtmlEntities(sMatch[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()));
-      }
+  for (const ddgQuery of ddgQueries) {
+    try {
+      const resp = await fetch(
+        `https://html.duckduckgo.com/html/?q=${encodeURIComponent(ddgQuery)}`,
+        {
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            Accept: 'text/html',
+          },
+          signal: signal ?? AbortSignal.timeout(9000),
+        }
+      );
+      if (resp.ok) {
+        const html = await resp.text();
+        const results: Array<{ title: string; url: string; snippet: string }> = [];
+        const titleRe =
+          /<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+        const snippetRe =
+          /<(?:a|div)[^>]*class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/(?:a|div)>/gi;
 
-      let tMatch: RegExpExecArray | null;
-      let idx = 0;
-      while ((tMatch = titleRe.exec(html)) !== null && results.length < limit) {
-        const href = extractDuckDuckGoUrl(tMatch[1]);
-        const title = decodeHtmlEntities(tMatch[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
-        const snippet = snippets[idx] || '';
-        idx += 1;
-        if (title && /^https?:\/\//i.test(href)) {
-          results.push({ title, url: href, snippet: snippet.slice(0, 320) });
+        const snippets: string[] = [];
+        let sMatch: RegExpExecArray | null;
+        while ((sMatch = snippetRe.exec(html)) !== null) {
+          snippets.push(decodeHtmlEntities(sMatch[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()));
+        }
+
+        let tMatch: RegExpExecArray | null;
+        let idx = 0;
+        while ((tMatch = titleRe.exec(html)) !== null && results.length < limit) {
+          const href = extractDuckDuckGoUrl(tMatch[1]);
+          const title = decodeHtmlEntities(tMatch[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+          const snippet = snippets[idx] || '';
+          idx += 1;
+          if (title && /^https?:\/\//i.test(href)) {
+            results.push({ title, url: href, snippet: snippet.slice(0, 320) });
+          }
+        }
+
+        if (results.length > 0) {
+          return { source: 'duckduckgo', results };
         }
       }
+    } catch {
+      // Try next query / fallback search providers
+    }
+  }
 
-      if (results.length > 0) {
-        return { source: 'duckduckgo', results };
+  // Secondary zero-key fallback: DuckDuckGo Instant Answer JSON API
+  try {
+    const iaUrl = `https://api.duckduckgo.com/?q=${encodeURIComponent(conciseQuery || cleanQuery)}&format=json&no_html=1&skip_disambig=1`;
+    const resp = await fetch(iaUrl, {
+      headers: { Accept: 'application/json', 'User-Agent': 'SostaAI-Agent/1.0' },
+      signal: signal ?? AbortSignal.timeout(7000),
+    });
+    if (resp.ok) {
+      const ia = (await resp.json()) as {
+        Heading?: string;
+        AbstractText?: string;
+        AbstractURL?: string;
+        RelatedTopics?: Array<{ Text?: string; FirstURL?: string }>;
+      };
+      const items: Array<{ title: string; url: string; snippet: string }> = [];
+      if (ia.AbstractText && ia.AbstractURL) {
+        items.push({
+          title: ia.Heading || cleanQuery,
+          url: ia.AbstractURL,
+          snippet: ia.AbstractText.slice(0, 320),
+        });
+      }
+      for (const topic of ia.RelatedTopics || []) {
+        if (items.length >= limit) break;
+        if (topic.Text && topic.FirstURL) {
+          items.push({
+            title: topic.Text.split(' - ')[0].slice(0, 90) || cleanQuery,
+            url: topic.FirstURL,
+            snippet: topic.Text.slice(0, 320),
+          });
+        }
+      }
+      if (items.length > 0) {
+        return { source: 'duckduckgo-instant', results: items };
       }
     }
   } catch {
@@ -555,23 +681,55 @@ export async function runSafeFetchUrl(
   }
 
   try {
-    const response = await fetch(rawUrl.trim(), {
-      method: 'GET',
-      headers: {
-        'User-Agent': 'SostaAI-Agent/1.0 (+https://sostaai.local)',
-        Accept: 'text/html,application/json,text/plain;q=0.9,*/*;q=0.5',
-      },
-      redirect: 'follow',
-      signal: signal ?? AbortSignal.timeout(10000),
-    });
+    let currentUrl = rawUrl.trim();
+    let response: Response | null = null;
+    const maxRedirects = 5;
 
-    // Re-check final URL after redirects for SSRF safety
-    if (response.url && !isAllowedProviderBaseUrl(response.url).valid) {
-      return {
-        ok: false,
-        url: rawUrl,
-        error: 'Blocked redirect to non-public or non-HTTPS address.',
-      };
+    for (let hop = 0; hop <= maxRedirects; hop += 1) {
+      if (!isAllowedProviderBaseUrl(currentUrl).valid) {
+        return {
+          ok: false,
+          url: rawUrl,
+          error: 'Blocked redirect to non-public or non-HTTPS address.',
+        };
+      }
+      const nextResp = await fetch(currentUrl, {
+        method: 'GET',
+        headers: {
+          'User-Agent': 'SostaAI-Agent/1.0 (+https://sostaai.local)',
+          Accept: 'text/html,application/json,text/plain;q=0.9,*/*;q=0.5',
+        },
+        redirect: 'manual',
+        signal: signal ?? AbortSignal.timeout(10000),
+      });
+
+      if (nextResp.status >= 300 && nextResp.status < 400) {
+        const location = nextResp.headers.get('location');
+        if (!location || hop === maxRedirects) {
+          return {
+            ok: false,
+            url: rawUrl,
+            error: 'Too many redirects or missing redirect target.',
+          };
+        }
+        try {
+          currentUrl = new URL(location, currentUrl).toString();
+        } catch {
+          return {
+            ok: false,
+            url: rawUrl,
+            error: 'Invalid redirect URL.',
+          };
+        }
+        continue;
+      }
+
+      response = nextResp;
+      break;
+    }
+
+    if (!response) {
+      return { ok: false, url: rawUrl, error: 'Unable to fetch URL.' };
     }
 
     if (!response.ok) {
@@ -638,6 +796,8 @@ export async function executeAgentTool(
     signal?: AbortSignal;
     includeWorkspaceTools: boolean;
     includeWebTools: boolean;
+    includeVisualBrowser?: boolean;
+    visualChecksUsed?: { count: number; max: number };
   }
 ): Promise<AgentToolExecutionResult> {
   const { workspace } = ctx;
@@ -649,6 +809,16 @@ export async function executeAgentTool(
     !ctx.includeWorkspaceTools
   ) {
     return { ok: false, output: `Tool "${toolName}" is not enabled in this mode.` };
+  }
+
+  if (
+    ['browser_inspect', 'browser_interact'].includes(toolName) &&
+    (!ctx.includeWorkspaceTools || !ctx.includeVisualBrowser)
+  ) {
+    return {
+      ok: false,
+      output: `Tool "${toolName}" is not enabled for this plan or request.`,
+    };
   }
 
   if (['web_search', 'fetch_url'].includes(toolName) && !ctx.includeWebTools) {
@@ -843,6 +1013,98 @@ export async function executeAgentTool(
           routes: result.routes,
           compileTimeMs: result.compileTimeMs,
         }),
+      };
+    }
+
+    case 'browser_inspect':
+    case 'browser_interact': {
+      const tracker = ctx.visualChecksUsed;
+      if (tracker && tracker.count >= tracker.max) {
+        return {
+          ok: false,
+          detail: 'Visual check limit reached',
+          output: `Visual browser check limit (${tracker.max}) reached for this turn. Summarize your verified results now.`,
+        };
+      }
+      if (!workspace.lastPreviewSessionId || workspace.lastCompileOk !== true) {
+        const verifyFirst = await executeAgentTool(
+          'verify_preview',
+          { title: workspace.projectTitle },
+          {
+            workspace,
+            signal: ctx.signal,
+            includeWorkspaceTools: true,
+            includeWebTools: ctx.includeWebTools,
+          }
+        );
+        if (!verifyFirst.ok || !workspace.lastPreviewSessionId) {
+          return {
+            ok: false,
+            detail: 'Build failed before visual check',
+            output: `Cannot open visual browser because verify_preview failed:\n${verifyFirst.output}`,
+          };
+        }
+      }
+
+      if (tracker) tracker.count += 1;
+
+      if (toolName === 'browser_inspect') {
+        const route = typeof args.route === 'string' && args.route.trim() ? args.route.trim() : '/';
+        const rawVp = typeof args.viewport === 'string' ? args.viewport.toLowerCase() : 'both';
+        const viewport: VisualViewportMode =
+          rawVp === 'desktop' || rawVp === 'mobile' || rawVp === 'both' ? rawVp : 'both';
+
+        const res = await inspectPreviewSession({
+          sessionId: workspace.lastPreviewSessionId,
+          route,
+          viewport,
+          signal: ctx.signal,
+        });
+        return {
+          ok: res.ok,
+          output: res.summary,
+          detail: res.detail,
+          targetPath: route,
+          images: res.screenshots.map((s) => ({
+            mimeType: s.mimeType,
+            dataBase64: s.dataBase64,
+            label: s.label,
+          })),
+        };
+      }
+
+      const rawAction = typeof args.action === 'string' ? args.action.toLowerCase() : 'click';
+      const action: VisualInteractAction =
+        rawAction === 'click' ||
+        rawAction === 'fill' ||
+        rawAction === 'scroll' ||
+        rawAction === 'press_key'
+          ? rawAction
+          : 'click';
+      const route = typeof args.route === 'string' && args.route.trim() ? args.route.trim() : '/';
+      const rawVp = typeof args.viewport === 'string' ? args.viewport.toLowerCase() : 'desktop';
+      const viewport = rawVp === 'mobile' ? 'mobile' : 'desktop';
+
+      const res = await interactWithPreviewSession({
+        sessionId: workspace.lastPreviewSessionId,
+        route,
+        action,
+        selector: typeof args.selector === 'string' ? args.selector : undefined,
+        text: typeof args.text === 'string' ? args.text : undefined,
+        key: typeof args.key === 'string' ? args.key : undefined,
+        viewport,
+        signal: ctx.signal,
+      });
+      return {
+        ok: res.ok,
+        output: res.summary,
+        detail: res.detail,
+        targetPath: typeof args.selector === 'string' ? args.selector : route,
+        images: res.screenshots.map((s) => ({
+          mimeType: s.mimeType,
+          dataBase64: s.dataBase64,
+          label: s.label,
+        })),
       };
     }
 

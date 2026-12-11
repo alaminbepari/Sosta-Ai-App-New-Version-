@@ -1,21 +1,43 @@
-import { useMemo, useState } from 'react';
-import { Clapperboard, Image as ImageIcon, Pencil, PlugZap, Plus, Search, Trash2 } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import {
+  Clapperboard,
+  Image as ImageIcon,
+  Palette,
+  Pencil,
+  PlugZap,
+  Plus,
+  RotateCcw,
+  Search,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import type { AIModelRecord } from '../../shared/types';
 import {
+  classifyModelProviderFamily,
+  getDefaultProviderFamilyMeta,
   groupModelsForAdminCatalog,
   type AdminModelGroupId,
   type AIProviderFamilyId,
+  type ProviderFamilyBrandingMap,
+  type ProviderFamilyBrandOverride,
   type ProviderFamilyVisibilityMap,
 } from '../lib/providerFamilyUtils';
+import { processLogoImageFile } from '../lib/logoUploadUtils';
 import { ProviderBrandLogo } from './ProviderBrandLogo';
 
 interface AdminModelsCatalogProps {
   models: AIModelRecord[];
   providerFamilyVisibility: ProviderFamilyVisibilityMap;
+  providerFamilyBranding: ProviderFamilyBrandingMap;
   togglingFamilyId: string | null;
   togglingModelId: string | null;
   confirmDeleteModelId: string | null;
   onToggleProviderFamily: (familyId: AIProviderFamilyId, enabled: boolean) => void;
+  onSaveProviderBranding: (
+    familyId: AIProviderFamilyId,
+    payload: ProviderFamilyBrandOverride & { reset?: boolean }
+  ) => Promise<void>;
   onBulkToggleFamilyModels: (groupId: AdminModelGroupId, isActive: boolean) => void;
   onToggleModel: (model: AIModelRecord) => void;
   onEditModel: (model: AIModelRecord) => void;
@@ -24,13 +46,26 @@ interface AdminModelsCatalogProps {
   onOpenModelHub?: () => void;
 }
 
+const BRAND_COLOR_SWATCHES = [
+  '#4F6BFF',
+  '#10A37F',
+  '#7C3AED',
+  '#E11D48',
+  '#F59E0B',
+  '#0EA5E9',
+  '#76B900',
+  '#111827',
+];
+
 export function AdminModelsCatalog({
   models,
   providerFamilyVisibility,
+  providerFamilyBranding,
   togglingFamilyId,
   togglingModelId,
   confirmDeleteModelId,
   onToggleProviderFamily,
+  onSaveProviderBranding,
   onBulkToggleFamilyModels,
   onToggleModel,
   onEditModel,
@@ -40,8 +75,100 @@ export function AdminModelsCatalog({
 }: AdminModelsCatalogProps) {
   const [selectedGroup, setSelectedGroup] = useState<'all' | AdminModelGroupId>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [editingBrandFamilyId, setEditingBrandFamilyId] = useState<AIProviderFamilyId | null>(null);
+  const [brandDraft, setBrandDraft] = useState<{
+    label: string;
+    shortLabel: string;
+    subtitle: string;
+    logoUrl: string;
+    badgeText: string;
+    badgeColor: string;
+  }>({
+    label: '',
+    shortLabel: '',
+    subtitle: '',
+    logoUrl: '',
+    badgeText: '',
+    badgeColor: '',
+  });
+  const [brandError, setBrandError] = useState<string | null>(null);
+  const [savingBrand, setSavingBrand] = useState(false);
+  const logoFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const allSections = useMemo(() => groupModelsForAdminCatalog(models), [models]);
+  const allSections = useMemo(
+    () => groupModelsForAdminCatalog(models, providerFamilyBranding),
+    [models, providerFamilyBranding]
+  );
+
+  const openBrandEditor = (familyId: AIProviderFamilyId) => {
+    const existing = providerFamilyBranding[familyId];
+    const defaults = getDefaultProviderFamilyMeta(familyId);
+    setBrandError(null);
+    setBrandDraft({
+      label: existing?.label ?? defaults.label,
+      shortLabel: existing?.shortLabel ?? '',
+      subtitle: existing?.subtitle ?? defaults.subtitle,
+      logoUrl: existing?.logoUrl ?? '',
+      badgeText: existing?.badgeText ?? '',
+      badgeColor: existing?.badgeColor ?? '',
+    });
+    setEditingBrandFamilyId(familyId);
+  };
+
+  const handleUploadBrandLogo = async (file: File | null) => {
+    if (!file) return;
+    setBrandError(null);
+    try {
+      const dataUrl = await processLogoImageFile(file);
+      setBrandDraft((prev) => ({ ...prev, logoUrl: dataUrl }));
+    } catch (err) {
+      setBrandError(err instanceof Error ? err.message : 'Failed to process logo image.');
+    } finally {
+      if (logoFileInputRef.current) logoFileInputRef.current.value = '';
+    }
+  };
+
+  const handleSubmitBrand = async (familyId: AIProviderFamilyId) => {
+    setSavingBrand(true);
+    setBrandError(null);
+    try {
+      const defaults = getDefaultProviderFamilyMeta(familyId);
+      const trimmedLabel = brandDraft.label.trim();
+      const trimmedShort = brandDraft.shortLabel.trim();
+      const trimmedSubtitle = brandDraft.subtitle.trim();
+      const trimmedLogo = brandDraft.logoUrl.trim();
+      const trimmedBadgeText = brandDraft.badgeText.trim();
+      const trimmedBadgeColor = brandDraft.badgeColor.trim();
+
+      await onSaveProviderBranding(familyId, {
+        label: trimmedLabel && trimmedLabel !== defaults.label ? trimmedLabel : undefined,
+        shortLabel: trimmedShort || undefined,
+        subtitle:
+          trimmedSubtitle && trimmedSubtitle !== defaults.subtitle ? trimmedSubtitle : undefined,
+        logoUrl: trimmedLogo || null,
+        badgeText: trimmedBadgeText || null,
+        badgeColor: trimmedBadgeColor || null,
+      });
+      setEditingBrandFamilyId(null);
+    } catch (err) {
+      setBrandError(err instanceof Error ? err.message : 'Failed to save brand settings.');
+    } finally {
+      setSavingBrand(false);
+    }
+  };
+
+  const handleResetBrand = async (familyId: AIProviderFamilyId) => {
+    setSavingBrand(true);
+    setBrandError(null);
+    try {
+      await onSaveProviderBranding(familyId, { reset: true });
+      setEditingBrandFamilyId(null);
+    } catch (err) {
+      setBrandError(err instanceof Error ? err.message : 'Failed to reset brand.');
+    } finally {
+      setSavingBrand(false);
+    }
+  };
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
@@ -55,13 +182,19 @@ export function AdminModelsCatalog({
 
     return groupFiltered
       .map((section) => {
-        const matched = section.models.filter(
-          (m) =>
-            m.displayName.toLowerCase().includes(normalizedQuery) ||
-            m.modelKey.toLowerCase().includes(normalizedQuery) ||
-            m.providerName.toLowerCase().includes(normalizedQuery) ||
-            m.capabilities.some((c) => c.toLowerCase().includes(normalizedQuery))
-        );
+        const sectionMatches =
+          section.label.toLowerCase().includes(normalizedQuery) ||
+          section.subtitle.toLowerCase().includes(normalizedQuery);
+        const matched = sectionMatches
+          ? section.models
+          : section.models.filter(
+              (m) =>
+                m.displayName.toLowerCase().includes(normalizedQuery) ||
+                m.description.toLowerCase().includes(normalizedQuery) ||
+                m.modelKey.toLowerCase().includes(normalizedQuery) ||
+                m.providerName.toLowerCase().includes(normalizedQuery) ||
+                m.capabilities.some((c) => c.toLowerCase().includes(normalizedQuery))
+            );
         return {
           ...section,
           models: matched,
@@ -75,7 +208,7 @@ export function AdminModelsCatalog({
     for (const section of allSections) {
       if (section.isChatProviderFamily) {
         const famId = section.id as AIProviderFamilyId;
-        if (!providerFamilyVisibility[famId]) continue;
+        if (providerFamilyVisibility[famId] === false) continue;
       }
       for (const m of section.models) {
         if (m.isActive && m.providerActive) {
@@ -92,7 +225,8 @@ export function AdminModelsCatalog({
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="min-w-0">
           <p className="text-xs text-slate-600 dark:text-slate-400">
-            Control which AI providers and individual models appear to users in the chat workspace.{' '}
+            Customize provider names, logos, short descriptions, and toggle which AI models appear
+            to users.{' '}
             <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-white">
               {totalVisibleModelsForUsers} of {models.length} models live for users
             </span>
@@ -109,7 +243,7 @@ export function AdminModelsCatalog({
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search models..."
+              placeholder="Search models or brands..."
               aria-label="Search AI models"
               className="w-full h-9 pl-8 pr-3 rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#4F6BFF]/30"
             />
@@ -179,7 +313,11 @@ export function AdminModelsCatalog({
               } ${!familyEnabled ? 'opacity-65' : ''}`}
             >
               {isFamily ? (
-                <ProviderBrandLogo family={section.id as AIProviderFamilyId} size="sm" />
+                <ProviderBrandLogo
+                  family={section.id as AIProviderFamilyId}
+                  brandingOverride={providerFamilyBranding[section.id]}
+                  size="sm"
+                />
               ) : section.id === 'image' ? (
                 <ImageIcon className="w-3.5 h-3.5 shrink-0 text-slate-500" aria-hidden="true" />
               ) : (
@@ -222,6 +360,8 @@ export function AdminModelsCatalog({
             const familyId = isFamily ? (section.id as AIProviderFamilyId) : null;
             const providerEnabled = familyId ? providerFamilyVisibility[familyId] !== false : true;
             const isBusyFamily = togglingFamilyId === section.id;
+            const isEditingBrand = Boolean(familyId && editingBrandFamilyId === familyId);
+            const defaultMeta = familyId ? getDefaultProviderFamilyMeta(familyId) : null;
 
             const liveForUsersCount = providerEnabled
               ? section.models.filter((m) => m.isActive && m.providerActive).length
@@ -236,9 +376,13 @@ export function AdminModelsCatalog({
                 {/* Provider Group Header */}
                 <div className="px-5 py-4 border-b border-slate-200 dark:border-[#1B2030] flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/60 dark:bg-[#0D111A]">
                   <div className="flex items-center gap-3 min-w-0">
-                    <span className="w-9 h-9 rounded-xl bg-white dark:bg-[#161C2C] border border-slate-200 dark:border-[#242B3E] flex items-center justify-center shrink-0">
+                    <span className="w-9 h-9 rounded-xl bg-white dark:bg-[#161C2C] border border-slate-200 dark:border-[#242B3E] flex items-center justify-center shrink-0 overflow-hidden">
                       {familyId ? (
-                        <ProviderBrandLogo family={familyId} size="md" />
+                        <ProviderBrandLogo
+                          family={familyId}
+                          brandingOverride={providerFamilyBranding[familyId]}
+                          size="md"
+                        />
                       ) : section.id === 'image' ? (
                         <ImageIcon
                           className="w-[18px] h-[18px] text-slate-600 dark:text-slate-300"
@@ -257,7 +401,12 @@ export function AdminModelsCatalog({
                         <h3 className="font-display text-sm font-semibold text-slate-950 dark:text-white">
                           {section.label}
                         </h3>
-                        <span className="text-xs text-slate-500 dark:text-slate-400">
+                        {section.hasCustomBrand && defaultMeta && section.label !== defaultMeta.label && (
+                          <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
+                            ({defaultMeta.label})
+                          </span>
+                        )}
+                        <span className="text-xs text-slate-500 dark:text-slate-400 truncate">
                           {section.subtitle}
                         </span>
                       </div>
@@ -282,15 +431,36 @@ export function AdminModelsCatalog({
                           )
                         ) : (
                           <span className="text-emerald-700 dark:text-emerald-400 font-sans font-medium">
-                            {liveForUsersCount} active in {section.id === 'image' ? 'Image Studio' : 'Video Studio'}
+                            {liveForUsersCount} active in{' '}
+                            {section.id === 'image' ? 'Image Studio' : 'Video Studio'}
                           </span>
                         )}
                       </p>
                     </div>
                   </div>
 
-                  {/* Provider-Level Controls: Bulk Model Actions + Provider Visibility Switch */}
+                  {/* Provider-Level Controls: Edit Brand + Bulk Model Actions + Provider Visibility Switch */}
                   <div className="flex items-center gap-3 flex-wrap shrink-0">
+                    {familyId && (
+                      <button
+                        type="button"
+                        data-testid={`edit-brand-${familyId}`}
+                        onClick={() =>
+                          isEditingBrand
+                            ? setEditingBrandFamilyId(null)
+                            : openBrandEditor(familyId)
+                        }
+                        className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                          isEditingBrand
+                            ? 'border-[#4F6BFF] bg-[#4F6BFF]/10 text-[#3B5BFF] dark:text-[#8BA1FF]'
+                            : 'border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#131826] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1A2133]'
+                        }`}
+                      >
+                        <Palette className="w-3.5 h-3.5 shrink-0" />
+                        <span>{isEditingBrand ? 'Close Brand' : 'Edit Brand'}</span>
+                      </button>
+                    )}
+
                     {section.totalCount > 0 && (
                       <div className="flex items-center gap-2 text-xs">
                         {section.activeCount < section.totalCount && (
@@ -357,6 +527,226 @@ export function AdminModelsCatalog({
                   </div>
                 </div>
 
+                {/* Inline Provider Brand Editor */}
+                {familyId && isEditingBrand && (
+                  <div
+                    data-testid={`brand-editor-${familyId}`}
+                    className="px-5 py-4 border-b border-slate-200 dark:border-[#1E2436] bg-[#F8FAFF] dark:bg-[#0B0F1A] space-y-4"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="w-10 h-10 rounded-xl bg-white dark:bg-[#141A2A] border border-slate-200 dark:border-[#252D44] flex items-center justify-center shrink-0 overflow-hidden">
+                          <ProviderBrandLogo
+                            family={familyId}
+                            brandingOverride={{
+                              label: brandDraft.label || undefined,
+                              shortLabel: brandDraft.shortLabel || brandDraft.label || undefined,
+                              subtitle: brandDraft.subtitle || undefined,
+                              logoUrl: brandDraft.logoUrl || null,
+                              badgeText: brandDraft.badgeText || null,
+                              badgeColor: brandDraft.badgeColor || null,
+                            }}
+                            size="lg"
+                          />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                            Live Preview: {brandDraft.label.trim() || defaultMeta?.label}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {brandDraft.subtitle.trim() || defaultMeta?.subtitle}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setEditingBrandFamilyId(null)}
+                        aria-label="Close brand editor"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-[#1B2234] cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    {brandError && (
+                      <div className="rounded-lg border border-red-200 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">
+                        {brandError}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                      <div>
+                        <label
+                          htmlFor={`brand-label-${familyId}`}
+                          className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1"
+                        >
+                          Brand Name (shown to users)
+                        </label>
+                        <input
+                          id={`brand-label-${familyId}`}
+                          type="text"
+                          maxLength={48}
+                          value={brandDraft.label}
+                          onChange={(e) =>
+                            setBrandDraft((prev) => ({ ...prev, label: e.target.value }))
+                          }
+                          placeholder={defaultMeta?.label || 'e.g. Muse AI'}
+                          className="w-full h-9 rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0E1320] px-3 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4F6BFF]/30"
+                        />
+                      </div>
+
+                      <div className="md:col-span-2">
+                        <label
+                          htmlFor={`brand-subtitle-${familyId}`}
+                          className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1"
+                        >
+                          Short Description
+                        </label>
+                        <input
+                          id={`brand-subtitle-${familyId}`}
+                          type="text"
+                          maxLength={160}
+                          value={brandDraft.subtitle}
+                          onChange={(e) =>
+                            setBrandDraft((prev) => ({ ...prev, subtitle: e.target.value }))
+                          }
+                          placeholder={defaultMeta?.subtitle || 'Short summary shown in switcher'}
+                          className="w-full h-9 rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0E1320] px-3 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4F6BFF]/30"
+                        />
+                      </div>
+
+                      <div className="md:col-span-2">
+                        <label
+                          htmlFor={`brand-logo-url-${familyId}`}
+                          className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1"
+                        >
+                          Custom Logo (Upload PNG/JPG/WebP or paste HTTPS URL)
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            ref={logoFileInputRef}
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp,image/gif"
+                            className="hidden"
+                            onChange={(e) =>
+                              void handleUploadBrandLogo(e.target.files?.[0] ?? null)
+                            }
+                          />
+                          <button
+                            type="button"
+                            onClick={() => logoFileInputRef.current?.click()}
+                            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#131826] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1B2234] whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            <Upload className="w-3.5 h-3.5 shrink-0" />
+                            <span>Upload Logo</span>
+                          </button>
+                          <input
+                            id={`brand-logo-url-${familyId}`}
+                            type="text"
+                            value={
+                              brandDraft.logoUrl.startsWith('data:') ? '' : brandDraft.logoUrl
+                            }
+                            onChange={(e) =>
+                              setBrandDraft((prev) => ({ ...prev, logoUrl: e.target.value }))
+                            }
+                            placeholder={
+                              brandDraft.logoUrl.startsWith('data:')
+                                ? 'Uploaded custom logo image active'
+                                : 'https://example.com/logo.png'
+                            }
+                            className="flex-1 min-w-0 h-9 rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0E1320] px-3 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4F6BFF]/30"
+                          />
+                          {brandDraft.logoUrl && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setBrandDraft((prev) => ({ ...prev, logoUrl: '' }))
+                              }
+                              className="h-9 px-2.5 rounded-lg border border-slate-300 dark:border-[#242B3E] text-xs text-slate-500 hover:text-red-600 dark:hover:text-red-400 cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor={`brand-badge-${familyId}`}
+                          className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1"
+                        >
+                          Fallback Badge Initials &amp; Color
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            id={`brand-badge-${familyId}`}
+                            type="text"
+                            maxLength={3}
+                            value={brandDraft.badgeText}
+                            onChange={(e) =>
+                              setBrandDraft((prev) => ({
+                                ...prev,
+                                badgeText: e.target.value.toUpperCase(),
+                              }))
+                            }
+                            placeholder="MU"
+                            className="w-16 h-9 rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0E1320] px-2.5 text-xs font-mono text-center uppercase text-slate-900 dark:text-white"
+                          />
+                          <div className="flex items-center gap-1 flex-wrap">
+                            {BRAND_COLOR_SWATCHES.map((hex) => (
+                              <button
+                                key={hex}
+                                type="button"
+                                aria-label={`Select badge color ${hex}`}
+                                onClick={() =>
+                                  setBrandDraft((prev) => ({ ...prev, badgeColor: hex }))
+                                }
+                                style={{ backgroundColor: hex }}
+                                className={`w-5 h-5 rounded-md border transition-transform cursor-pointer ${
+                                  brandDraft.badgeColor.toLowerCase() === hex.toLowerCase()
+                                    ? 'border-slate-950 dark:border-white scale-110'
+                                    : 'border-black/15 dark:border-white/15'
+                                }`}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 pt-1">
+                      <button
+                        type="button"
+                        disabled={savingBrand}
+                        onClick={() => void handleResetBrand(familyId)}
+                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 border border-slate-300 dark:border-[#242B3E] hover:bg-slate-100 dark:hover:bg-[#171D2E] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                        <span>Reset to Default</span>
+                      </button>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={savingBrand}
+                          onClick={() => setEditingBrandFamilyId(null)}
+                          className="h-8 px-3 rounded-lg text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingBrand}
+                          onClick={() => void handleSubmitBrand(familyId)}
+                          className="h-8 px-4 rounded-lg text-xs font-semibold text-white bg-[#4F6BFF] hover:bg-[#3E58E8] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                        >
+                          {savingBrand ? 'Saving...' : 'Save Brand'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Models Table for This Provider */}
                 {section.models.length === 0 ? (
                   <div className="px-5 py-6 text-xs text-slate-500 dark:text-slate-400">
@@ -388,6 +778,8 @@ export function AdminModelsCatalog({
                             (Math.max(0, m.providerInputCostPer1m) +
                               Math.max(0, m.providerOutputCostPer1m)) /
                             2;
+                          const rowFamily =
+                            familyId || classifyModelProviderFamily(m) || 'chatgpt';
 
                           return (
                             <tr
@@ -398,18 +790,35 @@ export function AdminModelsCatalog({
                               }`}
                             >
                               <td className="py-3 px-5">
-                                <p className="font-medium text-slate-900 dark:text-white leading-snug">
-                                  {m.displayName}
-                                </p>
-                                <p className="text-xs font-mono text-slate-500 dark:text-slate-400 mt-0.5">
-                                  {m.modelKey} · {m.capabilities.join(', ')}
-                                </p>
-                                {!m.providerActive && (
-                                  <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-0.5">
-                                    Backend route &ldquo;{m.providerName}&rdquo; is disabled in AI
-                                    Providers tab
-                                  </p>
-                                )}
+                                <div className="flex items-start gap-2.5">
+                                  <span className="mt-0.5 w-6 h-6 rounded-md bg-slate-100 dark:bg-[#161C2C] border border-slate-200 dark:border-[#242B3E] flex items-center justify-center shrink-0 overflow-hidden">
+                                    <ProviderBrandLogo
+                                      family={rowFamily}
+                                      logoUrl={m.logoUrl}
+                                      brandingOverride={providerFamilyBranding[rowFamily]}
+                                      size="sm"
+                                    />
+                                  </span>
+                                  <div className="min-w-0">
+                                    <p className="font-medium text-slate-900 dark:text-white leading-snug">
+                                      {m.displayName}
+                                    </p>
+                                    {m.description && (
+                                      <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 line-clamp-1 max-w-md">
+                                        {m.description}
+                                      </p>
+                                    )}
+                                    <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                                      {m.modelKey} · {m.capabilities.join(', ')}
+                                    </p>
+                                    {!m.providerActive && (
+                                      <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-0.5">
+                                        Backend route &ldquo;{m.providerName}&rdquo; is disabled in
+                                        AI Providers tab
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
                               </td>
                               <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
                                 {m.providerName}
@@ -423,7 +832,8 @@ export function AdminModelsCatalog({
                                 ) : (
                                   <div>
                                     <div>
-                                      ${m.providerInputCostPer1m} / ${m.providerOutputCostPer1m} per 1M
+                                      ${m.providerInputCostPer1m} / ${m.providerOutputCostPer1m} per
+                                      1M
                                     </div>
                                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
                                       Avg ${Number(avgPer1m.toFixed(3))} / 1M

@@ -15,8 +15,9 @@ import type {
   SubscriptionPlanRecord,
 } from '../shared/types';
 import { routeImageGeneration, routeVideoGeneration } from './aiRouter';
-import { adjustCreditsAtomic, deductCreditsAtomic } from './creditService';
 import { db } from './db';
+import { checkUserQuotaBeforeAction } from './quotaService';
+import { getImageQuotaWeight } from '../shared/quotaPolicy';
 import {
   buildMediaObjectKey,
   deleteObjectFromStorage,
@@ -96,6 +97,20 @@ export async function executeUnifiedChatMediaGeneration(params: {
   }
 
   const { row: modelRow, model } = selected;
+  const imageWeight =
+    params.kind === 'image'
+      ? getImageQuotaWeight({ modelId: model.id, modelKey: model.modelKey })
+      : 1;
+
+  const mediaQuotaCheck = checkUserQuotaBeforeAction({
+    userId: params.userId,
+    action: params.kind,
+    imageWeight,
+  });
+  if (!mediaQuotaCheck.allowed) {
+    throw new Error(mediaQuotaCheck.error || `Your ${params.plan.name} plan ${params.kind} limit has been reached.`);
+  }
+
   const planStepId = `step-media-plan-${crypto.randomUUID().slice(0, 6)}`;
   pushStep({
     id: planStepId,
@@ -125,26 +140,8 @@ export async function executeUnifiedChatMediaGeneration(params: {
     retailMultiplierOverride: MEDIA_RETAIL_MULTIPLIER,
   });
 
-  const targetCostCredits = estBilling.creditsUsed;
-  const extraNeeded = Math.max(0, targetCostCredits - params.alreadyReservedCredits);
-  let currentReserved = params.alreadyReservedCredits;
-  let currentBalance: number | null = null;
-
-  if (extraNeeded > 0) {
-    const ded = deductCreditsAtomic({
-      userId: params.userId,
-      amount: extraNeeded,
-      description: `Unified Chat ${params.kind === 'image' ? 'Image' : 'Video'} (${model.displayName})`,
-      idempotencyKey: `unified-media:${params.idempotencyKey}`,
-    });
-    if (!ded.ok) {
-      throw new Error(
-        `Insufficient credits for ${params.kind} generation (requires ${targetCostCredits.toLocaleString()} credits).`
-      );
-    }
-    currentReserved += extraNeeded;
-    currentBalance = ded.balanceAfter;
-  }
+  let currentReserved = estBilling.creditsUsed;
+  const currentBalance: number | null = null;
 
   const refImageAtt = (params.attachments || []).find(
     (a) => a.kind === 'image' && a.dataBase64 && (a.mimeType === 'image/png' || a.mimeType === 'image/jpeg' || a.mimeType === 'image/webp')
@@ -189,31 +186,7 @@ export async function executeUnifiedChatMediaGeneration(params: {
         retailMultiplierOverride: MEDIA_RETAIL_MULTIPLIER,
       });
 
-      const finalCost = finalBilling.creditsUsed;
-      if (finalCost > currentReserved) {
-        const extra = deductCreditsAtomic({
-          userId: params.userId,
-          amount: finalCost - currentReserved,
-          description: `Image reconciliation (${model.displayName})`,
-          idempotencyKey: `unified-img-extra:${params.idempotencyKey}`,
-        });
-        if (extra.ok) {
-          currentReserved = finalCost;
-          currentBalance = extra.balanceAfter;
-        }
-      } else if (finalCost < currentReserved) {
-        const ref = adjustCreditsAtomic({
-          userId: params.userId,
-          delta: currentReserved - finalCost,
-          type: 'refund',
-          description: `Image price adjustment (${model.displayName})`,
-          idempotencyKey: `unified-img-adj:${params.idempotencyKey}`,
-        });
-        if (ref.ok) {
-          currentReserved = finalCost;
-          currentBalance = ref.balanceAfter;
-        }
-      }
+      currentReserved = finalBilling.creditsUsed;
 
       const galleryId = 'img-' + crypto.randomUUID();
       const mimeMatch = /^data:([^;]+);base64,/i.exec(generated.imageDataUrl);
@@ -333,31 +306,7 @@ export async function executeUnifiedChatMediaGeneration(params: {
         retailMultiplierOverride: MEDIA_RETAIL_MULTIPLIER,
       });
 
-      const finalCost = finalBilling.creditsUsed;
-      if (finalCost > currentReserved) {
-        const extra = deductCreditsAtomic({
-          userId: params.userId,
-          amount: finalCost - currentReserved,
-          description: `Video reconciliation (${model.displayName})`,
-          idempotencyKey: `unified-vid-extra:${params.idempotencyKey}`,
-        });
-        if (extra.ok) {
-          currentReserved = finalCost;
-          currentBalance = extra.balanceAfter;
-        }
-      } else if (finalCost < currentReserved) {
-        const ref = adjustCreditsAtomic({
-          userId: params.userId,
-          delta: currentReserved - finalCost,
-          type: 'refund',
-          description: `Video price adjustment (${model.displayName})`,
-          idempotencyKey: `unified-vid-adj:${params.idempotencyKey}`,
-        });
-        if (ref.ok) {
-          currentReserved = finalCost;
-          currentBalance = ref.balanceAfter;
-        }
-      }
+      currentReserved = finalBilling.creditsUsed;
 
       const galleryId = 'vid-' + crypto.randomUUID();
       const storedVideoValue =
@@ -450,16 +399,6 @@ export async function executeUnifiedChatMediaGeneration(params: {
       };
     }
   } catch (err) {
-    // Refund any extra studio reservation on failure (outer catch refunds initial minRequiredCredits)
-    if (extraNeeded > 0) {
-      adjustCreditsAtomic({
-        userId: params.userId,
-        delta: extraNeeded,
-        type: 'refund',
-        description: `Refund: Unified ${params.kind} generation failed (${model.displayName})`,
-        idempotencyKey: `refund-unified-extra:${params.reservationKey}`,
-      });
-    }
     pushStep({
       id: genStepId,
       iteration: 1,

@@ -1,4 +1,7 @@
 import type { AgentStepEvent } from './agentPipeline';
+import type { PlanQuotaLimits, UserQuotaStatus } from './quotaPolicy';
+
+export type { PlanQuotaLimits, UserQuotaStatus };
 
 export type UserRole = 'user' | 'admin';
 export type UserStatus = 'active' | 'suspended';
@@ -40,6 +43,7 @@ export interface UserProfile {
   hasPassword?: boolean;
   createdAt: string;
   adminPortalPath?: string;
+  quotaStatus?: UserQuotaStatus;
 }
 
 export interface AttachmentPayload {
@@ -97,6 +101,7 @@ export interface ChatMessage {
   inputTokens: number;
   outputTokens: number;
   creditsCharged: number;
+  feedback?: 'like' | 'dislike' | null;
   agentSteps?: AgentStepEvent[];
   generatedMedia?: GeneratedMediaItem[];
   createdAt: string;
@@ -136,6 +141,7 @@ export interface AIModelRecord {
   minPlanTier: number;
   isActive: boolean;
   assignedFamilyId?: string | null;
+  logoUrl?: string | null;
   accessibleOnCurrentPlan?: boolean;
 }
 
@@ -152,6 +158,7 @@ export interface SubscriptionPlanRecord {
   maxOutputTokens: number;
   maxFileSizeMb: number;
   dailyRequestLimit: number;
+  quotaLimits?: PlanQuotaLimits;
   features: string[];
   tierLevel: number;
   isActive: boolean;
@@ -270,10 +277,22 @@ export interface RuntimeConfigMap {
   videoStudioEnabled: boolean;
   fileUploadEnabled: boolean;
   defaultNewUserModelId: string;
+  backgroundModelId?: string;
   voiceServerAvailable?: boolean;
   openrouterProfitMarginPercent?: number;
   smartBrainMode?: 'same_family' | 'cross_provider' | 'off';
   providerFamilyVisibility?: Record<string, boolean>;
+  providerFamilyBranding?: Record<
+    string,
+    {
+      label?: string;
+      shortLabel?: string;
+      subtitle?: string;
+      logoUrl?: string | null;
+      badgeText?: string | null;
+      badgeColor?: string | null;
+    }
+  >;
   promoCampaign?: PromoCampaignConfig;
 }
 
@@ -342,4 +361,59 @@ export interface MediaGalleryItem {
   creditsUsed: number;
   createdAt: string;
 }
+
+export type McpConnectorType =
+  | 'builtin_web'
+  | 'builtin_context7'
+  | 'builtin_github'
+  | 'remote_http';
+
+export interface McpToolSummary {
+  name: string;
+  description: string;
+  inputSchema?: {
+    type: 'object';
+    properties?: Record<string, unknown>;
+    required?: string[];
+  };
+}
+
+export interface McpServerRecord {
+  id: string;
+  ownerUserId: string | null;
+  scope: 'global' | 'user';
+  slug: string;
+  name: string;
+  description: string;
+  connectorType: McpConnectorType;
+  endpointUrl: string;
+  authHeaderName: string;
+  hasAuthHeader: boolean;
+  enabled: boolean;
+  allowedPlanSlugs: string[];
+  discoveredTools: McpToolSummary[];
+  lastTestedAt: string | null;
+  lastStatus: 'ready' | 'connected' | 'error' | 'untested';
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface McpGlobalConfig {
+  enabled: boolean;
+  allowCustomUserServers: boolean;
+  allowedPlanSlugs: string[];
+  maxCustomServersPerUser: number;
+  maxToolCallsPerTurn: number;
+}
+
+export interface McpWorkspaceStatus {
+  enabled: boolean;
+  planAllowed: boolean;
+  allowCustomUserServers: boolean;
+  maxCustomServersPerUser: number;
+  planSlug: string;
+  servers: McpServerRecord[];
+}
+
 

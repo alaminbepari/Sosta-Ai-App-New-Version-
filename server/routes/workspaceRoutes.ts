@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { Router } from 'express';
+import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import {
   DEFAULT_OPENROUTER_PROFIT_MARGIN_PERCENT,
@@ -8,11 +8,11 @@ import {
   calculateOpenRouterCredits,
   calculatePlanEffectivePricing,
   canAccessModel,
-  checkDailyRequestQuota,
   estimateProviderCostUsd,
   estimateTokenCount,
   evaluateGuestChatQuota,
   isGuestEligibleModel,
+  parseFriendlyProviderError,
   trimConversationHistoryForCost,
   validateAttachmentLimits,
   validateStudioModelAvailability,
@@ -41,8 +41,16 @@ import {
   validateTrxId,
 } from '../../shared/manualPaymentLogic';
 import { isModelVisibleForFamilySettings } from '../../shared/providerFamilies';
-import { selectCodingAgentTrio, type AgentStageEvent, type AgentStepEvent } from '../../shared/agentPipeline';
+import { isPlanAllowedForMotionVideo } from '../../shared/motionVideo';
+import {
+  isPlanAllowedForVisualBrowser,
+  selectCodingAgentTrio,
+  shouldActivateTrioAgent,
+  type AgentStageEvent,
+  type AgentStepEvent,
+} from '../../shared/agentPipeline';
 import { runAgenticLoop } from '../agentEngine';
+import { runWritingAgentPipeline } from '../writingAgent';
 import { runSmartBrainDecision } from '../../shared/smartBrain';
 import { getSmartBrainCachedReply, setSmartBrainCachedReply } from '../smartBrainCache';
 import { buildPreviewSession, getActivePreviewPort } from '../previewRuntime';
@@ -50,10 +58,39 @@ import {
   db,
   getAutomatedGatewayConfig,
   getManualPaymentConfig,
+  getMcpGlobalConfig,
+  getMotionVideoConfig,
   getPromoCampaignConfig,
   getRuntimeConfig,
   getSystemSettings,
+  getTrioAgentConfig,
+  getVisualBrowserConfig,
+  isPlanAllowedForMcp,
+  listAccessibleMcpServersForUser,
+  loadDecryptedMcpServersByIds,
+  mapMcpServerRow,
 } from '../db';
+import {
+  buildDynamicMcpToolBindings,
+  decryptMcpSecret,
+  discoverRemoteMcpTools,
+  encryptMcpSecret,
+  testMcpServerConnection,
+  validateMcpEndpointUrl,
+  type DynamicMcpToolBinding,
+} from '../mcpClient';
+import {
+  MCP_OAUTH_CALLBACK_PATH,
+  MCP_OAUTH_STATE_COOKIE_NAME,
+  consumeMcpOAuthState,
+  createMcpOAuthState,
+  discoverMcpOAuthMetadata,
+  exchangeMcpOAuthCode,
+  generatePkcePair,
+  getMcpOAuthRedirectUri,
+  renderMcpOAuthCallbackHtml,
+  resolveMcpOAuthClient,
+} from '../mcpOAuth';
 import {
   buildModeSystemInstruction,
   enhanceVideoPromptWithGemini,
@@ -68,15 +105,29 @@ import {
   transcribeAudioWithGemini,
 } from '../aiRouter';
 import {
+  generateMotionCanvasCode,
+  generateMotionStoryboard,
+  resolveClaudeMotionModel,
+  reviseMotionStoryboard,
+} from '../motionVideoService';
+import {
   detectLanguageMetadata,
   normalizeAudioMimeType,
   stripMarkdownForSpeech,
 } from '../../src/lib/voiceUtils';
 import {
-  adjustCreditsAtomic,
-  deductCreditsAtomic,
   refreshUserBillingCycleIfDue,
 } from '../creditService';
+import {
+  checkUserQuotaBeforeAction,
+  getUserQuotaStatus,
+} from '../quotaService';
+import {
+  classifyChatModelQuotaTier,
+  getImageQuotaWeight,
+  parsePlanQuotaLimits,
+  stripInternalQuotaFields,
+} from '../../shared/quotaPolicy';
 import {
   activateVerifiedSubscriptionPayment,
   executeAndVerifyBkashPayment,
@@ -86,6 +137,7 @@ import {
 import {
   createRateLimiter,
   optionalAuth,
+  parseCookieHeader,
   requireAuth,
   verifyStripeWebhookSignature,
 } from '../security';
@@ -121,8 +173,11 @@ const manualPaymentRateLimit = createRateLimiter({
 });
 
 function mapPlanRow(r: Record<string, unknown>): SubscriptionPlanRecord {
+  const planId = String(r.id);
+  const tierLevel = Number(r.tier_level);
+  const parsedQuota = parsePlanQuotaLimits(r.quota_limits_json, planId, tierLevel);
   return {
-    id: String(r.id),
+    id: planId,
     slug: String(r.slug),
     name: String(r.name),
     targetAudience: String(r.target_audience ?? ''),
@@ -134,8 +189,9 @@ function mapPlanRow(r: Record<string, unknown>): SubscriptionPlanRecord {
     maxOutputTokens: Number(r.max_output_tokens),
     maxFileSizeMb: Number(r.max_file_size_mb),
     dailyRequestLimit: Number(r.daily_request_limit),
+    quotaLimits: stripInternalQuotaFields(parsedQuota),
     features: JSON.parse(String(r.features_json || '[]')),
-    tierLevel: Number(r.tier_level),
+    tierLevel,
     isActive: Boolean(r.is_active),
     updatedAt: String(r.updated_at),
   };
@@ -167,6 +223,7 @@ function mapModelRow(
     minPlanTier: Number(r.min_plan_tier),
     isActive: Boolean(r.is_active),
     assignedFamilyId: r.assigned_family_id ? String(r.assigned_family_id) : null,
+    logoUrl: r.logo_url ? String(r.logo_url) : null,
   };
   if (plan) {
     model.accessibleOnCurrentPlan = canAccessModel(plan, model).allowed;
@@ -233,16 +290,6 @@ function enforceMaintenanceGate(
     return true;
   }
   return false;
-}
-
-function getDailyUserRequestCount(userId: string): number {
-  const todayStart = new Date();
-  todayStart.setUTCHours(0, 0, 0, 0);
-  return (
-    db
-      .prepare('SELECT COUNT(*) as c FROM usage_logs WHERE user_id = ? AND created_at >= ?')
-      .get(userId, todayStart.toISOString()) as { c: number }
-  ).c;
 }
 
 function composeSystemInstruction(
@@ -326,6 +373,10 @@ async function runCodingAgentTrioPipeline(params: {
   systemInstruction: string;
   maxOutputTokens: number;
   enableWebTools?: boolean;
+  enableVisualBrowser?: boolean;
+  maxVisualChecks?: number;
+  mcpTools?: DynamicMcpToolBinding[];
+  maxMcpToolCalls?: number;
   signal: AbortSignal;
   onAgentStage: (ev: AgentStageEvent) => void;
   onAgentStep?: (ev: AgentStepEvent) => void;
@@ -343,12 +394,13 @@ async function runCodingAgentTrioPipeline(params: {
   primaryModel: AIModelRecord;
   agentSteps: AgentStepEvent[];
 }> {
-  const [architect, builder, reviewer] = params.trioMembers;
+  const architect = params.trioMembers.find((m) => m.stage === 'architect');
+  const builder = params.trioMembers.find((m) => m.stage === 'builder');
+  const reviewer = params.trioMembers.find((m) => m.stage === 'reviewer');
   let totalInput = 0;
   let totalOutput = 0;
   let totalCostUsd = 0;
   let blueprint = '';
-  let builderDraft = '';
 
   const trackCost = (
     model: AIModelRecord,
@@ -430,8 +482,11 @@ async function runCodingAgentTrioPipeline(params: {
 
   const collectedSteps: AgentStepEvent[] = [];
 
-  // Stage 2: Autonomous Agent Builder + Self-Healing Verification (Claude Builder / Reviewer)
+  // Stage 2: Autonomous Agent Builder + Self-Healing Verification
   const activeAgentMember = builder || reviewer || architect;
+  if (!activeAgentMember) {
+    throw new Error('No active AI coding model is available for the multi-agent pipeline.');
+  }
   const activeRow = params.rowByModelId.get(activeAgentMember.model.id);
   if (!activeRow) {
     throw new Error('No active AI coding model is available for the multi-agent pipeline.');
@@ -461,6 +516,10 @@ async function runCodingAgentTrioPipeline(params: {
     baseSystemInstruction: params.systemInstruction,
     maxOutputTokens: Math.min(10240, Math.max(6144, params.maxOutputTokens)),
     enableWebTools: Boolean(params.enableWebTools),
+    enableVisualBrowser: Boolean(params.enableVisualBrowser),
+    maxVisualChecks: params.maxVisualChecks,
+    mcpTools: params.mcpTools,
+    maxMcpToolCalls: params.maxMcpToolCalls,
     blueprintHint: blueprint || undefined,
     signal: params.signal,
     onAgentStep: (step) => {
@@ -654,7 +713,17 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
   });
   const effectiveGuestMode: 'chat' | 'writing' | 'coding' =
     guestIntent.kind === 'coding' ? 'coding' : parsed.data.mode;
-  const isGuestTrio = effectiveGuestMode === 'coding' && parsed.data.agentMode === 'trio';
+  const trioConfig = getTrioAgentConfig();
+  const guestTrioDecision = shouldActivateTrioAgent({
+    config: trioConfig,
+    requestedAgentMode: parsed.data.agentMode,
+    effectiveMode: effectiveGuestMode,
+    originalMode: parsed.data.mode,
+    prompt: parsed.data.content,
+    isGuest: true,
+    hasExistingCodingArtifacts: guestHasExistingCoding,
+  });
+  const isGuestTrio = guestTrioDecision.active;
   const guestCandidateRows =
     (parsed.data.autoMode && runtime.smartBrainMode !== 'off') || isGuestTrio
       ? (db
@@ -663,7 +732,7 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
                     p.env_key_name, p.is_active as provider_active, p.max_retries
              FROM ai_models m
              JOIN ai_providers p ON p.id = m.provider_id
-             WHERE m.is_active = 1 AND p.is_active = 1 AND m.min_plan_tier = 0`
+             WHERE m.is_active = 1 AND p.is_active = 1${isGuestTrio ? '' : ' AND m.min_plan_tier = 0'}`
           )
           .all() as Array<Record<string, unknown>>)
       : [modelRow];
@@ -696,6 +765,35 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
     if (matched) {
       effectiveModelRow = matched.row;
       model = matched.model;
+    }
+  }
+
+  // Apply explicit Admin-configured Background AI Model for guest Auto / Writing tasks when eligible
+  const configuredGuestBgId = runtime.backgroundModelId?.trim();
+  if (
+    configuredGuestBgId &&
+    configuredGuestBgId !== 'auto' &&
+    (parsed.data.autoMode || effectiveGuestMode === 'writing')
+  ) {
+    const bgRow = db
+      .prepare(
+        `SELECT m.*, p.slug as provider_slug, p.name as provider_name, p.base_url,
+                p.env_key_name, p.is_active as provider_active, p.max_retries
+         FROM ai_models m
+         JOIN ai_providers p ON p.id = m.provider_id
+         WHERE m.id = ? AND m.is_active = 1 AND p.is_active = 1`
+      )
+      .get(configuredGuestBgId) as Record<string, unknown> | undefined;
+    if (bgRow) {
+      const bgCandidate = mapModelRow(bgRow);
+      if (
+        isGuestEligibleModel(bgCandidate) &&
+        validateStudioModelAvailability(bgCandidate, 'chat').valid &&
+        isModelVisibleForFamilySettings(bgCandidate, runtime.providerFamilyVisibility)
+      ) {
+        effectiveModelRow = bgRow;
+        model = bgCandidate;
+      }
     }
   }
 
@@ -765,12 +863,14 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
     }
 
     const guestAutoWeb =
-      effectiveGuestMode === 'chat' && detectAutoWebResearch(parsed.data.content);
+      effectiveGuestMode !== 'coding' && detectAutoWebResearch(parsed.data.content);
     const guestAgentActive =
       effectiveGuestMode === 'coding'
         ? parsed.data.agentEnabled !== false
         : Boolean(parsed.data.agentEnabled || parsed.data.webSearchEnabled || guestAutoWeb);
-    const guestWebTools = Boolean(parsed.data.webSearchEnabled || parsed.data.agentEnabled || guestAutoWeb);
+    const guestWebTools = Boolean(
+      parsed.data.webSearchEnabled || parsed.data.agentEnabled || guestAutoWeb || effectiveGuestMode === 'coding'
+    );
 
     if (guestBrain.instantReply && !guestAgentActive) {
       sendEvent('chunk', { text: guestBrain.instantReply });
@@ -822,14 +922,22 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
     const guestPriorAssistantContents = (parsed.data.history ?? [])
       .filter((h) => h.role === 'assistant')
       .map((h) => h.content);
+    const guestVisualBrowserCfg = getVisualBrowserConfig();
+    const guestVisualBrowserEnabled =
+      effectiveGuestMode === 'coding' &&
+      guestVisualBrowserCfg.enabled &&
+      guestVisualBrowserCfg.allowGuests;
 
     if (isGuestTrio) {
-      const guestRowMap = new Map(visibleGuestCandidates.map((c) => [c.model.id, c.row]));
+      const allGuestActive = guestCandidateRows.map((r) => ({ row: r, model: mapModelRow(r) }));
+      const guestRowMap = new Map(allGuestActive.map((c) => [c.model.id, c.row]));
       guestRowMap.set(model.id, effectiveModelRow);
       const trioMembers = selectCodingAgentTrio({
-        candidateModels: visibleGuestCandidates.map((c) => c.model),
+        candidateModels: allGuestActive.map((c) => c.model),
         fallbackModel: model,
         isGuest: true,
+        trioConfig,
+        enabledStages: guestTrioDecision.enabledStages,
       });
       result = await runCodingAgentTrioPipeline({
         trioMembers,
@@ -840,12 +948,36 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
         systemInstruction,
         maxOutputTokens: guestBrain.maxOutputTokens,
         enableWebTools: guestWebTools,
+        enableVisualBrowser: guestVisualBrowserEnabled,
+        maxVisualChecks: guestVisualBrowserCfg.maxChecksPerTurn,
         signal: abortController.signal,
         onAgentStage: (ev) => sendEvent('agent', ev),
         onAgentStep: (ev) => sendEvent('agent_step', ev),
         onWorkspaceSync: (ws) => sendEvent('workspace', ws),
         onChunk: (delta) => sendEvent('chunk', { text: delta }),
       });
+    } else if (effectiveGuestMode === 'writing') {
+      const writingRes = await runWritingAgentPipeline({
+        model,
+        baseUrl: String(effectiveModelRow.base_url),
+        envKeyName: String(effectiveModelRow.env_key_name),
+        maxRetries: Number(effectiveModelRow.max_retries ?? 2),
+        historyMessages: routerMessages,
+        userPrompt: parsed.data.content,
+        baseSystemInstruction: systemInstruction,
+        maxOutputTokens: Math.min(
+          Number(effectiveModelRow.max_output_tokens ?? 8192),
+          Math.max(2048, guestBrain.maxOutputTokens)
+        ),
+        enableWebTools: guestWebTools,
+        signal: abortController.signal,
+        onAgentStep: (ev) => sendEvent('agent_step', ev),
+        onChunk: (delta) => sendEvent('chunk', { text: delta }),
+      });
+      result = {
+        ...writingRes,
+        agentSteps: writingRes.steps,
+      };
     } else if (guestAgentActive) {
       const agentRes = await runAgenticLoop({
         mode: effectiveGuestMode,
@@ -862,6 +994,8 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
           Math.max(4096, guestBrain.maxOutputTokens)
         ),
         enableWebTools: guestWebTools,
+        enableVisualBrowser: guestVisualBrowserEnabled,
+        maxVisualChecks: guestVisualBrowserCfg.maxChecksPerTurn,
         signal: abortController.signal,
         onAgentStep: (ev) => sendEvent('agent_step', ev),
         onWorkspaceSync: (ws) => sendEvent('workspace', ws),
@@ -927,8 +1061,12 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
     });
     res.end();
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'AI generation failed.';
-    sendEvent('error', { error: message });
+    const rawMessage = err instanceof Error ? err.message : 'AI generation failed.';
+    console.error('[Guest Stream Error]', rawMessage.slice(0, 500));
+    const safeMessage = /disabled by the administrator|free guest chats/i.test(rawMessage)
+      ? rawMessage
+      : parseFriendlyProviderError(rawMessage, 'chat');
+    sendEvent('error', { error: safeMessage });
     res.end();
   }
 });
@@ -1014,14 +1152,19 @@ workspaceRouter.post('/projects', requireAuth, (req, res) => {
 });
 
 workspaceRouter.delete('/projects/:id', requireAuth, (req, res) => {
-  const result = db
-    .prepare('DELETE FROM projects WHERE id = ? AND user_id = ?')
-    .run(req.params.id, req.authUser!.id);
-  if (result.changes === 0) {
+  const existing = db
+    .prepare('SELECT user_id FROM projects WHERE id = ?')
+    .get(req.params.id) as { user_id: string } | undefined;
+
+  if (existing && existing.user_id !== req.authUser!.id) {
     res.status(404).json({ error: 'Project not found.' });
     return;
   }
-  res.json({ ok: true });
+
+  const result = db
+    .prepare('DELETE FROM projects WHERE id = ? AND user_id = ?')
+    .run(req.params.id, req.authUser!.id);
+  res.json({ ok: true, deleted: result.changes > 0 });
 });
 
 // Conversations CRUD
@@ -1141,6 +1284,8 @@ workspaceRouter.get('/conversations/:id', requireAuth, (req, res) => {
     inputTokens: Number(m.input_tokens),
     outputTokens: Number(m.output_tokens),
     creditsCharged: Number(m.credits_charged),
+    feedback:
+      m.feedback === 'like' || m.feedback === 'dislike' ? (m.feedback as 'like' | 'dislike') : null,
     agentSteps: (() => {
       try {
         const parsedSteps = JSON.parse(String(m.agent_steps_json || '[]'));
@@ -1276,14 +1421,61 @@ workspaceRouter.patch('/conversations/:id', requireAuth, (req, res) => {
 });
 
 workspaceRouter.delete('/conversations/:id', requireAuth, (req, res) => {
-  const result = db
-    .prepare('DELETE FROM conversations WHERE id = ? AND user_id = ?')
-    .run(req.params.id, req.authUser!.id);
-  if (result.changes === 0) {
+  const existing = db
+    .prepare('SELECT user_id FROM conversations WHERE id = ?')
+    .get(req.params.id) as { user_id: string } | undefined;
+
+  if (existing && existing.user_id !== req.authUser!.id) {
     res.status(404).json({ error: 'Conversation not found.' });
     return;
   }
-  res.json({ ok: true });
+
+  let deleted = false;
+  if (existing) {
+    const deleteTx = db.transaction((convId: string, ownerId: string) => {
+      db.prepare('DELETE FROM messages WHERE conversation_id = ?').run(convId);
+      db.prepare('DELETE FROM workspace_files WHERE conversation_id = ?').run(convId);
+      const result = db
+        .prepare('DELETE FROM conversations WHERE id = ? AND user_id = ?')
+        .run(convId, ownerId);
+      return result.changes > 0;
+    });
+    deleted = deleteTx(req.params.id, req.authUser!.id);
+  }
+
+  res.json({ ok: true, deleted });
+});
+
+const messageFeedbackSchema = z.object({
+  feedback: z.enum(['like', 'dislike']).nullable(),
+});
+
+workspaceRouter.post('/messages/:id/feedback', requireAuth, (req, res) => {
+  const parsed = messageFeedbackSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid feedback payload.' });
+    return;
+  }
+
+  const owned = db
+    .prepare(
+      `SELECT m.id
+       FROM messages m
+       JOIN conversations c ON c.id = m.conversation_id
+       WHERE m.id = ? AND c.user_id = ? AND m.role = 'assistant'`
+    )
+    .get(req.params.id, req.authUser!.id) as { id: string } | undefined;
+
+  if (!owned) {
+    res.status(404).json({ error: 'Assistant message not found.' });
+    return;
+  }
+
+  db.prepare('UPDATE messages SET feedback = ? WHERE id = ?').run(
+    parsed.data.feedback,
+    req.params.id
+  );
+  res.json({ ok: true, feedback: parsed.data.feedback });
 });
 
 // Streaming Multi-Model Chat Route (SSE)
@@ -1297,6 +1489,7 @@ const streamChatSchema = z.object({
   capability: z.enum(['auto', 'coding', 'image', 'video']).optional(),
   agentEnabled: z.boolean().optional(),
   webSearchEnabled: z.boolean().optional(),
+  mcpServerIds: z.array(z.string().min(1).max(80)).max(8).optional(),
   content: z.string().min(1).max(120_000),
   modeOptions: z.record(z.string(), z.string()).optional(),
   attachments: z
@@ -1343,15 +1536,6 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
     return;
   }
   const plan = mapPlanRow(planRow);
-
-  // Enforce daily request limit
-  const dailyQuota = checkDailyRequestQuota(getDailyUserRequestCount(userId), plan.dailyRequestLimit);
-  if (!dailyQuota.allowed) {
-    res.status(429).json({
-      error: `Daily request limit (${dailyQuota.limit}) reached for your ${plan.name} plan.`,
-    });
-    return;
-  }
 
   // Validate attachments against admin kill-switch & plan file size limits
   const attachments: AttachmentPayload[] = parsed.data.attachments ?? [];
@@ -1424,21 +1608,25 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
     }
   }
 
-  const minRequiredCredits = 1;
-  const idempotencyKey = parsed.data.idempotencyKey || `chat:${crypto.randomUUID()}`;
-  const reservationKey = `reserve:${idempotencyKey}`;
-  const reservation = deductCreditsAtomic({
+  // Enforce 3-layer Daily + Weekly + Fair-Use Chat Quota before creating conversation/messages
+  const chatQuotaTier = classifyChatModelQuotaTier(model.minPlanTier);
+  const chatQuotaCheck = checkUserQuotaBeforeAction({
     userId,
-    amount: minRequiredCredits,
-    description: `${model.displayName} (${parsed.data.mode}) — base request reservation`,
-    idempotencyKey: reservationKey,
+    action: 'chat',
+    chatTier: chatQuotaTier,
   });
-  if (!reservation.ok) {
-    res.status(402).json({
-      error: `Insufficient credits (${userRow.credits_balance} left). This model requires at least ${minRequiredCredits} credit(s). Upgrade your plan or contact support.`,
+  if (!chatQuotaCheck.allowed) {
+    res.status(429).json({
+      code: chatQuotaCheck.code,
+      resetsAt: chatQuotaCheck.resetsAt,
+      error: chatQuotaCheck.error || `Quota limit reached for your ${plan.name} plan.`,
     });
     return;
   }
+
+  const minRequiredCredits = 0;
+  const idempotencyKey = parsed.data.idempotencyKey || `chat:${crypto.randomUUID()}`;
+  const reservationKey = `reserve:${idempotencyKey}`;
 
   // Ensure or create conversation
   const nowIso = new Date().toISOString();
@@ -1538,8 +1726,36 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
     hasExistingCodingArtifacts: hasCodingHistory,
   });
   const effectiveAuthMode = authIntent.kind === 'coding' ? 'coding' : parsed.data.mode;
-
-  const isAuthTrio = effectiveAuthMode === 'coding' && parsed.data.agentMode === 'trio';
+  const authTrioConfig = getTrioAgentConfig();
+  const authTrioDecision = shouldActivateTrioAgent({
+    config: authTrioConfig,
+    requestedAgentMode: parsed.data.agentMode,
+    effectiveMode: effectiveAuthMode,
+    originalMode: parsed.data.mode,
+    prompt: parsed.data.content,
+    isGuest: false,
+    plan,
+    hasExistingCodingArtifacts: hasCodingHistory,
+  });
+  let isAuthTrio = authTrioDecision.active;
+  if (isAuthTrio) {
+    const trioQuotaCheck = checkUserQuotaBeforeAction({
+      userId,
+      action: 'trio',
+    });
+    if (!trioQuotaCheck.allowed) {
+      if (parsed.data.agentMode === 'trio') {
+        res.status(429).json({
+          code: trioQuotaCheck.code,
+          resetsAt: trioQuotaCheck.resetsAt,
+          error: trioQuotaCheck.error || `Trio Agent quota reached for your ${plan.name} plan.`,
+        });
+        return;
+      }
+      // Graceful fallback to built-in single agent when auto-detected Trio quota is exhausted
+      isAuthTrio = false;
+    }
+  }
   const candidateModelRows =
     (parsed.data.autoMode && runtimeCfg.smartBrainMode !== 'off') || isAuthTrio
       ? (db
@@ -1579,6 +1795,37 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
     if (matched) {
       effectiveModelRow = matched.row;
       effectiveModel = matched.model;
+    }
+  }
+
+  // Apply explicit Admin-configured Background AI Model for Auto mode & Background Agent tasks
+  const configuredBgId = runtimeCfg.backgroundModelId?.trim();
+  if (
+    configuredBgId &&
+    configuredBgId !== 'auto' &&
+    (parsed.data.autoMode || effectiveAuthMode === 'writing')
+  ) {
+    const bgRow = db
+      .prepare(
+        `SELECT m.*, p.slug as provider_slug, p.name as provider_name, p.base_url,
+                p.env_key_name, p.is_active as provider_active, p.max_retries
+         FROM ai_models m
+         JOIN ai_providers p ON p.id = m.provider_id
+         WHERE m.id = ? AND m.is_active = 1 AND p.is_active = 1`
+      )
+      .get(configuredBgId) as Record<string, unknown> | undefined;
+    if (bgRow) {
+      const bgCandidate = mapModelRow(bgRow, plan);
+      const bgAccess = canAccessModel(plan, bgCandidate);
+      const bgAvail = validateStudioModelAvailability(bgCandidate, 'chat');
+      const bgFamilyOk = isModelVisibleForFamilySettings(
+        bgCandidate,
+        runtimeCfg.providerFamilyVisibility
+      );
+      if (bgAvail.valid && bgFamilyOk && (bgAccess.allowed || req.authUser?.role === 'admin')) {
+        effectiveModelRow = bgRow;
+        effectiveModel = bgCandidate;
+      }
     }
   }
 
@@ -1674,12 +1921,16 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         completedIso
       );
       db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(completedIso, conversationId);
+      const mediaWeight =
+        authIntent.kind === 'image'
+          ? getImageQuotaWeight({ modelId: mediaRes.model.id, modelKey: mediaRes.model.modelKey })
+          : 1;
       db.prepare(`
         INSERT OR IGNORE INTO usage_logs (
           id, user_id, conversation_id, model_id, provider_slug, mode,
           input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
-          status, error_message, idempotency_key, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'success', NULL, ?, ?)
+          status, error_message, idempotency_key, quota_weight, is_trio, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'success', NULL, ?, ?, 0, ?)
       `).run(
         'usg-' + crypto.randomUUID(),
         userId,
@@ -1692,6 +1943,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         mediaRes.providerCostUsd,
         latencyMs,
         idempotencyKey,
+        mediaWeight,
         completedIso
       );
 
@@ -1702,6 +1954,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         outputTokens: 0,
         creditsUsed: mediaRes.creditsUsed,
         creditsBalance: mediaRes.creditsBalance,
+        quotaStatus: getUserQuotaStatus(userId),
         latencyMs,
         agentSteps: mediaRes.steps,
         generatedMedia: generatedMediaList,
@@ -1710,16 +1963,40 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
       return;
     }
 
+    const requestedMcpIds = parsed.data.mcpServerIds ?? [];
+    const mcpGlobalCfg = getMcpGlobalConfig();
+    const activeMcpServers =
+      requestedMcpIds.length > 0
+        ? loadDecryptedMcpServersByIds({
+            userId,
+            planSlug: plan.slug,
+            isAdmin: req.authUser?.role === 'admin',
+            serverIds: requestedMcpIds,
+          })
+        : [];
+    const activeMcpTools: DynamicMcpToolBinding[] =
+      activeMcpServers.length > 0
+        ? buildDynamicMcpToolBindings(activeMcpServers)
+        : [];
+    const hasActiveMcp = activeMcpTools.length > 0;
+
     const authAutoWeb =
-      effectiveAuthMode === 'chat' && detectAutoWebResearch(parsed.data.content);
+      effectiveAuthMode !== 'coding' && detectAutoWebResearch(parsed.data.content);
     const authAgentActive =
       effectiveAuthMode === 'coding'
-        ? parsed.data.agentEnabled !== false
-        : Boolean(parsed.data.agentEnabled || parsed.data.webSearchEnabled || authAutoWeb);
-    const authWebTools = Boolean(parsed.data.webSearchEnabled || parsed.data.agentEnabled || authAutoWeb);
+        ? parsed.data.agentEnabled !== false || hasActiveMcp
+        : Boolean(
+            parsed.data.agentEnabled ||
+              parsed.data.webSearchEnabled ||
+              authAutoWeb ||
+              hasActiveMcp
+          );
+    const authWebTools = Boolean(
+      parsed.data.webSearchEnabled || parsed.data.agentEnabled || authAutoWeb || effectiveAuthMode === 'coding'
+    );
 
     const cachedReply =
-      !brain.instantReply && brain.cacheEligible && !authWebTools
+      !brain.instantReply && brain.cacheEligible && !authWebTools && !hasActiveMcp
         ? getSmartBrainCachedReply({
             modelId: effectiveModel.id,
             mode: effectiveAuthMode,
@@ -1741,7 +2018,17 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
       .filter((m) => m.role === 'assistant')
       .map((m) => m.content);
 
-    if (brain.instantReply && !authAgentActive) {
+    const authVisualBrowserCfg = getVisualBrowserConfig();
+    const authVisualBrowserEnabled =
+      effectiveAuthMode === 'coding' &&
+      authVisualBrowserCfg.enabled &&
+      isPlanAllowedForVisualBrowser(
+        plan.slug,
+        authVisualBrowserCfg.allowedPlanSlugs,
+        req.authUser?.role === 'admin'
+      );
+
+    if (brain.instantReply && !authAgentActive && !hasActiveMcp) {
       servedZeroApiCost = true;
       smartBrainLogReason = 'instant-greeting';
       sendEvent('chunk', { text: brain.instantReply });
@@ -1762,13 +2049,16 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         providerCostUsd: 0,
       };
     } else if (isAuthTrio) {
-      const authRowMap = new Map(visibleCandidates.map((c) => [c.model.id, c.row]));
+      const allAuthActive = candidateModelRows.map((r) => ({ row: r, model: mapModelRow(r, plan) }));
+      const authRowMap = new Map(allAuthActive.map((c) => [c.model.id, c.row]));
       authRowMap.set(effectiveModel.id, effectiveModelRow);
       const trioMembers = selectCodingAgentTrio({
-        candidateModels: visibleCandidates.map((c) => c.model),
+        candidateModels: allAuthActive.map((c) => c.model),
         fallbackModel: effectiveModel,
         plan,
         isGuest: false,
+        trioConfig: authTrioConfig,
+        enabledStages: authTrioDecision.enabledStages,
       });
       const trioRes = await runCodingAgentTrioPipeline({
         conversationId,
@@ -1780,6 +2070,10 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         systemInstruction,
         maxOutputTokens: brain.maxOutputTokens,
         enableWebTools: authWebTools,
+        enableVisualBrowser: authVisualBrowserEnabled,
+        maxVisualChecks: authVisualBrowserCfg.maxChecksPerTurn,
+        mcpTools: activeMcpTools,
+        maxMcpToolCalls: mcpGlobalCfg.maxToolCallsPerTurn,
         signal: abortController.signal,
         onAgentStage: (ev) => sendEvent('agent', ev),
         onAgentStep: (ev) => sendEvent('agent_step', ev),
@@ -1787,7 +2081,30 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         onChunk: (delta) => sendEvent('chunk', { text: delta }),
       });
       result = trioRes;
-      smartBrainLogReason = 'coding-agent-trio';
+      smartBrainLogReason = hasActiveMcp ? 'coding-agent-trio-mcp' : 'coding-agent-trio';
+    } else if (effectiveAuthMode === 'writing' && !hasActiveMcp) {
+      const writingRes = await runWritingAgentPipeline({
+        model: effectiveModel,
+        baseUrl: String(effectiveModelRow.base_url),
+        envKeyName: String(effectiveModelRow.env_key_name),
+        maxRetries: Number(effectiveModelRow.max_retries ?? 2),
+        historyMessages: routerMessages,
+        userPrompt: parsed.data.content,
+        baseSystemInstruction: systemInstruction,
+        maxOutputTokens: Math.min(
+          Number(effectiveModelRow.max_output_tokens ?? 8192),
+          Math.max(2048, brain.maxOutputTokens)
+        ),
+        enableWebTools: authWebTools,
+        signal: abortController.signal,
+        onAgentStep: (ev) => sendEvent('agent_step', ev),
+        onChunk: (delta) => sendEvent('chunk', { text: delta }),
+      });
+      result = {
+        ...writingRes,
+        agentSteps: writingRes.steps,
+      };
+      smartBrainLogReason = 'writing-agent-pipeline';
     } else if (authAgentActive) {
       const agentRes = await runAgenticLoop({
         conversationId,
@@ -1806,6 +2123,10 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
           Math.max(4096, brain.maxOutputTokens)
         ),
         enableWebTools: authWebTools,
+        enableVisualBrowser: authVisualBrowserEnabled,
+        maxVisualChecks: authVisualBrowserCfg.maxChecksPerTurn,
+        mcpTools: activeMcpTools,
+        maxMcpToolCalls: mcpGlobalCfg.maxToolCallsPerTurn,
         signal: abortController.signal,
         onAgentStep: (ev) => sendEvent('agent_step', ev),
         onWorkspaceSync: (ws) => sendEvent('workspace', ws),
@@ -1815,7 +2136,13 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         ...agentRes,
         agentSteps: agentRes.steps,
       };
-      smartBrainLogReason = effectiveAuthMode === 'coding' ? 'coding-agentic-loop' : 'agentic-tools';
+      smartBrainLogReason = hasActiveMcp
+        ? effectiveAuthMode === 'coding'
+          ? 'coding-agentic-mcp'
+          : 'agentic-mcp-tools'
+        : effectiveAuthMode === 'coding'
+        ? 'coding-agentic-loop'
+        : 'agentic-tools';
     } else {
       const singleMaxOutput =
         effectiveAuthMode === 'coding'
@@ -1887,22 +2214,8 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         ? Math.max(0, Number((baselineCostUsd - estimatedCostUsd).toFixed(6)))
         : 0;
 
-    const extraCredits = Math.max(0, creditsUsed - minRequiredCredits);
-    let finalBalance = reservation.balanceAfter;
-    let totalCharged = minRequiredCredits;
-
-    if (extraCredits > 0) {
-      const extraDeduction = deductCreditsAtomic({
-        userId,
-        amount: extraCredits,
-        description: `${effectiveModel.displayName} (${parsed.data.mode}) — ${result.inputTokens + result.outputTokens} tokens`,
-        idempotencyKey,
-      });
-      if (extraDeduction.ok) {
-        finalBalance = extraDeduction.balanceAfter;
-        totalCharged = minRequiredCredits + extraCredits;
-      }
-    }
+    const finalBalance = userRow.credits_balance;
+    const totalCharged = creditsUsed;
 
     const assistantMsgId = 'msg-' + crypto.randomUUID();
     const completedIso = new Date().toISOString();
@@ -1932,8 +2245,8 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
         status, error_message, idempotency_key,
         smart_brain_mode, smart_brain_reason, smart_brain_switched, smart_brain_cache_hit, smart_brain_saved_usd,
-        created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)
+        quota_weight, is_trio, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, 1, ?, ?)
     `).run(
       'usg-' + crypto.randomUUID(),
       userId,
@@ -1953,6 +2266,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
       brain.switchedModel ? 1 : 0,
       servedZeroApiCost ? 1 : 0,
       smartBrainSavedUsd,
+      isAuthTrio ? 1 : 0,
       completedIso
     );
 
@@ -1963,21 +2277,19 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
       outputTokens: result.outputTokens,
       creditsUsed: totalCharged,
       creditsBalance: finalBalance,
+      quotaStatus: getUserQuotaStatus(userId),
       latencyMs,
       agentSteps: result.agentSteps ?? [],
     });
     res.end();
   } catch (err) {
     const latencyMs = Date.now() - startedAt;
-    const message = err instanceof Error ? err.message : 'AI generation failed.';
-    // Auto-refund the reserved base credits when generation fails
-    adjustCreditsAtomic({
-      userId,
-      delta: minRequiredCredits,
-      type: 'refund',
-      description: `Refund: ${model.displayName} (${parsed.data.mode}) failed`,
-      idempotencyKey: `refund:${reservationKey}`,
-    });
+    const rawMessage = err instanceof Error ? err.message : 'AI generation failed.';
+    console.error('[Auth Stream Error]', rawMessage.slice(0, 500));
+    const safeMessage =
+      /disabled by the administrator|quota|limit|fair-use|resets in|upgrade/i.test(rawMessage)
+        ? rawMessage
+        : parseFriendlyProviderError(rawMessage, 'chat');
     db.prepare(`
       INSERT OR IGNORE INTO usage_logs (
         id, user_id, conversation_id, model_id, provider_slug, mode,
@@ -1992,12 +2304,12 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
       model.providerSlug,
       parsed.data.mode,
       latencyMs,
-      message.slice(0, 400),
+      rawMessage.slice(0, 400),
       idempotencyKey,
       new Date().toISOString()
     );
 
-    sendEvent('error', { error: message });
+    sendEvent('error', { error: safeMessage });
     res.end();
   }
 });
@@ -2250,11 +2562,13 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
     return;
   }
   const plan = mapPlanRow(planRow);
-
-  const dailyQuota = checkDailyRequestQuota(getDailyUserRequestCount(userId), plan.dailyRequestLimit);
-  if (!dailyQuota.allowed) {
-    res.status(429).json({
-      error: `Daily request limit (${dailyQuota.limit}) reached for your ${plan.name} plan.`,
+  if (
+    req.authUser?.role !== 'admin' &&
+    (plan.slug.trim().toLowerCase() === 'free' || plan.tierLevel <= 0)
+  ) {
+    res.status(403).json({
+      code: 'MEDIA_STUDIO_UPGRADE_REQUIRED',
+      error: 'Media Studio is not available on the Free plan. Upgrade to Starter or higher to use Media Studio.',
     });
     return;
   }
@@ -2286,36 +2600,32 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
     return;
   }
 
+  const imageWeight = getImageQuotaWeight({
+    modelId: model.id,
+    modelKey: model.modelKey,
+    imageSize: parsed.data.imageSize,
+  });
+  const imageQuotaCheck = checkUserQuotaBeforeAction({
+    userId,
+    action: 'image',
+    imageWeight,
+  });
+  if (!imageQuotaCheck.allowed) {
+    res.status(429).json({
+      code: imageQuotaCheck.code,
+      resetsAt: imageQuotaCheck.resetsAt,
+      error: imageQuotaCheck.error || `Image quota limit reached for your ${plan.name} plan.`,
+    });
+    return;
+  }
+
   const resolutionMultiplier =
     parsed.data.imageSize === '4K' ? 1.8 : parsed.data.imageSize === '2K' ? 1.4 : 1;
   const fallbackImageUnitUsd = Number(
     ((model.providerOutputCostPer1m > 0 ? model.providerOutputCostPer1m : 0.04) * resolutionMultiplier).toFixed(4)
   );
-  const estimatedImageBilling = calculateOpenRouterCredits({
-    providerInputCostPer1m: 0,
-    providerOutputCostPer1m: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-    fallbackUnitCostUsd: fallbackImageUnitUsd,
-    retailMultiplierOverride: MEDIA_RETAIL_MULTIPLIER,
-  });
-  const costCredits = estimatedImageBilling.creditsUsed;
   const startedAt = Date.now();
   const idempotencyKey = parsed.data.idempotencyKey || `img:${crypto.randomUUID()}`;
-
-  // Reserve credits atomically BEFORE invoking the AI provider to prevent parallel-request bypass
-  const deduction = deductCreditsAtomic({
-    userId,
-    amount: costCredits,
-    description: `Image Generation (${model.displayName}, ${parsed.data.aspectRatio}${parsed.data.imageSize ? `, ${parsed.data.imageSize}` : ''})`,
-    idempotencyKey,
-  });
-  if (!deduction.ok) {
-    res.status(402).json({
-      error: `Insufficient credits. Image generation requires ${costCredits.toLocaleString()} credits (${userRow.credits_balance.toLocaleString()} available).`,
-    });
-    return;
-  }
 
   try {
     const generated = await routeImageGeneration({
@@ -2338,35 +2648,8 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
       fallbackUnitCostUsd: fallbackImageUnitUsd,
       retailMultiplierOverride: MEDIA_RETAIL_MULTIPLIER,
     });
-    let finalCreditsUsed = costCredits;
-    let finalBalance = deduction.balanceAfter;
-    if (generated.providerCostUsd && finalImageBilling.creditsUsed !== costCredits) {
-      const diff = finalImageBilling.creditsUsed - costCredits;
-      if (diff > 0) {
-        const extra = deductCreditsAtomic({
-          userId,
-          amount: diff,
-          description: `Image Generation reconciliation (${model.displayName})`,
-          idempotencyKey: `img-extra:${idempotencyKey}`,
-        });
-        if (extra.ok) {
-          finalCreditsUsed = finalImageBilling.creditsUsed;
-          finalBalance = extra.balanceAfter;
-        }
-      } else if (diff < 0) {
-        const refunded = adjustCreditsAtomic({
-          userId,
-          delta: Math.abs(diff),
-          type: 'refund',
-          description: `Image Generation price adjustment (${model.displayName})`,
-          idempotencyKey: `img-adj:${idempotencyKey}`,
-        });
-        if (refunded.ok) {
-          finalCreditsUsed = finalImageBilling.creditsUsed;
-          finalBalance = refunded.balanceAfter;
-        }
-      }
-    }
+    const finalCreditsUsed = finalImageBilling.creditsUsed;
+    const finalBalance = userRow.credits_balance;
 
     const latencyMs = Date.now() - startedAt;
     const nowIso = new Date().toISOString();
@@ -2424,8 +2707,8 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
       INSERT OR IGNORE INTO usage_logs (
         id, user_id, conversation_id, model_id, provider_slug, mode,
         input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
-        status, error_message, idempotency_key, created_at
-      ) VALUES (?, ?, NULL, ?, ?, 'image', ?, 0, ?, ?, ?, 'success', NULL, ?, ?)
+        status, error_message, idempotency_key, quota_weight, is_trio, created_at
+      ) VALUES (?, ?, NULL, ?, ?, 'image', ?, 0, ?, ?, ?, 'success', NULL, ?, ?, 0, ?)
     `).run(
       'usg-' + crypto.randomUUID(),
       userId,
@@ -2436,6 +2719,7 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
       finalImageBilling.providerCostUsd,
       latencyMs,
       idempotencyKey,
+      imageWeight,
       nowIso
     );
 
@@ -2447,18 +2731,14 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
       revisedPrompt: generated.revisedPrompt,
       creditsUsed: finalCreditsUsed,
       creditsBalance: finalBalance,
+      quotaStatus: getUserQuotaStatus(userId),
       latencyMs,
     });
   } catch (err) {
     const latencyMs = Date.now() - startedAt;
-    const message = err instanceof Error ? err.message : 'Image generation failed.';
-    adjustCreditsAtomic({
-      userId,
-      delta: costCredits,
-      type: 'refund',
-      description: `Refund: Image Generation (${model.displayName}) failed`,
-      idempotencyKey: `refund:${idempotencyKey}`,
-    });
+    const rawMessage = err instanceof Error ? err.message : 'Image generation failed.';
+    console.error('[Image Generation Error]', rawMessage.slice(0, 500));
+    const safeMessage = parseFriendlyProviderError(rawMessage, 'image');
     db.prepare(`
       INSERT OR IGNORE INTO usage_logs (
         id, user_id, conversation_id, model_id, provider_slug, mode,
@@ -2472,11 +2752,11 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
       model.providerSlug,
       estimateTokenCount(parsed.data.prompt),
       latencyMs,
-      message.slice(0, 400),
+      rawMessage.slice(0, 400),
       idempotencyKey,
       new Date().toISOString()
     );
-    res.status(502).json({ error: message });
+    res.status(502).json({ error: safeMessage });
   }
 });
 
@@ -2495,6 +2775,13 @@ workspaceRouter.post('/videos/enhance-prompt', requireAuth, aiRateLimit, async (
     res.status(403).json({ error: 'Video Studio is currently disabled by the administrator.' });
     return;
   }
+  if (req.authUser?.role !== 'admin' && resolveUserPlanSlug(req.authUser!.id) === 'free') {
+    res.status(403).json({
+      code: 'MEDIA_STUDIO_UPGRADE_REQUIRED',
+      error: 'Media Studio is not available on the Free plan. Upgrade to Starter or higher to use Media Studio.',
+    });
+    return;
+  }
   const parsed = videoEnhanceSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: 'Write a short idea first before enhancing.' });
@@ -2507,8 +2794,10 @@ workspaceRouter.post('/videos/enhance-prompt', requireAuth, aiRateLimit, async (
       : await enhanceVideoPromptWithOpenRouter(parsed.data);
     res.json(result);
   } catch (err) {
+    const rawMessage = err instanceof Error ? err.message : 'Unable to enhance video prompt right now.';
+    console.error('[Video Enhance Error]', rawMessage.slice(0, 500));
     res.status(502).json({
-      error: err instanceof Error ? err.message : 'Unable to enhance video prompt right now.',
+      error: parseFriendlyProviderError(rawMessage, 'video'),
     });
   }
 });
@@ -2565,18 +2854,20 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
     return;
   }
   const plan = mapPlanRow(planRow);
-
-  const dailyQuota = checkDailyRequestQuota(getDailyUserRequestCount(userId), plan.dailyRequestLimit);
-  if (!dailyQuota.allowed) {
-    res.status(429).json({
-      error: `Daily request limit (${dailyQuota.limit}) reached for your ${plan.name} plan.`,
+  if (
+    req.authUser?.role !== 'admin' &&
+    (plan.slug.trim().toLowerCase() === 'free' || plan.tierLevel <= 0)
+  ) {
+    res.status(403).json({
+      code: 'MEDIA_STUDIO_UPGRADE_REQUIRED',
+      error: 'Media Studio is not available on the Free plan. Upgrade to Starter or higher to use Media Studio.',
     });
     return;
   }
 
   const modelRow = db
     .prepare(
-      `SELECT m.*, p.slug as provider_slug, p.name as provider_name, p.env_key_name, p.is_active as provider_active
+      `SELECT m.*, p.slug as provider_slug, p.name as provider_name, p.base_url, p.env_key_name, p.is_active as provider_active
        FROM ai_models m
        JOIN ai_providers p ON p.id = m.provider_id
        WHERE m.id = ?`
@@ -2601,31 +2892,21 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
     return;
   }
 
-  const estimatedVideoBilling = calculateOpenRouterCredits({
-    providerInputCostPer1m: 0,
-    providerOutputCostPer1m: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-    fallbackUnitCostUsd: model.providerOutputCostPer1m > 0 ? model.providerOutputCostPer1m : 0.25,
-    retailMultiplierOverride: MEDIA_RETAIL_MULTIPLIER,
-  });
-  const costCredits = estimatedVideoBilling.creditsUsed;
-  const startedAt = Date.now();
-  const idempotencyKey = parsed.data.idempotencyKey || `vid:${crypto.randomUUID()}`;
-
-  // Reserve credits atomically BEFORE invoking video generation to prevent parallel-request bypass
-  const deduction = deductCreditsAtomic({
+  const videoQuotaCheck = checkUserQuotaBeforeAction({
     userId,
-    amount: costCredits,
-    description: `Video Generation (${model.displayName}, ${parsed.data.aspectRatio}, ${parsed.data.duration})`,
-    idempotencyKey,
+    action: 'video',
   });
-  if (!deduction.ok) {
-    res.status(402).json({
-      error: `Insufficient credits. Video generation requires ${costCredits.toLocaleString()} credits (${userRow.credits_balance.toLocaleString()} available).`,
+  if (!videoQuotaCheck.allowed) {
+    res.status(429).json({
+      code: videoQuotaCheck.code,
+      resetsAt: videoQuotaCheck.resetsAt,
+      error: videoQuotaCheck.error || `Video quota limit reached for your ${plan.name} plan.`,
     });
     return;
   }
+
+  const startedAt = Date.now();
+  const idempotencyKey = parsed.data.idempotencyKey || `vid:${crypto.randomUUID()}`;
 
   const abortController = new AbortController();
   res.on('close', () => {
@@ -2650,13 +2931,6 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
     });
 
     if (abortController.signal.aborted || res.writableEnded) {
-      adjustCreditsAtomic({
-        userId,
-        delta: costCredits,
-        type: 'refund',
-        description: `Refund: Video Generation (${model.displayName}) canceled`,
-        idempotencyKey: `refund:${idempotencyKey}`,
-      });
       return;
     }
 
@@ -2669,35 +2943,8 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
       fallbackUnitCostUsd: model.providerOutputCostPer1m > 0 ? model.providerOutputCostPer1m : 0.25,
       retailMultiplierOverride: MEDIA_RETAIL_MULTIPLIER,
     });
-    let finalCreditsUsed = costCredits;
-    let finalBalance = deduction.balanceAfter;
-    if (generated.providerCostUsd && finalVideoBilling.creditsUsed !== costCredits) {
-      const diff = finalVideoBilling.creditsUsed - costCredits;
-      if (diff > 0) {
-        const extra = deductCreditsAtomic({
-          userId,
-          amount: diff,
-          description: `Video Generation reconciliation (${model.displayName})`,
-          idempotencyKey: `vid-extra:${idempotencyKey}`,
-        });
-        if (extra.ok) {
-          finalCreditsUsed = finalVideoBilling.creditsUsed;
-          finalBalance = extra.balanceAfter;
-        }
-      } else if (diff < 0) {
-        const refunded = adjustCreditsAtomic({
-          userId,
-          delta: Math.abs(diff),
-          type: 'refund',
-          description: `Video Generation price adjustment (${model.displayName})`,
-          idempotencyKey: `vid-adj:${idempotencyKey}`,
-        });
-        if (refunded.ok) {
-          finalCreditsUsed = finalVideoBilling.creditsUsed;
-          finalBalance = refunded.balanceAfter;
-        }
-      }
-    }
+    const finalCreditsUsed = finalVideoBilling.creditsUsed;
+    const finalBalance = userRow.credits_balance;
 
     const latencyMs = Date.now() - startedAt;
     const nowIso = new Date().toISOString();
@@ -2759,8 +3006,8 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
       INSERT OR IGNORE INTO usage_logs (
         id, user_id, conversation_id, model_id, provider_slug, mode,
         input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
-        status, error_message, idempotency_key, created_at
-      ) VALUES (?, ?, NULL, ?, ?, 'video', ?, 0, ?, ?, ?, 'success', NULL, ?, ?)
+        status, error_message, idempotency_key, quota_weight, is_trio, created_at
+      ) VALUES (?, ?, NULL, ?, ?, 'video', ?, 0, ?, ?, ?, 'success', NULL, ?, 1, 0, ?)
     `).run(
       'usg-' + crypto.randomUUID(),
       userId,
@@ -2784,18 +3031,14 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
       interactionId: generated.interactionId,
       creditsUsed: finalCreditsUsed,
       creditsBalance: finalBalance,
+      quotaStatus: getUserQuotaStatus(userId),
       latencyMs,
     });
   } catch (err) {
     const latencyMs = Date.now() - startedAt;
-    const message = err instanceof Error ? err.message : 'Video generation failed.';
-    adjustCreditsAtomic({
-      userId,
-      delta: costCredits,
-      type: 'refund',
-      description: `Refund: Video Generation (${model.displayName}) ${abortController.signal.aborted ? 'canceled' : 'failed'}`,
-      idempotencyKey: `refund:${idempotencyKey}`,
-    });
+    const rawMessage = err instanceof Error ? err.message : 'Video generation failed.';
+    console.error('[Video Generation Error]', rawMessage.slice(0, 500));
+    const safeMessage = parseFriendlyProviderError(rawMessage, 'video');
     db.prepare(`
       INSERT OR IGNORE INTO usage_logs (
         id, user_id, conversation_id, model_id, provider_slug, mode,
@@ -2810,14 +3053,14 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
       estimateTokenCount(parsed.data.prompt),
       latencyMs,
       abortController.signal.aborted ? 'aborted' : 'error',
-      message.slice(0, 400),
+      rawMessage.slice(0, 400),
       idempotencyKey,
       new Date().toISOString()
     );
     if (abortController.signal.aborted || res.writableEnded) {
       return;
     }
-    res.status(502).json({ error: message });
+    res.status(502).json({ error: safeMessage });
   }
 });
 
@@ -3604,4 +3847,936 @@ workspaceRouter.post('/preview/session', previewBuildRateLimiter, async (req, re
     });
   }
 });
+
+// ============================================================================
+// User MCP (Model Context Protocol) Connector Endpoints
+// ============================================================================
+
+const mcpManageRateLimit = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 25,
+  keyPrefix: 'mcp-manage',
+});
+
+const userCreateMcpServerSchema = z.object({
+  name: z.string().trim().min(2, 'Server name must be at least 2 characters.').max(80),
+  description: z.string().trim().max(240).optional().default(''),
+  endpointUrl: z.string().trim().min(8).max(500),
+  authHeaderName: z.string().trim().max(80).nullable().optional(),
+  authHeaderValue: z.string().trim().max(1000).nullable().optional(),
+});
+
+const userUpdateMcpServerSchema = z.object({
+  name: z.string().trim().min(2).max(80).optional(),
+  description: z.string().trim().max(240).optional(),
+  endpointUrl: z.string().trim().min(8).max(500).optional(),
+  authHeaderName: z.string().trim().max(80).nullable().optional(),
+  authHeaderValue: z.string().trim().max(1000).nullable().optional(),
+  clearAuthHeader: z.boolean().optional(),
+  isEnabled: z.boolean().optional(),
+});
+
+function resolveUserPlanSlug(userId: string): string {
+  const row = db
+    .prepare(
+      `SELECT p.slug
+       FROM users u
+       LEFT JOIN subscription_plans p ON p.id = u.plan_id
+       WHERE u.id = ?`
+    )
+    .get(userId) as { slug?: string } | undefined;
+  return String(row?.slug || 'free').trim().toLowerCase();
+}
+
+workspaceRouter.get('/mcp/servers', requireAuth, (req, res) => {
+  const userId = req.authUser!.id;
+  const isAdmin = req.authUser?.role === 'admin';
+  const planSlug = resolveUserPlanSlug(userId);
+  const cfg = getMcpGlobalConfig();
+
+  const planAllowed = isPlanAllowedForMcp(planSlug, cfg.allowedPlanSlugs, isAdmin);
+  const enabled = cfg.enabled || isAdmin;
+  const servers =
+    enabled && planAllowed
+      ? listAccessibleMcpServersForUser(userId, planSlug, isAdmin)
+      : [];
+
+  res.json({
+    enabled,
+    planAllowed,
+    allowCustomUserServers: (cfg.allowCustomUserServers || isAdmin) && enabled && planAllowed,
+    maxCustomServersPerUser: cfg.maxCustomServersPerUser,
+    planSlug,
+    servers,
+  });
+});
+
+workspaceRouter.post('/mcp/servers', requireAuth, mcpManageRateLimit, async (req, res) => {
+  const userId = req.authUser!.id;
+  const isAdmin = req.authUser?.role === 'admin';
+  const planSlug = resolveUserPlanSlug(userId);
+  const cfg = getMcpGlobalConfig();
+
+  if (!cfg.enabled && !isAdmin) {
+    res.status(403).json({ error: 'MCP connectors are currently disabled by the administrator.' });
+    return;
+  }
+  if (!isPlanAllowedForMcp(planSlug, cfg.allowedPlanSlugs, isAdmin)) {
+    res.status(403).json({ error: 'Upgrade your plan to unlock MCP connectors.' });
+    return;
+  }
+  if (!cfg.allowCustomUserServers && !isAdmin) {
+    res.status(403).json({ error: 'Custom user MCP servers are disabled by the administrator.' });
+    return;
+  }
+
+  const parsed = userCreateMcpServerSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid MCP server details.' });
+    return;
+  }
+
+  const ownCount = (
+    db
+      .prepare(`SELECT COUNT(*) as c FROM mcp_servers WHERE scope = 'user' AND owner_user_id = ?`)
+      .get(userId) as { c: number }
+  ).c;
+  if (!isAdmin && ownCount >= cfg.maxCustomServersPerUser) {
+    res.status(400).json({
+      error: `You can add up to ${cfg.maxCustomServersPerUser} custom MCP servers. Delete one before adding another.`,
+    });
+    return;
+  }
+
+  const urlCheck = await validateMcpEndpointUrl(parsed.data.endpointUrl);
+  if (!urlCheck.ok) {
+    res.status(400).json({ error: urlCheck.error || 'Invalid MCP endpoint URL.' });
+    return;
+  }
+
+  const rawToken = parsed.data.authHeaderValue?.trim() || '';
+  const headerName = rawToken ? parsed.data.authHeaderName?.trim() || 'Authorization' : null;
+  const headerEncrypted = rawToken ? encryptMcpSecret(rawToken) : null;
+
+  const discovery = await discoverRemoteMcpTools({
+    endpointUrl: urlCheck.url,
+    authHeaderName: headerName || undefined,
+    authHeaderValue: rawToken || undefined,
+  });
+
+  const discoveredTools = discovery.ok ? discovery.tools : [];
+  const discoveryError = discovery.ok ? null : discovery.error;
+
+  const now = new Date().toISOString();
+  const id = 'mcp-usr-' + crypto.randomUUID().slice(0, 12);
+  db.prepare(`
+    INSERT INTO mcp_servers (
+      id, scope, owner_user_id, name, description, connector_type, endpoint_url,
+      auth_header_name, auth_header_encrypted, is_enabled, is_verified,
+      allowed_plan_slugs_json, discovered_tools_json, last_tested_at, last_status, last_error,
+      created_at, updated_at
+    ) VALUES (?, 'user', ?, ?, ?, 'remote_http', ?, ?, ?, 1, 0, '[]', ?, ?, ?, ?, ?, ?)
+  `).run(
+    id,
+    userId,
+    parsed.data.name,
+    parsed.data.description,
+    urlCheck.url,
+    headerName,
+    headerEncrypted,
+    JSON.stringify(discoveredTools),
+    now,
+    discovery.ok ? 'connected' : 'error',
+    discoveryError,
+    now,
+    now
+  );
+
+  const createdRow = db.prepare('SELECT * FROM mcp_servers WHERE id = ?').get(id) as Record<string, unknown>;
+  res.status(201).json({
+    ok: true,
+    server: mapMcpServerRow(createdRow),
+    discoveryOk: discovery.ok,
+    discoveryError,
+  });
+});
+
+workspaceRouter.patch('/mcp/servers/:id', requireAuth, mcpManageRateLimit, async (req, res) => {
+  const userId = req.authUser!.id;
+  const existing = db
+    .prepare(`SELECT * FROM mcp_servers WHERE id = ? AND scope = 'user' AND owner_user_id = ?`)
+    .get(req.params.id, userId) as Record<string, unknown> | undefined;
+
+  if (!existing) {
+    res.status(404).json({ error: 'Custom MCP server not found.' });
+    return;
+  }
+
+  const parsed = userUpdateMcpServerSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid update payload.' });
+    return;
+  }
+
+  let nextEndpoint = String(existing.endpoint_url || '');
+  if (typeof parsed.data.endpointUrl === 'string') {
+    const urlCheck = await validateMcpEndpointUrl(parsed.data.endpointUrl);
+    if (!urlCheck.ok) {
+      res.status(400).json({ error: urlCheck.error || 'Invalid MCP endpoint URL.' });
+      return;
+    }
+    nextEndpoint = urlCheck.url;
+  }
+
+  let nextAuthName = existing.auth_header_name ? String(existing.auth_header_name) : null;
+  let nextAuthEncrypted = existing.auth_header_encrypted ? String(existing.auth_header_encrypted) : null;
+
+  if (parsed.data.clearAuthHeader) {
+    nextAuthName = null;
+    nextAuthEncrypted = null;
+  } else if (typeof parsed.data.authHeaderValue === 'string' && parsed.data.authHeaderValue.trim()) {
+    nextAuthName = parsed.data.authHeaderName?.trim() || nextAuthName || 'Authorization';
+    nextAuthEncrypted = encryptMcpSecret(parsed.data.authHeaderValue.trim());
+  }
+
+  const connectionSettingsChanged =
+    typeof parsed.data.endpointUrl === 'string' ||
+    parsed.data.clearAuthHeader === true ||
+    (typeof parsed.data.authHeaderValue === 'string' && parsed.data.authHeaderValue.trim().length > 0) ||
+    parsed.data.authHeaderName !== undefined;
+
+  let nextToolsJson = String(existing.discovered_tools_json || '[]');
+  let nextLastTestedAt = existing.last_tested_at ? String(existing.last_tested_at) : null;
+  let nextLastStatus = String(existing.last_status || 'untested');
+  let nextLastError = existing.last_error ? String(existing.last_error) : null;
+
+  if (connectionSettingsChanged) {
+    const rawDecrypted =
+      nextAuthEncrypted && nextAuthEncrypted.trim() ? decryptMcpSecret(nextAuthEncrypted) : '';
+    const discovery = await discoverRemoteMcpTools({
+      endpointUrl: nextEndpoint,
+      authHeaderName: nextAuthName || undefined,
+      authHeaderValue: rawDecrypted || undefined,
+    });
+    nextLastTestedAt = new Date().toISOString();
+    if (discovery.ok) {
+      nextToolsJson = JSON.stringify(discovery.tools);
+      nextLastStatus = 'connected';
+      nextLastError = null;
+    } else {
+      nextLastStatus = 'error';
+      nextLastError = discovery.error;
+    }
+  }
+
+  const now = new Date().toISOString();
+  db.prepare(`
+    UPDATE mcp_servers
+    SET name = ?,
+        description = ?,
+        endpoint_url = ?,
+        auth_header_name = ?,
+        auth_header_encrypted = ?,
+        is_enabled = ?,
+        discovered_tools_json = ?,
+        last_tested_at = ?,
+        last_status = ?,
+        last_error = ?,
+        updated_at = ?
+    WHERE id = ? AND owner_user_id = ?
+  `).run(
+    parsed.data.name ?? String(existing.name),
+    parsed.data.description ?? String(existing.description || ''),
+    nextEndpoint,
+    nextAuthName,
+    nextAuthEncrypted,
+    parsed.data.isEnabled !== undefined ? (parsed.data.isEnabled ? 1 : 0) : Number(existing.is_enabled),
+    nextToolsJson,
+    nextLastTestedAt,
+    nextLastStatus,
+    nextLastError,
+    now,
+    existing.id,
+    userId
+  );
+
+  const updatedRow = db.prepare('SELECT * FROM mcp_servers WHERE id = ?').get(existing.id) as Record<string, unknown>;
+  res.json({ ok: true, server: mapMcpServerRow(updatedRow) });
+});
+
+workspaceRouter.post('/mcp/servers/:id/test', requireAuth, mcpManageRateLimit, async (req, res) => {
+  const userId = req.authUser!.id;
+  const isAdmin = req.authUser?.role === 'admin';
+  const planSlug = resolveUserPlanSlug(userId);
+  const cfg = getMcpGlobalConfig();
+
+  if ((!cfg.enabled && !isAdmin) || !isPlanAllowedForMcp(planSlug, cfg.allowedPlanSlugs, isAdmin)) {
+    res.status(403).json({ error: 'MCP connectors are not available on your current plan.' });
+    return;
+  }
+
+  const existing = db
+    .prepare('SELECT * FROM mcp_servers WHERE id = ?')
+    .get(req.params.id) as Record<string, unknown> | undefined;
+
+  if (!existing) {
+    res.status(404).json({ error: 'MCP server not found.' });
+    return;
+  }
+
+  const isOwn = existing.scope === 'user' && String(existing.owner_user_id || '') === userId;
+  const isGlobal = existing.scope === 'global' && Boolean(existing.is_enabled);
+  if (!isOwn && !isGlobal) {
+    res.status(404).json({ error: 'MCP server not found.' });
+    return;
+  }
+
+  const mapped = mapMcpServerRow(existing);
+  if (isGlobal && !isPlanAllowedForMcp(planSlug, mapped.allowedPlanSlugs, isAdmin)) {
+    res.status(403).json({ error: 'Upgrade your plan to use this MCP connector.' });
+    return;
+  }
+
+  const decryptedToken =
+    typeof existing.auth_header_encrypted === 'string' && existing.auth_header_encrypted.trim()
+      ? decryptMcpSecret(existing.auth_header_encrypted)
+      : '';
+
+  const testRes = await testMcpServerConnection({
+    id: mapped.id,
+    slug: mapped.slug,
+    name: mapped.name,
+    description: mapped.description,
+    connectorType: mapped.connectorType,
+    endpointUrl: mapped.endpointUrl,
+    authHeaderName: mapped.authHeaderName || 'Authorization',
+    authHeaderValue: decryptedToken,
+    discoveredTools: mapped.discoveredTools,
+  });
+
+  if (isOwn || isAdmin) {
+    const now = new Date().toISOString();
+    const nextDiscoveredJson =
+      testRes.ok || testRes.tools.length > 0
+        ? JSON.stringify(testRes.tools)
+        : String(existing.discovered_tools_json || '[]');
+    db.prepare(`
+      UPDATE mcp_servers
+      SET discovered_tools_json = ?,
+          last_tested_at = ?,
+          last_status = ?,
+          last_error = ?,
+          updated_at = ?
+      WHERE id = ?
+    `).run(
+      nextDiscoveredJson,
+      now,
+      testRes.ok ? 'connected' : 'error',
+      testRes.ok ? null : testRes.error || 'Connection test failed.',
+      now,
+      existing.id
+    );
+  }
+
+  const freshRow = db.prepare('SELECT * FROM mcp_servers WHERE id = ?').get(existing.id) as Record<string, unknown>;
+  res.json({
+    ok: testRes.ok,
+    detail: testRes.ok
+      ? `Connected (${testRes.tools.length} tools ready)`
+      : testRes.error || 'Connection test failed.',
+    error: testRes.error || null,
+    server: mapMcpServerRow(freshRow),
+  });
+});
+
+workspaceRouter.delete('/mcp/servers/:id', requireAuth, mcpManageRateLimit, (req, res) => {
+  const userId = req.authUser!.id;
+  const info = db
+    .prepare(`DELETE FROM mcp_servers WHERE id = ? AND scope = 'user' AND owner_user_id = ?`)
+    .run(req.params.id, userId);
+
+  if (info.changes === 0) {
+    res.status(404).json({ error: 'Custom MCP server not found.' });
+    return;
+  }
+
+  res.json({ ok: true });
+});
+
+const startMcpOAuthSchema = z.object({
+  presetId: z.string().trim().max(80).optional(),
+  name: z.string().trim().min(2).max(80),
+  description: z.string().trim().max(240).optional().default(''),
+  endpointUrl: z.string().trim().min(8).max(500),
+});
+
+function upsertUserConnectedMcpServer(params: {
+  userId: string;
+  name: string;
+  description: string;
+  endpointUrl: string;
+  authHeaderName: string | null;
+  authHeaderEncrypted: string | null;
+  discoveredTools: Array<{ name: string; description: string }>;
+  discoveryOk: boolean;
+  discoveryError: string | null;
+}): Record<string, unknown> {
+  const now = new Date().toISOString();
+  const existing = db
+    .prepare(
+      `SELECT id FROM mcp_servers
+       WHERE scope = 'user' AND owner_user_id = ?
+         AND (LOWER(endpoint_url) = LOWER(?) OR LOWER(name) = LOWER(?))
+       LIMIT 1`
+    )
+    .get(params.userId, params.endpointUrl, params.name) as { id: string } | undefined;
+
+  if (existing) {
+    db.prepare(`
+      UPDATE mcp_servers
+      SET name = ?,
+          description = ?,
+          endpoint_url = ?,
+          auth_header_name = ?,
+          auth_header_encrypted = ?,
+          is_enabled = 1,
+          discovered_tools_json = ?,
+          last_tested_at = ?,
+          last_status = ?,
+          last_error = ?,
+          updated_at = ?
+      WHERE id = ? AND owner_user_id = ?
+    `).run(
+      params.name,
+      params.description,
+      params.endpointUrl,
+      params.authHeaderName,
+      params.authHeaderEncrypted,
+      JSON.stringify(params.discoveredTools),
+      now,
+      params.discoveryOk ? 'connected' : 'error',
+      params.discoveryError,
+      now,
+      existing.id,
+      params.userId
+    );
+    return db
+      .prepare('SELECT * FROM mcp_servers WHERE id = ?')
+      .get(existing.id) as Record<string, unknown>;
+  }
+
+  const id = 'mcp-usr-' + crypto.randomUUID().slice(0, 12);
+  db.prepare(`
+    INSERT INTO mcp_servers (
+      id, scope, owner_user_id, name, description, connector_type, endpoint_url,
+      auth_header_name, auth_header_encrypted, is_enabled, is_verified,
+      allowed_plan_slugs_json, discovered_tools_json, last_tested_at, last_status, last_error,
+      created_at, updated_at
+    ) VALUES (?, 'user', ?, ?, ?, 'remote_http', ?, ?, ?, 1, 0, '[]', ?, ?, ?, ?, ?, ?)
+  `).run(
+    id,
+    params.userId,
+    params.name,
+    params.description,
+    params.endpointUrl,
+    params.authHeaderName,
+    params.authHeaderEncrypted,
+    JSON.stringify(params.discoveredTools),
+    now,
+    params.discoveryOk ? 'connected' : 'error',
+    params.discoveryError,
+    now,
+    now
+  );
+  return db
+    .prepare('SELECT * FROM mcp_servers WHERE id = ?')
+    .get(id) as Record<string, unknown>;
+}
+
+const MCP_OAUTH_STATE_COOKIE_BASE = {
+  httpOnly: true,
+  secure: true,
+  sameSite: 'none' as const,
+  path: MCP_OAUTH_CALLBACK_PATH,
+};
+
+workspaceRouter.post('/mcp/oauth/start', requireAuth, mcpManageRateLimit, async (req, res) => {
+  const userId = req.authUser!.id;
+  const isAdmin = req.authUser?.role === 'admin';
+  const planSlug = resolveUserPlanSlug(userId);
+  const cfg = getMcpGlobalConfig();
+
+  if (!cfg.enabled && !isAdmin) {
+    res.status(403).json({ error: 'MCP connectors are currently disabled by the administrator.' });
+    return;
+  }
+  if (!isPlanAllowedForMcp(planSlug, cfg.allowedPlanSlugs, isAdmin)) {
+    res.status(403).json({ error: 'Upgrade your plan to unlock MCP connectors.' });
+    return;
+  }
+  if (!cfg.allowCustomUserServers && !isAdmin) {
+    res.status(403).json({ error: 'Connecting external MCP servers is disabled by the administrator.' });
+    return;
+  }
+
+  const parsed = startMcpOAuthSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid connector details.' });
+    return;
+  }
+
+  const urlCheck = await validateMcpEndpointUrl(parsed.data.endpointUrl);
+  if (!urlCheck.ok) {
+    res.status(400).json({ error: urlCheck.error || 'Invalid HTTPS MCP endpoint URL.' });
+    return;
+  }
+
+  // Enforce per-user limit only when creating a brand-new connection
+  const alreadyExists = db
+    .prepare(
+      `SELECT id FROM mcp_servers
+       WHERE scope = 'user' AND owner_user_id = ?
+         AND (LOWER(endpoint_url) = LOWER(?) OR LOWER(name) = LOWER(?))
+       LIMIT 1`
+    )
+    .get(userId, urlCheck.url, parsed.data.name) as { id: string } | undefined;
+
+  if (!alreadyExists && !isAdmin) {
+    const ownCount = (
+      db
+        .prepare(`SELECT COUNT(*) as c FROM mcp_servers WHERE scope = 'user' AND owner_user_id = ?`)
+        .get(userId) as { c: number }
+    ).c;
+    if (ownCount >= cfg.maxCustomServersPerUser) {
+      res.status(400).json({
+        error: `You can connect up to ${cfg.maxCustomServersPerUser} external connectors. Disconnect one before adding another.`,
+      });
+      return;
+    }
+  }
+
+  const redirectUri = getMcpOAuthRedirectUri();
+
+  // 1) Fast path: public / no-sign-in MCP server (e.g., Cloudflare Docs)
+  const publicProbe = await discoverRemoteMcpTools({ endpointUrl: urlCheck.url });
+  if (publicProbe.ok && publicProbe.tools.length > 0) {
+    const savedRow = upsertUserConnectedMcpServer({
+      userId,
+      name: parsed.data.name,
+      description: parsed.data.description,
+      endpointUrl: urlCheck.url,
+      authHeaderName: null,
+      authHeaderEncrypted: null,
+      discoveredTools: publicProbe.tools,
+      discoveryOk: true,
+      discoveryError: null,
+    });
+    res.json({
+      mode: 'connected',
+      server: mapMcpServerRow(savedRow),
+      redirectUri,
+    });
+    return;
+  }
+
+  // 2) MCP OAuth 2.1 Auto-Discovery (RFC 9728 + RFC 8414) + Dynamic Client Registration (RFC 7591)
+  const metaRes = await discoverMcpOAuthMetadata(urlCheck.url);
+  if (!metaRes.ok) {
+    res.json({
+      mode: 'manual_required',
+      reason: metaRes.reason,
+      redirectUri,
+    });
+    return;
+  }
+
+  const clientRes = await resolveMcpOAuthClient({
+    presetId: parsed.data.presetId,
+    registrationEndpoint: metaRes.metadata.registrationEndpoint,
+    redirectUri,
+  });
+
+  if (!clientRes.ok) {
+    res.json({
+      mode: 'manual_required',
+      reason: clientRes.reason,
+      redirectUri,
+    });
+    return;
+  }
+
+  const { codeVerifier, codeChallenge } = generatePkcePair();
+  const { state, nonce } = createMcpOAuthState({
+    userId,
+    name: parsed.data.name,
+    description: parsed.data.description,
+    endpointUrl: urlCheck.url,
+    tokenEndpoint: metaRes.metadata.tokenEndpoint,
+    clientId: clientRes.clientId,
+    clientSecret: clientRes.clientSecret,
+    codeVerifier,
+    redirectUri,
+    resource: metaRes.metadata.resource,
+  });
+
+  // Unpartitioned SameSite=None Secure HttpOnly cookie so top-level OAuth popup shares jar with iframe
+  res.cookie(MCP_OAUTH_STATE_COOKIE_NAME, nonce, {
+    ...MCP_OAUTH_STATE_COOKIE_BASE,
+    maxAge: 10 * 60 * 1000,
+  });
+
+  const authParams = new URLSearchParams({
+    response_type: 'code',
+    client_id: clientRes.clientId,
+    redirect_uri: redirectUri,
+    code_challenge: codeChallenge,
+    code_challenge_method: 'S256',
+    state,
+  });
+  if (metaRes.metadata.scopesSupported && metaRes.metadata.scopesSupported.length > 0) {
+    authParams.set('scope', metaRes.metadata.scopesSupported.slice(0, 12).join(' '));
+  }
+  if (metaRes.metadata.resource) {
+    authParams.set('resource', metaRes.metadata.resource);
+  }
+
+  const sep = metaRes.metadata.authorizationEndpoint.includes('?') ? '&' : '?';
+  const authorizeUrl = `${metaRes.metadata.authorizationEndpoint}${sep}${authParams.toString()}`;
+
+  res.json({
+    mode: 'oauth',
+    authorizeUrl,
+    redirectUri,
+  });
+});
+
+export async function handleMcpOAuthCallback(req: Request, res: Response): Promise<void> {
+  const oauthError = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
+  const oauthErrorDesc =
+    typeof req.query['error_description'] === 'string' ? req.query['error_description'] : undefined;
+  const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
+  const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
+  const cookies = parseCookieHeader(req.headers.cookie);
+  const stateNonce = cookies[MCP_OAUTH_STATE_COOKIE_NAME];
+
+  res.clearCookie(MCP_OAUTH_STATE_COOKIE_NAME, MCP_OAUTH_STATE_COOKIE_BASE);
+
+  if (oauthError) {
+    res
+      .status(400)
+      .type('html')
+      .send(
+        renderMcpOAuthCallbackHtml({
+          success: false,
+          errorMessage: oauthErrorDesc || oauthError,
+        })
+      );
+    return;
+  }
+
+  const pending = consumeMcpOAuthState(state, stateNonce);
+  if (!code || !pending) {
+    res
+      .status(400)
+      .type('html')
+      .send(
+        renderMcpOAuthCallbackHtml({
+          success: false,
+          errorMessage: 'Authorization session expired or invalid state. Please click Connect again.',
+        })
+      );
+    return;
+  }
+
+  try {
+    const tokenRes = await exchangeMcpOAuthCode({
+      tokenEndpoint: pending.tokenEndpoint,
+      code,
+      redirectUri: pending.redirectUri,
+      clientId: pending.clientId,
+      clientSecret: pending.clientSecret,
+      codeVerifier: pending.codeVerifier,
+      resource: pending.resource,
+    });
+
+    if (!tokenRes.ok) {
+      res
+        .status(400)
+        .type('html')
+        .send(
+          renderMcpOAuthCallbackHtml({
+            success: false,
+            errorMessage: tokenRes.error,
+          })
+        );
+      return;
+    }
+
+    const bearerValue = `Bearer ${tokenRes.accessToken}`;
+    const encrypted = encryptMcpSecret(bearerValue);
+
+    const discovery = await discoverRemoteMcpTools({
+      endpointUrl: pending.endpointUrl,
+      authHeaderName: 'Authorization',
+      authHeaderValue: bearerValue,
+    });
+
+    const savedRow = upsertUserConnectedMcpServer({
+      userId: pending.userId,
+      name: pending.name,
+      description: pending.description,
+      endpointUrl: pending.endpointUrl,
+      authHeaderName: 'Authorization',
+      authHeaderEncrypted: encrypted,
+      discoveredTools: discovery.ok ? discovery.tools : [],
+      discoveryOk: discovery.ok,
+      discoveryError: discovery.ok ? null : discovery.error,
+    });
+
+    const mapped = mapMcpServerRow(savedRow);
+    res
+      .status(200)
+      .type('html')
+      .send(
+        renderMcpOAuthCallbackHtml({
+          success: true,
+          serverId: mapped.id,
+          serverName: mapped.name,
+          toolCount: mapped.discoveredTools.length,
+        })
+      );
+  } catch (err) {
+    console.error('[MCP OAuth] callback error:', err);
+    // Avoid 502/503/504 which AI Studio's proxy intercepts
+    res
+      .status(500)
+      .type('html')
+      .send(
+        renderMcpOAuthCallbackHtml({
+          success: false,
+          errorMessage: 'Unexpected error completing connector authorization.',
+        })
+      );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// AI Motion Video Studio (Claude Storyboard -> Revision -> Canvas Motion Code)
+// ---------------------------------------------------------------------------
+const motionVisualStyleSchema = z.enum([
+  'Kinetic Typography',
+  'Tech Explainer',
+  'Infographic',
+  'Dark Neon',
+]);
+const motionAspectRatioSchema = z.enum(['16:9', '9:16', '1:1']);
+const motionDurationSchema = z.union([
+  z.literal(15),
+  z.literal(30),
+  z.literal(45),
+  z.literal(60),
+]);
+const hexColorSchema = z.string().regex(/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/);
+
+const motionStoryboardSceneSchema = z.object({
+  id: z.string().min(1).max(40),
+  sceneNumber: z.number().int().min(1).max(12),
+  durationSec: z.number().min(1).max(30),
+  title: z.string().min(1).max(140),
+  subtitle: z.string().max(280),
+  visualAnimation: z.string().max(360),
+  accentColor: hexColorSchema,
+  layoutStyle: z.enum([
+    'hero-kinetic',
+    'split-stat',
+    'timeline-flow',
+    'feature-grid',
+    'callout-finale',
+  ]),
+  metricHighlight: z.string().max(32).optional(),
+});
+
+const motionStoryboardPayloadSchema = z.object({
+  videoTitle: z.string().min(1).max(120),
+  conceptSummary: z.string().max(320),
+  visualStyle: motionVisualStyleSchema,
+  aspectRatio: motionAspectRatioSchema,
+  totalDurationSec: motionDurationSchema,
+  colorTheme: z.object({
+    themeName: z.string().min(1).max(60),
+    background: hexColorSchema,
+    surface: hexColorSchema,
+    primary: hexColorSchema,
+    accent: hexColorSchema,
+    text: hexColorSchema,
+    mutedText: hexColorSchema,
+  }),
+  scenes: z.array(motionStoryboardSceneSchema).min(1).max(12),
+});
+
+const generateMotionStoryboardBodySchema = z.object({
+  topic: z.string().trim().min(4, 'Please enter a video topic or brief (at least 4 characters).').max(2500),
+  visualStyle: motionVisualStyleSchema,
+  aspectRatio: motionAspectRatioSchema,
+  durationSec: motionDurationSchema,
+});
+
+const reviseMotionStoryboardBodySchema = z.object({
+  storyboard: motionStoryboardPayloadSchema,
+  revisionPrompt: z.string().trim().min(3, 'Please describe the changes you want Claude to make.').max(1200),
+});
+
+const renderMotionCodeBodySchema = z.object({
+  storyboard: motionStoryboardPayloadSchema,
+});
+
+function checkMotionVideoAccess(
+  req: Request,
+  res: Response,
+  requestedDurationSec?: number
+): boolean {
+  const cfg = getMotionVideoConfig();
+  const isAdmin = req.authUser?.role === 'admin';
+  if (!cfg.enabled && !isAdmin) {
+    res.status(403).json({ error: 'AI Motion Video Studio is currently disabled by the administrator.' });
+    return false;
+  }
+  const planSlug = resolveUserPlanSlug(req.authUser!.id).toLowerCase();
+  if (!isPlanAllowedForMotionVideo(planSlug, cfg.allowedPlanSlugs, isAdmin)) {
+    res.status(403).json({
+      code: 'MOTION_VIDEO_UPGRADE_REQUIRED',
+      error: 'AI Motion Video Studio is not included in your current plan. Upgrade to Pro or higher to unlock it.',
+    });
+    return false;
+  }
+  if (!isAdmin && typeof requestedDurationSec === 'number' && requestedDurationSec > cfg.maxDurationSec) {
+    res.status(400).json({
+      error: `Maximum allowed motion video duration is ${cfg.maxDurationSec}s.`,
+    });
+    return false;
+  }
+  return true;
+}
+
+workspaceRouter.get('/motion-video/config', requireAuth, (req, res) => {
+  const cfg = getMotionVideoConfig();
+  const isAdmin = req.authUser?.role === 'admin';
+  const planSlug = resolveUserPlanSlug(req.authUser!.id).toLowerCase();
+  const planAllowed = isPlanAllowedForMotionVideo(planSlug, cfg.allowedPlanSlugs, isAdmin);
+  let storyboardModelName = 'Auto (Claude)';
+  let renderCodeModelName = 'Auto (Claude)';
+  try {
+    storyboardModelName = resolveClaudeMotionModel('storyboard').displayName;
+  } catch {
+    // Keep default label
+  }
+  try {
+    renderCodeModelName = resolveClaudeMotionModel('renderCode').displayName;
+  } catch {
+    // Keep default label
+  }
+  res.json({
+    enabled: isAdmin ? true : cfg.enabled,
+    planAllowed,
+    planSlug,
+    allowedPlanSlugs: cfg.allowedPlanSlugs,
+    maxDurationSec: isAdmin ? 60 : cfg.maxDurationSec,
+    storyboardModelName,
+    renderCodeModelName,
+  });
+});
+
+workspaceRouter.post('/motion-video/storyboard', requireAuth, aiRateLimit, async (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  const parsed = generateMotionStoryboardBodySchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid storyboard parameters.' });
+    return;
+  }
+  if (!checkMotionVideoAccess(req, res, parsed.data.durationSec)) return;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 60_000);
+  req.on('close', () => {
+    if (!res.writableEnded) controller.abort();
+  });
+
+  try {
+    const result = await generateMotionStoryboard({
+      topic: parsed.data.topic,
+      visualStyle: parsed.data.visualStyle,
+      aspectRatio: parsed.data.aspectRatio,
+      durationSec: parsed.data.durationSec,
+      signal: controller.signal,
+    });
+    res.json(result);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to generate motion storyboard.';
+    res.status(500).json({ error: parseFriendlyProviderError(msg, 'chat') });
+  } finally {
+    clearTimeout(timeout);
+  }
+});
+
+workspaceRouter.post('/motion-video/revise', requireAuth, aiRateLimit, async (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  const parsed = reviseMotionStoryboardBodySchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid revision request.' });
+    return;
+  }
+  if (!checkMotionVideoAccess(req, res, parsed.data.storyboard.totalDurationSec)) return;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 60_000);
+  req.on('close', () => {
+    if (!res.writableEnded) controller.abort();
+  });
+
+  try {
+    const result = await reviseMotionStoryboard({
+      currentStoryboard: parsed.data.storyboard,
+      revisionPrompt: parsed.data.revisionPrompt,
+      signal: controller.signal,
+    });
+    res.json(result);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to revise storyboard.';
+    res.status(500).json({ error: parseFriendlyProviderError(msg, 'chat') });
+  } finally {
+    clearTimeout(timeout);
+  }
+});
+
+workspaceRouter.post('/motion-video/render-code', requireAuth, aiRateLimit, async (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  const parsed = renderMotionCodeBodySchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid approved storyboard.' });
+    return;
+  }
+  if (!checkMotionVideoAccess(req, res, parsed.data.storyboard.totalDurationSec)) return;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 75_000);
+  req.on('close', () => {
+    if (!res.writableEnded) controller.abort();
+  });
+
+  try {
+    const result = await generateMotionCanvasCode({
+      storyboard: parsed.data.storyboard,
+      signal: controller.signal,
+    });
+    res.json(result);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to generate motion animation code.';
+    res.status(500).json({ error: parseFriendlyProviderError(msg, 'chat') });
+  } finally {
+    clearTimeout(timeout);
+  }
+});
+
+
+
 

@@ -19,7 +19,7 @@ interface MobileSwipeDrawerProps {
 }
 
 const TRANSITION_MS = 280;
-const DRAWER_TRANSITION = `transform ${TRANSITION_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+const DRAWER_TRANSITION = `transform ${TRANSITION_MS}ms cubic-bezier(0.19, 1, 0.22, 1)`;
 const BACKDROP_TRANSITION = `opacity ${TRANSITION_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`;
 
 function hasBlockingModalOpen(): boolean {
@@ -473,7 +473,7 @@ export function MobileSwipeDrawer({
         aria-label="Close menu backdrop"
         onClick={() => onOpenChange(false)}
         style={{ opacity: 0, willChange: 'opacity' }}
-        className="absolute inset-0 bg-black/45"
+        className="absolute inset-0 bg-black/45 backdrop-blur-[2px]"
       />
       <div
         ref={panelRef}

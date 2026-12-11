@@ -4,6 +4,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -35,6 +36,7 @@ import {
 
 const verifiedUserProfileUids = new Set<string>();
 const inflightUserProfilePromises = new Map<string, Promise<boolean>>();
+const syncedMessageKeys = new Set<string>();
 
 const pendingOnlineRetries = new Map<string, () => Promise<void>>();
 let onlineRetryListenerBound = false;
@@ -43,6 +45,7 @@ export function clearFirestoreSyncQueue(): void {
   pendingOnlineRetries.clear();
   verifiedUserProfileUids.clear();
   inflightUserProfilePromises.clear();
+  syncedMessageKeys.clear();
 }
 
 function scheduleRetryWhenOnline(key: string, task: () => Promise<void>): void {
@@ -248,23 +251,33 @@ export async function upsertFirestoreProject(
   }
 }
 
-export async function deleteFirestoreProject(uid: string, projectId: string): Promise<void> {
+export async function deleteFirestoreProject(uid: string, projectId: string): Promise<boolean> {
   const safeUid = sanitizeId(uid, 'usr');
   const safeId = sanitizeId(projectId, 'proj');
   const path = `users/${safeUid}/projects/${safeId}`;
   if (isBrowserOffline()) {
-    scheduleRetryWhenOnline(`delete:${path}`, () => deleteFirestoreProject(uid, projectId));
-    return;
+    scheduleRetryWhenOnline(`delete:${path}`, async () => {
+      await deleteFirestoreProject(uid, projectId);
+    });
+    return true;
+  }
+  const hasUserDoc = await ensureActiveUserDocExists(safeUid);
+  if (!hasUserDoc) {
+    return false;
   }
   try {
     await deleteDoc(doc(db, 'users', safeUid, 'projects', safeId));
     pendingOnlineRetries.delete(`delete:${path}`);
+    return true;
   } catch (error) {
     if (isFirestoreOfflineError(error)) {
-      scheduleRetryWhenOnline(`delete:${path}`, () => deleteFirestoreProject(uid, projectId));
-      return;
+      scheduleRetryWhenOnline(`delete:${path}`, async () => {
+        await deleteFirestoreProject(uid, projectId);
+      });
+      return true;
     }
     reportFirestoreFailure(error, OperationType.DELETE, path);
+    return false;
   }
 }
 
@@ -277,7 +290,7 @@ export function subscribeFirestoreProjects(
   const q = query(
     collection(db, 'users', safeUid, 'projects'),
     where('userId', '==', safeUid),
-    limit(100)
+    limit(50)
   );
 
   return onSnapshot(
@@ -383,23 +396,49 @@ export async function upsertFirestoreConversation(
 export async function deleteFirestoreConversation(
   uid: string,
   conversationId: string
-): Promise<void> {
+): Promise<boolean> {
   const safeUid = sanitizeId(uid, 'usr');
   const safeId = sanitizeId(conversationId, 'conv');
   const path = `users/${safeUid}/conversations/${safeId}`;
   if (isBrowserOffline()) {
-    scheduleRetryWhenOnline(`delete:${path}`, () => deleteFirestoreConversation(uid, conversationId));
-    return;
+    scheduleRetryWhenOnline(`delete:${path}`, async () => {
+      await deleteFirestoreConversation(uid, conversationId);
+    });
+    return true;
+  }
+  const hasUserDoc = await ensureActiveUserDocExists(safeUid);
+  if (!hasUserDoc) {
+    return false;
   }
   try {
+    // Best-effort cleanup of subcollection messages before removing the parent conversation doc
+    try {
+      const msgQuery = query(
+        collection(db, 'users', safeUid, 'conversations', safeId, 'messages'),
+        where('userId', '==', safeUid),
+        where('conversationId', '==', safeId),
+        limit(200)
+      );
+      const msgSnap = await getDocs(msgQuery);
+      if (!msgSnap.empty) {
+        await Promise.allSettled(msgSnap.docs.map((mDoc) => deleteDoc(mDoc.ref)));
+      }
+    } catch {
+      // Parent delete still proceeds even if no messages exist or subcollection read is skipped
+    }
+
     await deleteDoc(doc(db, 'users', safeUid, 'conversations', safeId));
     pendingOnlineRetries.delete(`delete:${path}`);
+    return true;
   } catch (error) {
     if (isFirestoreOfflineError(error)) {
-      scheduleRetryWhenOnline(`delete:${path}`, () => deleteFirestoreConversation(uid, conversationId));
-      return;
+      scheduleRetryWhenOnline(`delete:${path}`, async () => {
+        await deleteFirestoreConversation(uid, conversationId);
+      });
+      return true;
     }
     reportFirestoreFailure(error, OperationType.DELETE, path);
+    return false;
   }
 }
 
@@ -412,7 +451,7 @@ export function subscribeFirestoreConversations(
   const q = query(
     collection(db, 'users', safeUid, 'conversations'),
     where('userId', '==', safeUid),
-    limit(150)
+    limit(60)
   );
 
   return onSnapshot(
@@ -473,10 +512,14 @@ export async function saveFirestoreMessages(
     if (msg.role !== 'user' && msg.role !== 'assistant') continue;
     const safeMsgId = sanitizeId(msg.id, 'msg');
     const path = `users/${safeUid}/conversations/${safeConvId}/messages/${safeMsgId}`;
+    if (syncedMessageKeys.has(path)) continue;
     const ref = doc(db, 'users', safeUid, 'conversations', safeConvId, 'messages', safeMsgId);
     try {
       const snap = await getDoc(ref);
-      if (snap.exists()) continue;
+      if (snap.exists()) {
+        syncedMessageKeys.add(path);
+        continue;
+      }
       await setDoc(ref, {
         id: safeMsgId,
         conversationId: safeConvId,
@@ -489,6 +532,7 @@ export async function saveFirestoreMessages(
         creditsCharged: Math.max(0, Math.min(1000000, Number(msg.creditsCharged) || 0)),
         createdAt: serverTimestamp(),
       });
+      syncedMessageKeys.add(path);
     } catch (error) {
       if (isFirestoreOfflineError(error)) {
         scheduleRetryWhenOnline(`users/${safeUid}/conversations/${safeConvId}/messages`, () =>
@@ -513,7 +557,7 @@ export function subscribeFirestoreMessages(
     collection(db, 'users', safeUid, 'conversations', safeConvId, 'messages'),
     where('userId', '==', safeUid),
     where('conversationId', '==', safeConvId),
-    limit(200)
+    limit(100)
   );
 
   return onSnapshot(
@@ -522,8 +566,10 @@ export function subscribeFirestoreMessages(
       const items: ChatMessage[] = snapshot.docs
         .map((d) => {
           const data = d.data();
+          const msgId = String(data.id || d.id);
+          syncedMessageKeys.add(`users/${safeUid}/conversations/${safeConvId}/messages/${msgId}`);
           return {
-            id: String(data.id || d.id),
+            id: msgId,
             conversationId: safeConvId,
             role: (data.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
             content: String(data.content || ''),

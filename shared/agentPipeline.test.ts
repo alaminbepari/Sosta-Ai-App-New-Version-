@@ -1,58 +1,187 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { AIModelRecord } from './types';
-import { selectCodingAgentTrio } from './agentPipeline';
+import {
+  DEFAULT_TRIO_AGENT_CONFIG,
+  normalizeTrioAgentConfig,
+  selectCodingAgentTrio,
+  shouldActivateTrioAgent,
+  type TrioAgentConfig,
+} from './agentPipeline';
+import type { AIModelRecord, SubscriptionPlanRecord } from './types';
 
 function makeModel(overrides: Partial<AIModelRecord> & { id: string; modelKey: string; displayName: string }): AIModelRecord {
   return {
     providerId: 'prov-openrouter',
     providerSlug: 'openrouter',
     providerName: 'OpenRouter',
-    providerActive: true,
     providerConfigured: true,
+    providerActive: true,
     description: '',
+    capabilities: ['chat', 'coding'],
+    creditCostBase: 1,
+    creditCostPer1kTokens: 1,
+    providerInputCostPer1m: 0.5,
+    providerOutputCostPer1m: 1.5,
     maxInputTokens: 128000,
     maxOutputTokens: 8192,
-    creditCostBase: 0,
-    creditCostPer1kTokens: 1,
-    providerInputCostPer1m: 1,
-    providerOutputCostPer1m: 5,
     minPlanTier: 0,
-    capabilities: ['chat', 'coding', 'vision'],
     isActive: true,
     accessibleOnCurrentPlan: true,
     ...overrides,
   };
 }
 
-const MODELS: AIModelRecord[] = [
-  makeModel({ id: 'mdl-or-gpt6-luna', modelKey: 'openai/gpt-6-luna', displayName: 'GPT-6 Luna', providerInputCostPer1m: 0.1, providerOutputCostPer1m: 0.5, minPlanTier: 0 }),
-  makeModel({ id: 'mdl-or-gpt62-sol', modelKey: 'openai/gpt-6.2-sol', displayName: 'GPT-6.2 Sol', providerInputCostPer1m: 2, providerOutputCostPer1m: 10, minPlanTier: 2 }),
-  makeModel({ id: 'mdl-or-gemini-31-flash-lite', modelKey: 'google/gemini-3.1-flash-lite', displayName: 'Gemini 3.1 Flash Lite', providerInputCostPer1m: 0.25, providerOutputCostPer1m: 1.5, minPlanTier: 0 }),
-  makeModel({ id: 'mdl-or-claude-haiku', modelKey: 'anthropic/claude-haiku-5.5', displayName: 'Claude Haiku 5.5', providerInputCostPer1m: 0.1, providerOutputCostPer1m: 0.5, minPlanTier: 0 }),
-  makeModel({ id: 'mdl-or-claude-sonnet', modelKey: 'anthropic/claude-sonnet-5.5', displayName: 'Claude Sonnet 5.5', providerInputCostPer1m: 2, providerOutputCostPer1m: 10, minPlanTier: 2 }),
-];
+const freePlan: SubscriptionPlanRecord = {
+  id: 'plan-free',
+  slug: 'free',
+  name: 'Free',
+  targetAudience: 'Starters',
+  monthlyPriceUsd: 0,
+  yearlyPriceUsd: 0,
+  monthlyCredits: 1000,
+  allowedModelIds: ['*'],
+  maxInputTokens: 16000,
+  maxOutputTokens: 4096,
+  maxFileSizeMb: 5,
+  dailyRequestLimit: 50,
+  features: [],
+  tierLevel: 0,
+  isActive: true,
+  updatedAt: new Date().toISOString(),
+};
 
-test('selectCodingAgentTrio picks Gemini Architect -> Claude Builder -> GPT Reviewer within plan', () => {
-  const freeTrio = selectCodingAgentTrio({
-    candidateModels: MODELS,
-    fallbackModel: MODELS[0],
-    isGuest: true,
-  });
-  assert.equal(freeTrio.length, 3);
-  assert.equal(freeTrio[0].family, 'gemini');
-  assert.equal(freeTrio[0].model.id, 'mdl-or-gemini-31-flash-lite');
-  assert.equal(freeTrio[1].family, 'claude');
-  assert.equal(freeTrio[1].model.id, 'mdl-or-claude-haiku');
-  assert.equal(freeTrio[2].family, 'chatgpt');
-  assert.equal(freeTrio[2].model.id, 'mdl-or-gpt6-luna');
+const proPlan: SubscriptionPlanRecord = {
+  ...freePlan,
+  id: 'plan-pro',
+  slug: 'pro',
+  name: 'Pro',
+  monthlyPriceUsd: 19,
+  tierLevel: 2,
+};
 
-  const proTrio = selectCodingAgentTrio({
-    candidateModels: MODELS,
-    fallbackModel: MODELS[0],
-    plan: { allowedModelIds: ['*'], tierLevel: 2, isActive: true },
+test('shouldActivateTrioAgent blocks simple questions, guests by default, and free plans by default', () => {
+  const heavyPrompt = 'Build a full e-commerce SaaS dashboard with inventory management and checkout';
+
+  // Simple question never triggers Trio even on Pro
+  assert.equal(
+    shouldActivateTrioAgent({
+      config: DEFAULT_TRIO_AGENT_CONFIG,
+      requestedAgentMode: 'trio',
+      effectiveMode: 'chat',
+      originalMode: 'chat',
+      prompt: 'Tmi ki code korte pari?',
+      isGuest: false,
+      plan: proPlan,
+    }).active,
+    false
+  );
+
+  // Small snippet in coding mode stays on built-in single agent under heavy_only
+  assert.equal(
+    shouldActivateTrioAgent({
+      config: DEFAULT_TRIO_AGENT_CONFIG,
+      requestedAgentMode: 'trio',
+      effectiveMode: 'coding',
+      originalMode: 'coding',
+      prompt: 'Write a quick function to sort an array',
+      isGuest: false,
+      plan: proPlan,
+    }).active,
+    false
+  );
+
+  // Guest disabled by default
+  assert.equal(
+    shouldActivateTrioAgent({
+      config: DEFAULT_TRIO_AGENT_CONFIG,
+      requestedAgentMode: 'trio',
+      effectiveMode: 'coding',
+      originalMode: 'chat',
+      prompt: heavyPrompt,
+      isGuest: true,
+    }).active,
+    false
+  );
+
+  // Free plan disabled by default
+  assert.equal(
+    shouldActivateTrioAgent({
+      config: DEFAULT_TRIO_AGENT_CONFIG,
+      requestedAgentMode: 'trio',
+      effectiveMode: 'coding',
+      originalMode: 'chat',
+      prompt: heavyPrompt,
+      isGuest: false,
+      plan: freePlan,
+    }).active,
+    false
+  );
+
+  // Pro plan + heavy project activates all 3 stages
+  const proDecision = shouldActivateTrioAgent({
+    config: DEFAULT_TRIO_AGENT_CONFIG,
+    requestedAgentMode: 'trio',
+    effectiveMode: 'coding',
+    originalMode: 'chat',
+    prompt: heavyPrompt,
     isGuest: false,
+    plan: proPlan,
   });
-  assert.equal(proTrio[1].model.id, 'mdl-or-claude-sonnet');
-  assert.equal(proTrio[2].model.id, 'mdl-or-gpt62-sol');
+  assert.equal(proDecision.active, true);
+  assert.deepEqual(proDecision.enabledStages, ['architect', 'builder', 'reviewer']);
+});
+
+test('selectCodingAgentTrio honors admin slot model assignments and per-package stage & model overrides', () => {
+  const gemini = makeModel({ id: 'mdl-gemini', modelKey: 'google/gemini-2.5-flash', displayName: 'Gemini 2.5 Flash' });
+  const claude = makeModel({ id: 'mdl-claude', modelKey: 'anthropic/claude-sonnet-4', displayName: 'Claude Sonnet 4', minPlanTier: 2 });
+  const deepseek = makeModel({ id: 'mdl-deepseek', modelKey: 'deepseek/deepseek-r1', displayName: 'DeepSeek R1', minPlanTier: 1 });
+  const gpt = makeModel({ id: 'mdl-gpt', modelKey: 'openai/gpt-5', displayName: 'GPT-5', minPlanTier: 2 });
+
+  const customConfig: TrioAgentConfig = normalizeTrioAgentConfig({
+    enabled: true,
+    activationMode: 'heavy_only',
+    allowGuests: false,
+    slots: {
+      architect: { enabled: true, roleLabel: 'Lead Architect', modelId: 'mdl-deepseek' },
+      builder: { enabled: true, roleLabel: 'Core Builder', modelId: 'mdl-claude' },
+      reviewer: { enabled: true, roleLabel: 'QA Reviewer', modelId: 'mdl-gpt' },
+    },
+    planPolicies: {
+      'plan-pro': {
+        enabled: true,
+        stages: { architect: true, builder: true, reviewer: false },
+        modelOverrides: {
+          builder: 'mdl-gemini',
+        },
+      },
+    },
+  });
+
+  const decision = shouldActivateTrioAgent({
+    config: customConfig,
+    requestedAgentMode: 'trio',
+    effectiveMode: 'coding',
+    originalMode: 'chat',
+    prompt: 'Build a complete multi-page CRM dashboard software with analytics',
+    isGuest: false,
+    plan: proPlan,
+  });
+  assert.equal(decision.active, true);
+  assert.deepEqual(decision.enabledStages, ['architect', 'builder']);
+
+  const members = selectCodingAgentTrio({
+    candidateModels: [gemini, claude, deepseek, gpt],
+    fallbackModel: gemini,
+    plan: proPlan,
+    trioConfig: customConfig,
+    enabledStages: decision.enabledStages,
+  });
+
+  assert.equal(members.length, 2);
+  assert.equal(members[0].stage, 'architect');
+  assert.equal(members[0].model.id, 'mdl-deepseek');
+  assert.equal(members[0].roleLabel, 'Lead Architect');
+  assert.equal(members[1].stage, 'builder');
+  assert.equal(members[1].model.id, 'mdl-gemini');
+  assert.equal(members[1].roleLabel, 'Core Builder');
 });

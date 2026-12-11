@@ -5,16 +5,49 @@ import {
   db,
   getAutomatedGatewayConfig,
   getManualPaymentConfig,
+  getMcpGlobalConfig,
+  getMotionVideoConfig,
   getPromoCampaignConfig,
+  getProviderFamilyBranding,
   getProviderFamilyVisibility,
   getRuntimeConfig,
   getSystemSettings,
+  getTrioAgentConfig,
+  getVisualBrowserConfig,
   logAdminActivity,
+  mapMcpServerRow,
   saveAutomatedGatewayConfig,
   saveManualPaymentConfig,
+  saveMcpGlobalConfig,
+  saveMotionVideoConfig,
   savePromoCampaignConfig,
+  saveProviderFamilyBranding,
   saveProviderFamilyVisibility,
+  saveTrioAgentConfig,
+  saveVisualBrowserConfig,
 } from '../db';
+import { resolveClaudeMotionModel } from '../motionVideoService';
+import {
+  normalizeMotionVideoConfig,
+  type MotionVideoAdminConfig,
+} from '../../shared/motionVideo';
+import {
+  decryptMcpSecret,
+  discoverRemoteMcpTools,
+  encryptMcpSecret,
+  testMcpServerConnection,
+  validateMcpEndpointUrl,
+} from '../mcpClient';
+import {
+  getPlanTotalDailyChat,
+  parsePlanQuotaLimits,
+} from '../../shared/quotaPolicy';
+import {
+  normalizeTrioAgentConfig,
+  normalizeVisualBrowserConfig,
+  type TrioAgentConfig,
+} from '../../shared/agentPipeline';
+import { isChatCapableModel } from '../../shared/billingLogic';
 import {
   classifyModelProviderFamily,
   getModelAdminGroupIds,
@@ -22,6 +55,8 @@ import {
   isAdminModelGroupId,
   isBuiltInProviderFamilyId,
   isProviderFamilyId,
+  isSafeBrandHexColor,
+  isSafeBrandLogoUrl,
 } from '../../shared/providerFamilies';
 import {
   fetchLiveOpenRouterCatalog,
@@ -897,8 +932,10 @@ adminRouter.get('/models', (_req, res) => {
       minPlanTier: Number(r.min_plan_tier),
       isActive: Boolean(r.is_active),
       assignedFamilyId: r.assigned_family_id ? String(r.assigned_family_id) : null,
+      logoUrl: r.logo_url ? String(r.logo_url) : null,
     })),
     providerFamilyVisibility: getProviderFamilyVisibility(),
+    providerFamilyBranding: getProviderFamilyBranding(),
   });
 });
 
@@ -932,6 +969,83 @@ adminRouter.patch('/provider-families/:familyId', (req, res) => {
   });
 
   res.json({ ok: true, providerFamilyVisibility });
+});
+
+const providerFamilyBrandingSchema = z.object({
+  reset: z.boolean().optional(),
+  label: z.string().max(48).optional(),
+  shortLabel: z.string().max(24).optional(),
+  subtitle: z.string().max(160).optional(),
+  logoUrl: z.string().max(360_000).nullable().optional(),
+  badgeText: z.string().max(6).nullable().optional(),
+  badgeColor: z.string().max(16).nullable().optional(),
+});
+
+adminRouter.patch('/provider-families/:familyId/branding', (req, res) => {
+  const familyId = String(req.params.familyId || '').trim().toLowerCase();
+  if (!isProviderFamilyId(familyId)) {
+    res.status(400).json({ error: 'Invalid AI provider family.' });
+    return;
+  }
+
+  const parsed = providerFamilyBrandingSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid brand settings.' });
+    return;
+  }
+
+  const d = parsed.data;
+  if (d.reset) {
+    const providerFamilyBranding = saveProviderFamilyBranding(familyId, null);
+    logAdminActivity({
+      adminUserId: req.authUser!.id,
+      action: 'reset_provider_family_branding',
+      targetType: 'provider_family',
+      targetId: familyId,
+      details: { reset: true },
+    });
+    res.json({ ok: true, providerFamilyBranding });
+    return;
+  }
+
+  const trimmedLogo = typeof d.logoUrl === 'string' ? d.logoUrl.trim() : '';
+  if (trimmedLogo && !isSafeBrandLogoUrl(trimmedLogo)) {
+    res.status(400).json({
+      error: 'Logo must be a valid public HTTPS image URL or an uploaded PNG/JPG/WebP image.',
+    });
+    return;
+  }
+
+  const trimmedColor = typeof d.badgeColor === 'string' ? d.badgeColor.trim() : '';
+  if (trimmedColor && !isSafeBrandHexColor(trimmedColor)) {
+    res.status(400).json({ error: 'Badge color must be a valid 6-digit hex color (e.g. #6366f1).' });
+    return;
+  }
+
+  const providerFamilyBranding = saveProviderFamilyBranding(familyId, {
+    label: d.label?.trim() || undefined,
+    shortLabel: d.shortLabel?.trim() || undefined,
+    subtitle: d.subtitle?.trim() || undefined,
+    logoUrl: trimmedLogo || null,
+    badgeText: d.badgeText?.trim() || null,
+    badgeColor: trimmedColor || null,
+  });
+
+  logAdminActivity({
+    adminUserId: req.authUser!.id,
+    action: 'update_provider_family_branding',
+    targetType: 'provider_family',
+    targetId: familyId,
+    details: {
+      label: d.label?.trim() || null,
+      subtitle: d.subtitle?.trim() || null,
+      hasCustomLogo: Boolean(trimmedLogo),
+      badgeText: d.badgeText?.trim() || null,
+      badgeColor: trimmedColor || null,
+    },
+  });
+
+  res.json({ ok: true, providerFamilyBranding });
 });
 
 const bulkFamilyModelsToggleSchema = z.object({
@@ -1011,6 +1125,7 @@ const modelPayloadSchema = z.object({
   minPlanTier: z.number().int().min(0).max(10),
   isActive: z.boolean().default(true),
   assignedFamilyId: z.string().max(50).nullable().optional(),
+  logoUrl: z.string().max(360_000).nullable().optional(),
 });
 
 adminRouter.get('/models/live-catalog', async (req, res) => {
@@ -1147,13 +1262,22 @@ adminRouter.post('/models', (req, res) => {
     );
   }
 
+  const rawLogoUrl = typeof d.logoUrl === 'string' ? d.logoUrl.trim() : '';
+  if (rawLogoUrl && !isSafeBrandLogoUrl(rawLogoUrl)) {
+    res.status(400).json({
+      error: 'Model logo must be a valid public HTTPS image URL or an uploaded PNG/JPG/WebP image.',
+    });
+    return;
+  }
+  const cleanLogoUrl = rawLogoUrl || null;
+
   db.prepare(`
     INSERT INTO ai_models (
       id, provider_id, model_key, display_name, description, capabilities_json,
       credit_cost_base, credit_cost_per_1k_tokens, provider_input_cost_per_1m,
       provider_output_cost_per_1m, max_input_tokens, max_output_tokens,
-      min_plan_tier, is_active, assigned_family_id, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      min_plan_tier, is_active, assigned_family_id, logo_url, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     providerRow.id,
@@ -1170,6 +1294,7 @@ adminRouter.post('/models', (req, res) => {
     d.minPlanTier,
     d.isActive ? 1 : 0,
     cleanAssignedFamily,
+    cleanLogoUrl,
     nowIso,
     nowIso
   );
@@ -1219,6 +1344,16 @@ adminRouter.patch('/models/:id', (req, res) => {
   }
 
   const d = parsed.data;
+  if (d.logoUrl !== undefined && d.logoUrl !== null) {
+    const trimmedLogo = String(d.logoUrl).trim();
+    if (trimmedLogo && !isSafeBrandLogoUrl(trimmedLogo)) {
+      res.status(400).json({
+        error: 'Model logo must be a valid public HTTPS image URL or an uploaded PNG/JPG/WebP image.',
+      });
+      return;
+    }
+  }
+
   const nowIso = new Date().toISOString();
   const updates: string[] = ['updated_at = ?'];
   const values: unknown[] = [nowIso];
@@ -1238,6 +1373,7 @@ adminRouter.patch('/models/:id', (req, res) => {
     ['minPlanTier', 'min_plan_tier', (v) => v],
     ['isActive', 'is_active', (v) => (v ? 1 : 0)],
     ['assignedFamilyId', 'assigned_family_id', (v) => (v ? String(v).trim().toLowerCase() : null)],
+    ['logoUrl', 'logo_url', (v) => (typeof v === 'string' && v.trim() ? v.trim() : null)],
   ];
 
   for (const [key, col, transform] of fieldMap) {
@@ -1250,12 +1386,17 @@ adminRouter.patch('/models/:id', (req, res) => {
   values.push(req.params.id);
   db.prepare(`UPDATE ai_models SET ${updates.join(', ')} WHERE id = ?`).run(...values);
 
+  const safeAuditDetails: Record<string, unknown> = { ...d };
+  if (typeof safeAuditDetails.logoUrl === 'string' && safeAuditDetails.logoUrl.startsWith('data:')) {
+    safeAuditDetails.logoUrl = '[uploaded-logo]';
+  }
+
   logAdminActivity({
     adminUserId: req.authUser!.id,
     action: 'update_model',
     targetType: 'ai_model',
     targetId: req.params.id,
-    details: d as Record<string, unknown>,
+    details: safeAuditDetails,
   });
 
   res.json({ ok: true });
@@ -1282,27 +1423,49 @@ adminRouter.get('/plans', (_req, res) => {
     .prepare('SELECT * FROM subscription_plans ORDER BY tier_level ASC')
     .all() as Array<Record<string, unknown>>;
   res.json({
-    plans: rows.map((r) => ({
-      id: String(r.id),
-      slug: String(r.slug),
-      name: String(r.name),
-      targetAudience: String(r.target_audience ?? ''),
-      monthlyPriceUsd: Number(r.monthly_price_usd),
-      yearlyPriceUsd: Number(r.yearly_price_usd),
-      monthlyCredits: Number(r.monthly_credits),
-      allowedModelIds: JSON.parse(String(r.allowed_model_ids_json || '[]')),
-      maxInputTokens: Number(r.max_input_tokens),
-      maxOutputTokens: Number(r.max_output_tokens),
-      maxFileSizeMb: Number(r.max_file_size_mb),
-      dailyRequestLimit: Number(r.daily_request_limit),
-      features: JSON.parse(String(r.features_json || '[]')),
-      tierLevel: Number(r.tier_level),
-      isActive: Boolean(r.is_active),
-      updatedAt: String(r.updated_at),
-    })),
+    plans: rows.map((r) => {
+      const id = String(r.id);
+      const tierLevel = Number(r.tier_level);
+      return {
+        id,
+        slug: String(r.slug),
+        name: String(r.name),
+        targetAudience: String(r.target_audience ?? ''),
+        monthlyPriceUsd: Number(r.monthly_price_usd),
+        yearlyPriceUsd: Number(r.yearly_price_usd),
+        monthlyCredits: Number(r.monthly_credits),
+        allowedModelIds: JSON.parse(String(r.allowed_model_ids_json || '[]')),
+        maxInputTokens: Number(r.max_input_tokens),
+        maxOutputTokens: Number(r.max_output_tokens),
+        maxFileSizeMb: Number(r.max_file_size_mb),
+        dailyRequestLimit: Number(r.daily_request_limit),
+        quotaLimits: parsePlanQuotaLimits(r.quota_limits_json, id, tierLevel),
+        features: JSON.parse(String(r.features_json || '[]')),
+        tierLevel,
+        isActive: Boolean(r.is_active),
+        updatedAt: String(r.updated_at),
+      };
+    }),
     promoCampaign: getPromoCampaignConfig(),
     bdtRate: getManualPaymentConfig().bdtRate,
   });
+});
+
+const quotaLimitsSchema = z.object({
+  dailyFastChat: z.number().int().min(0).max(100_000),
+  dailySmartChat: z.number().int().min(0).max(100_000),
+  dailyFlagshipChat: z.number().int().min(0).max(100_000),
+  weeklyFastChat: z.number().int().min(0).max(100_000),
+  weeklySmartChat: z.number().int().min(0).max(100_000),
+  weeklyFlagshipChat: z.number().int().min(0).max(100_000),
+  dailyImages: z.number().int().min(0).max(10_000),
+  weeklyImages: z.number().int().min(0).max(10_000),
+  monthlyImages: z.number().int().min(0).max(50_000),
+  weeklyVideos: z.number().int().min(0).max(1_000),
+  monthlyVideos: z.number().int().min(0).max(5_000),
+  weeklyTrio: z.number().int().min(0).max(2_000),
+  monthlyTrio: z.number().int().min(0).max(10_000),
+  fairUseMaxMonthlyApiCostUsd: z.number().min(0).max(5000).optional(),
 });
 
 const planSchema = z.object({
@@ -1317,6 +1480,7 @@ const planSchema = z.object({
   maxOutputTokens: z.number().int().min(256).max(128_000),
   maxFileSizeMb: z.number().int().min(1).max(200),
   dailyRequestLimit: z.number().int().min(1).max(100_000),
+  quotaLimits: quotaLimitsSchema.optional(),
   features: z.array(z.string()).default([]),
   tierLevel: z.number().int().min(0).max(10),
   isActive: z.boolean().default(true),
@@ -1331,13 +1495,17 @@ adminRouter.post('/plans', (req, res) => {
   const d = parsed.data;
   const id = 'plan-' + d.slug;
   const nowIso = new Date().toISOString();
+  const normalizedQuota = parsePlanQuotaLimits(d.quotaLimits, id, d.tierLevel);
+  const effectiveDailyLimit = d.quotaLimits
+    ? Math.max(1, getPlanTotalDailyChat(normalizedQuota))
+    : d.dailyRequestLimit;
   try {
     db.prepare(`
       INSERT INTO subscription_plans (
         id, slug, name, target_audience, monthly_price_usd, yearly_price_usd,
         monthly_credits, allowed_model_ids_json, max_input_tokens, max_output_tokens,
-        max_file_size_mb, daily_request_limit, features_json, tier_level, is_active, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        max_file_size_mb, daily_request_limit, quota_limits_json, features_json, tier_level, is_active, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       d.slug,
@@ -1350,7 +1518,8 @@ adminRouter.post('/plans', (req, res) => {
       d.maxInputTokens,
       d.maxOutputTokens,
       d.maxFileSizeMb,
-      d.dailyRequestLimit,
+      effectiveDailyLimit,
+      JSON.stringify(normalizedQuota),
       JSON.stringify(d.features),
       d.tierLevel,
       d.isActive ? 1 : 0,
@@ -1377,7 +1546,9 @@ adminRouter.patch('/plans/:id', (req, res) => {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid plan update.' });
     return;
   }
-  const existing = db.prepare('SELECT id FROM subscription_plans WHERE id = ?').get(req.params.id);
+  const existing = db
+    .prepare('SELECT id, tier_level FROM subscription_plans WHERE id = ?')
+    .get(req.params.id) as { id: string; tier_level: number } | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Plan not found.' });
     return;
@@ -1385,6 +1556,20 @@ adminRouter.patch('/plans/:id', (req, res) => {
   const d = parsed.data;
   const updates: string[] = ['updated_at = ?'];
   const values: unknown[] = [new Date().toISOString()];
+
+  if (d.quotaLimits !== undefined) {
+    const normalizedQuota = parsePlanQuotaLimits(
+      d.quotaLimits,
+      existing.id,
+      d.tierLevel ?? existing.tier_level
+    );
+    updates.push('quota_limits_json = ?');
+    values.push(JSON.stringify(normalizedQuota));
+    if (d.dailyRequestLimit === undefined) {
+      updates.push('daily_request_limit = ?');
+      values.push(Math.max(1, getPlanTotalDailyChat(normalizedQuota)));
+    }
+  }
 
   const map: Array<[keyof typeof d, string, (v: unknown) => unknown]> = [
     ['name', 'name', (v) => v],
@@ -1946,6 +2131,7 @@ const settingsSchema = z.object({
   videoStudioEnabled: z.boolean().optional(),
   fileUploadEnabled: z.boolean().optional(),
   defaultNewUserModelId: z.string().min(1).max(120).optional(),
+  backgroundModelId: z.string().min(1).max(120).optional(),
   openrouterProfitMarginPercent: z.number().min(0).max(85).optional(),
   smartBrainMode: z.enum(['same_family', 'cross_provider', 'off']).optional(),
   globalSystemPrompt: z.string().max(2000).optional(),
@@ -2011,6 +2197,9 @@ adminRouter.patch('/settings', (req, res) => {
     }
     if (d.defaultNewUserModelId !== undefined) {
       upsert.run('defaultNewUserModelId', d.defaultNewUserModelId.trim(), nowIso);
+    }
+    if (d.backgroundModelId !== undefined) {
+      upsert.run('backgroundModelId', d.backgroundModelId.trim() || 'auto', nowIso);
     }
     if (typeof d.openrouterProfitMarginPercent === 'number') {
       upsert.run(
@@ -2123,3 +2312,656 @@ adminRouter.post('/security/revoke-sessions', (req, res) => {
   });
   res.json({ ok: true, revokedCount });
 });
+
+// 8. Trio Agent Orchestration & Per-Package Controls
+const trioSlotSchema = z.object({
+  enabled: z.boolean(),
+  roleLabel: z.string().min(1).max(48),
+  modelId: z.string().min(1).max(120),
+});
+
+const trioPlanPolicySchema = z.object({
+  enabled: z.boolean(),
+  stages: z.object({
+    architect: z.boolean(),
+    builder: z.boolean(),
+    reviewer: z.boolean(),
+  }),
+  modelOverrides: z
+    .object({
+      architect: z.string().max(120).optional(),
+      builder: z.string().max(120).optional(),
+      reviewer: z.string().max(120).optional(),
+    })
+    .optional(),
+});
+
+const visualBrowserConfigSchema = z.object({
+  enabled: z.boolean(),
+  allowGuests: z.boolean(),
+  maxChecksPerTurn: z.number().int().min(1).max(8),
+  allowedPlanSlugs: z.array(z.string().trim().min(1).max(60)).max(20),
+});
+
+const trioAgentConfigSchema = z.object({
+  enabled: z.boolean(),
+  activationMode: z.enum(['heavy_only', 'all_coding', 'code_studio_heavy_only']),
+  allowGuests: z.boolean(),
+  slots: z.object({
+    architect: trioSlotSchema,
+    builder: trioSlotSchema,
+    reviewer: trioSlotSchema,
+  }),
+  planPolicies: z.record(z.string().min(1).max(80), trioPlanPolicySchema),
+  visualBrowserConfig: visualBrowserConfigSchema.optional(),
+});
+
+adminRouter.get('/trio-agent', (_req, res) => {
+  const config = getTrioAgentConfig();
+  const visualBrowserConfig = getVisualBrowserConfig();
+
+  const modelRows = db
+    .prepare(`
+      SELECT m.*, p.slug as provider_slug, p.name as provider_name,
+             p.env_key_name, p.is_active as provider_active
+      FROM ai_models m
+      JOIN ai_providers p ON p.id = m.provider_id
+      WHERE m.is_active = 1 AND p.is_active = 1
+      ORDER BY m.min_plan_tier ASC, m.display_name ASC
+    `)
+    .all() as Array<Record<string, unknown>>;
+
+  const models = modelRows
+    .map((r) => ({
+      id: String(r.id),
+      providerId: String(r.provider_id),
+      providerSlug: String(r.provider_slug),
+      providerName: String(r.provider_name),
+      providerConfigured: isProviderEnvConfigured(String(r.env_key_name)),
+      providerActive: Boolean(r.provider_active),
+      modelKey: String(r.model_key),
+      displayName: String(r.display_name),
+      description: String(r.description ?? ''),
+      capabilities: JSON.parse(String(r.capabilities_json || '["chat"]')),
+      creditCostBase: Number(r.credit_cost_base),
+      creditCostPer1kTokens: Number(r.credit_cost_per_1k_tokens),
+      providerInputCostPer1m: Number(r.provider_input_cost_per_1m),
+      providerOutputCostPer1m: Number(r.provider_output_cost_per_1m),
+      maxInputTokens: Number(r.max_input_tokens),
+      maxOutputTokens: Number(r.max_output_tokens),
+      minPlanTier: Number(r.min_plan_tier),
+      isActive: Boolean(r.is_active),
+      assignedFamilyId: r.assigned_family_id ? String(r.assigned_family_id) : null,
+      logoUrl: r.logo_url ? String(r.logo_url) : null,
+    }))
+    .filter((m) => isChatCapableModel(m));
+
+  const planRows = db
+    .prepare('SELECT * FROM subscription_plans ORDER BY tier_level ASC, monthly_price_usd ASC')
+    .all() as Array<Record<string, unknown>>;
+
+  const plans = planRows.map((r) => ({
+    id: String(r.id),
+    slug: String(r.slug),
+    name: String(r.name),
+    targetAudience: String(r.target_audience ?? ''),
+    monthlyPriceUsd: Number(r.monthly_price_usd),
+    yearlyPriceUsd: Number(r.yearly_price_usd),
+    monthlyCredits: Number(r.monthly_credits),
+    allowedModelIds: JSON.parse(String(r.allowed_model_ids_json || '[]')),
+    maxInputTokens: Number(r.max_input_tokens),
+    maxOutputTokens: Number(r.max_output_tokens),
+    maxFileSizeMb: Number(r.max_file_size_mb),
+    dailyRequestLimit: Number(r.daily_request_limit),
+    features: JSON.parse(String(r.features_json || '[]')),
+    tierLevel: Number(r.tier_level),
+    isActive: Boolean(r.is_active),
+    updatedAt: String(r.updated_at),
+  }));
+
+  res.json({
+    config,
+    visualBrowserConfig,
+    models,
+    plans,
+    providerFamilyBranding: getProviderFamilyBranding(),
+  });
+});
+
+adminRouter.put('/trio-agent', (req, res) => {
+  const parsed = trioAgentConfigSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Invalid Trio Agent configuration payload.',
+    });
+    return;
+  }
+
+  const normalized: TrioAgentConfig = normalizeTrioAgentConfig(parsed.data);
+  const saved = saveTrioAgentConfig(normalized);
+  const savedVisualBrowser = parsed.data.visualBrowserConfig
+    ? saveVisualBrowserConfig(normalizeVisualBrowserConfig(parsed.data.visualBrowserConfig))
+    : getVisualBrowserConfig();
+
+  logAdminActivity({
+    adminUserId: req.authUser!.id,
+    action: 'update_trio_agent_config',
+    targetType: 'system_settings',
+    targetId: 'trioAgentConfigJson',
+    details: {
+      enabled: saved.enabled,
+      activationMode: saved.activationMode,
+      allowGuests: saved.allowGuests,
+      configuredPlans: Object.keys(saved.planPolicies).length,
+      visualBrowserEnabled: savedVisualBrowser.enabled,
+      visualBrowserAllowedPlans: savedVisualBrowser.allowedPlanSlugs,
+    },
+  });
+
+  res.json({ ok: true, config: saved, visualBrowserConfig: savedVisualBrowser });
+});
+
+// ============================================================================
+// AI Motion Video Studio Model & Access Control Center
+// ============================================================================
+const motionVideoAdminConfigSchema = z.object({
+  enabled: z.boolean(),
+  storyboardModelId: z.string().trim().min(1).max(100),
+  renderCodeModelId: z.string().trim().min(1).max(100),
+  fallbackToAutoIfUnavailable: z.boolean(),
+  maxDurationSec: z.union([z.literal(15), z.literal(30), z.literal(45), z.literal(60)]),
+  allowedPlanSlugs: z.array(z.string().trim().min(1).max(60)).max(20),
+});
+
+function safeResolveMotionModelPreview(stage: 'storyboard' | 'renderCode'): {
+  id: string;
+  displayName: string;
+  modelKey: string;
+  providerSlug: string;
+} | null {
+  try {
+    const m = resolveClaudeMotionModel(stage);
+    return {
+      id: m.id,
+      displayName: m.displayName,
+      modelKey: m.modelKey,
+      providerSlug: m.providerSlug,
+    };
+  } catch {
+    return null;
+  }
+}
+
+adminRouter.get('/motion-video', (_req, res) => {
+  const config = getMotionVideoConfig();
+  const modelRows = db
+    .prepare(`
+      SELECT m.*, p.slug as provider_slug, p.name as provider_name,
+             p.env_key_name, p.is_active as provider_active
+      FROM ai_models m
+      JOIN ai_providers p ON p.id = m.provider_id
+      WHERE m.is_active = 1 AND p.is_active = 1
+      ORDER BY m.min_plan_tier ASC, m.display_name ASC
+    `)
+    .all() as Array<Record<string, unknown>>;
+
+  const models = modelRows
+    .map((r) => ({
+      id: String(r.id),
+      providerId: String(r.provider_id),
+      providerSlug: String(r.provider_slug),
+      providerName: String(r.provider_name),
+      providerConfigured: isProviderEnvConfigured(String(r.env_key_name)),
+      providerActive: Boolean(r.provider_active),
+      modelKey: String(r.model_key),
+      displayName: String(r.display_name),
+      description: String(r.description ?? ''),
+      capabilities: JSON.parse(String(r.capabilities_json || '["chat"]')),
+      creditCostBase: Number(r.credit_cost_base),
+      creditCostPer1kTokens: Number(r.credit_cost_per_1k_tokens),
+      providerInputCostPer1m: Number(r.provider_input_cost_per_1m),
+      providerOutputCostPer1m: Number(r.provider_output_cost_per_1m),
+      maxInputTokens: Number(r.max_input_tokens),
+      maxOutputTokens: Number(r.max_output_tokens),
+      minPlanTier: Number(r.min_plan_tier),
+      isActive: Boolean(r.is_active),
+      assignedFamilyId: r.assigned_family_id ? String(r.assigned_family_id) : null,
+      logoUrl: r.logo_url ? String(r.logo_url) : null,
+    }))
+    .filter((m) => isChatCapableModel(m));
+
+  const planRows = db
+    .prepare('SELECT id, slug, name, tier_level, is_active FROM subscription_plans ORDER BY tier_level ASC')
+    .all() as Array<Record<string, unknown>>;
+
+  res.json({
+    config,
+    models,
+    plans: planRows.map((p) => ({
+      id: String(p.id),
+      slug: String(p.slug),
+      name: String(p.name),
+      tierLevel: Number(p.tier_level),
+      isActive: Boolean(p.is_active),
+    })),
+    resolved: {
+      storyboard: safeResolveMotionModelPreview('storyboard'),
+      renderCode: safeResolveMotionModelPreview('renderCode'),
+    },
+  });
+});
+
+adminRouter.put('/motion-video', (req, res) => {
+  const parsed = motionVideoAdminConfigSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Invalid AI Motion Video configuration.',
+    });
+    return;
+  }
+
+  // Verify explicitly selected model IDs exist in ai_models (when not 'auto')
+  for (const field of ['storyboardModelId', 'renderCodeModelId'] as const) {
+    const modelId = parsed.data[field];
+    if (modelId !== 'auto') {
+      const exists = db.prepare('SELECT id FROM ai_models WHERE id = ?').get(modelId);
+      if (!exists) {
+        res.status(400).json({ error: `Selected model (${modelId}) does not exist.` });
+        return;
+      }
+    }
+  }
+
+  const normalized: MotionVideoAdminConfig = normalizeMotionVideoConfig(parsed.data);
+  const saved = saveMotionVideoConfig(normalized);
+
+  logAdminActivity({
+    adminUserId: req.authUser!.id,
+    action: 'update_motion_video_config',
+    targetType: 'system_settings',
+    targetId: 'motionVideoConfigJson',
+    details: {
+      enabled: saved.enabled,
+      storyboardModelId: saved.storyboardModelId,
+      renderCodeModelId: saved.renderCodeModelId,
+      maxDurationSec: saved.maxDurationSec,
+      allowedPlanSlugs: saved.allowedPlanSlugs,
+    },
+  });
+
+  res.json({
+    ok: true,
+    config: saved,
+    resolved: {
+      storyboard: safeResolveMotionModelPreview('storyboard'),
+      renderCode: safeResolveMotionModelPreview('renderCode'),
+    },
+  });
+});
+
+// ============================================================================
+// MCP (Model Context Protocol) Connectors & Global Control Center
+// ============================================================================
+
+const adminMcpConfigSchema = z.object({
+  enabled: z.boolean(),
+  allowCustomUserServers: z.boolean(),
+  allowedPlanSlugs: z.array(z.string().min(1).max(64)).max(20),
+  maxCustomServersPerUser: z.number().int().min(0).max(25),
+  maxToolCallsPerTurn: z.number().int().min(1).max(16),
+});
+
+const adminCreateMcpServerSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  description: z.string().trim().max(300).optional().default(''),
+  endpointUrl: z.string().trim().min(8).max(500),
+  authHeaderName: z.string().trim().max(80).nullable().optional(),
+  authHeaderValue: z.string().trim().max(1000).nullable().optional(),
+  isEnabled: z.boolean().optional().default(true),
+  isVerified: z.boolean().optional().default(true),
+  allowedPlanSlugs: z.array(z.string().min(1).max(64)).max(20).optional().default([]),
+});
+
+const adminUpdateMcpServerSchema = z.object({
+  name: z.string().trim().min(2).max(80).optional(),
+  description: z.string().trim().max(300).optional(),
+  endpointUrl: z.string().trim().max(500).optional(),
+  authHeaderName: z.string().trim().max(80).nullable().optional(),
+  authHeaderValue: z.string().trim().max(1000).nullable().optional(),
+  clearAuthHeader: z.boolean().optional(),
+  isEnabled: z.boolean().optional(),
+  isVerified: z.boolean().optional(),
+  allowedPlanSlugs: z.array(z.string().min(1).max(64)).max(20).optional(),
+});
+
+adminRouter.get('/mcp', (_req, res) => {
+  const config = getMcpGlobalConfig();
+  const serverRows = db
+    .prepare(
+      `SELECT * FROM mcp_servers
+       WHERE scope = 'global'
+       ORDER BY is_verified DESC, created_at ASC`
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  const customUserCount = (
+    db.prepare(`SELECT COUNT(*) as c FROM mcp_servers WHERE scope = 'user'`).get() as { c: number }
+  ).c;
+
+  const planRows = db
+    .prepare('SELECT id, slug, name, tier_level, is_active FROM subscription_plans ORDER BY tier_level ASC')
+    .all() as Array<Record<string, unknown>>;
+
+  res.json({
+    config,
+    servers: serverRows.map(mapMcpServerRow),
+    customUserServerCount: customUserCount,
+    plans: planRows.map((p) => ({
+      id: String(p.id),
+      slug: String(p.slug),
+      name: String(p.name),
+      tierLevel: Number(p.tier_level),
+      isActive: Boolean(p.is_active),
+    })),
+  });
+});
+
+adminRouter.put('/mcp/config', (req, res) => {
+  const parsed = adminMcpConfigSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid MCP configuration.' });
+    return;
+  }
+
+  const saved = saveMcpGlobalConfig(parsed.data);
+  logAdminActivity({
+    adminUserId: req.authUser!.id,
+    action: 'update_mcp_config',
+    targetType: 'system_settings',
+    targetId: 'mcpGlobalConfigJson',
+    details: {
+      enabled: saved.enabled,
+      allowCustomUserServers: saved.allowCustomUserServers,
+      allowedPlanSlugs: saved.allowedPlanSlugs,
+      maxCustomServersPerUser: saved.maxCustomServersPerUser,
+      maxToolCallsPerTurn: saved.maxToolCallsPerTurn,
+    },
+  });
+
+  res.json({ ok: true, config: saved });
+});
+
+adminRouter.post('/mcp/servers', async (req, res) => {
+  const parsed = adminCreateMcpServerSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid MCP server payload.' });
+    return;
+  }
+
+  const urlCheck = await validateMcpEndpointUrl(parsed.data.endpointUrl);
+  if (!urlCheck.ok) {
+    res.status(400).json({ error: urlCheck.error || 'Invalid MCP endpoint URL.' });
+    return;
+  }
+
+  const rawToken = parsed.data.authHeaderValue?.trim() || '';
+  const headerName = rawToken
+    ? parsed.data.authHeaderName?.trim() || 'Authorization'
+    : null;
+  const headerEncrypted = rawToken ? encryptMcpSecret(rawToken) : null;
+
+  const discovery = await discoverRemoteMcpTools({
+    endpointUrl: urlCheck.url,
+    authHeaderName: headerName || undefined,
+    authHeaderValue: rawToken || undefined,
+  });
+
+  const discoveredTools = discovery.ok ? discovery.tools : [];
+  const discoveryError = discovery.ok ? null : discovery.error;
+
+  const now = new Date().toISOString();
+  const id = 'mcp-global-' + crypto.randomUUID().slice(0, 12);
+  db.prepare(`
+    INSERT INTO mcp_servers (
+      id, scope, owner_user_id, name, description, connector_type, endpoint_url,
+      auth_header_name, auth_header_encrypted, is_enabled, is_verified,
+      allowed_plan_slugs_json, discovered_tools_json, last_tested_at, last_status, last_error,
+      created_at, updated_at
+    ) VALUES (?, 'global', NULL, ?, ?, 'remote_http', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id,
+    parsed.data.name,
+    parsed.data.description,
+    urlCheck.url,
+    headerName,
+    headerEncrypted,
+    parsed.data.isEnabled ? 1 : 0,
+    parsed.data.isVerified ? 1 : 0,
+    JSON.stringify(parsed.data.allowedPlanSlugs.map((s) => s.trim().toLowerCase())),
+    JSON.stringify(discoveredTools),
+    now,
+    discovery.ok ? 'connected' : 'error',
+    discoveryError,
+    now,
+    now
+  );
+
+  const createdRow = db.prepare('SELECT * FROM mcp_servers WHERE id = ?').get(id) as Record<string, unknown>;
+  logAdminActivity({
+    adminUserId: req.authUser!.id,
+    action: 'create_mcp_server',
+    targetType: 'mcp_servers',
+    targetId: id,
+    details: { name: parsed.data.name, endpointUrl: urlCheck.url, tools: discoveredTools.length },
+  });
+
+  res.status(201).json({
+    ok: true,
+    server: mapMcpServerRow(createdRow),
+    discoveryOk: discovery.ok,
+    discoveryError,
+  });
+});
+
+adminRouter.patch('/mcp/servers/:id', async (req, res) => {
+  const existing = db
+    .prepare(`SELECT * FROM mcp_servers WHERE id = ? AND scope = 'global'`)
+    .get(req.params.id) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Global MCP server not found.' });
+    return;
+  }
+
+  const parsed = adminUpdateMcpServerSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid update payload.' });
+    return;
+  }
+
+  let nextEndpoint = String(existing.endpoint_url || '');
+  if (typeof parsed.data.endpointUrl === 'string' && String(existing.connector_type) === 'remote_http') {
+    const urlCheck = await validateMcpEndpointUrl(parsed.data.endpointUrl);
+    if (!urlCheck.ok) {
+      res.status(400).json({ error: urlCheck.error || 'Invalid MCP endpoint URL.' });
+      return;
+    }
+    nextEndpoint = urlCheck.url;
+  }
+
+  let nextAuthName = existing.auth_header_name ? String(existing.auth_header_name) : null;
+  let nextAuthEncrypted = existing.auth_header_encrypted ? String(existing.auth_header_encrypted) : null;
+
+  if (parsed.data.clearAuthHeader) {
+    nextAuthName = null;
+    nextAuthEncrypted = null;
+  } else if (typeof parsed.data.authHeaderValue === 'string' && parsed.data.authHeaderValue.trim()) {
+    nextAuthName = parsed.data.authHeaderName?.trim() || nextAuthName || 'Authorization';
+    nextAuthEncrypted = encryptMcpSecret(parsed.data.authHeaderValue.trim());
+  } else if (parsed.data.authHeaderName !== undefined) {
+    nextAuthName = parsed.data.authHeaderName?.trim() || null;
+  }
+
+  const connectionSettingsChanged =
+    String(existing.connector_type) === 'remote_http' &&
+    (typeof parsed.data.endpointUrl === 'string' ||
+      parsed.data.clearAuthHeader === true ||
+      (typeof parsed.data.authHeaderValue === 'string' && parsed.data.authHeaderValue.trim().length > 0) ||
+      parsed.data.authHeaderName !== undefined);
+
+  let nextToolsJson = String(existing.discovered_tools_json || '[]');
+  let nextLastTestedAt = existing.last_tested_at ? String(existing.last_tested_at) : null;
+  let nextLastStatus = String(existing.last_status || 'untested');
+  let nextLastError = existing.last_error ? String(existing.last_error) : null;
+
+  if (connectionSettingsChanged) {
+    const rawDecrypted =
+      nextAuthEncrypted && nextAuthEncrypted.trim() ? decryptMcpSecret(nextAuthEncrypted) : '';
+    const discovery = await discoverRemoteMcpTools({
+      endpointUrl: nextEndpoint,
+      authHeaderName: nextAuthName || undefined,
+      authHeaderValue: rawDecrypted || undefined,
+    });
+    nextLastTestedAt = new Date().toISOString();
+    if (discovery.ok) {
+      nextToolsJson = JSON.stringify(discovery.tools);
+      nextLastStatus = 'connected';
+      nextLastError = null;
+    } else {
+      nextLastStatus = 'error';
+      nextLastError = discovery.error;
+    }
+  }
+
+  const now = new Date().toISOString();
+  db.prepare(`
+    UPDATE mcp_servers
+    SET name = ?,
+        description = ?,
+        endpoint_url = ?,
+        auth_header_name = ?,
+        auth_header_encrypted = ?,
+        is_enabled = ?,
+        is_verified = ?,
+        allowed_plan_slugs_json = ?,
+        discovered_tools_json = ?,
+        last_tested_at = ?,
+        last_status = ?,
+        last_error = ?,
+        updated_at = ?
+    WHERE id = ?
+  `).run(
+    parsed.data.name ?? String(existing.name),
+    parsed.data.description ?? String(existing.description || ''),
+    nextEndpoint,
+    nextAuthName,
+    nextAuthEncrypted,
+    parsed.data.isEnabled !== undefined ? (parsed.data.isEnabled ? 1 : 0) : Number(existing.is_enabled),
+    parsed.data.isVerified !== undefined ? (parsed.data.isVerified ? 1 : 0) : Number(existing.is_verified),
+    parsed.data.allowedPlanSlugs !== undefined
+      ? JSON.stringify(parsed.data.allowedPlanSlugs.map((s) => s.trim().toLowerCase()))
+      : String(existing.allowed_plan_slugs_json || '[]'),
+    nextToolsJson,
+    nextLastTestedAt,
+    nextLastStatus,
+    nextLastError,
+    now,
+    existing.id
+  );
+
+  const updatedRow = db.prepare('SELECT * FROM mcp_servers WHERE id = ?').get(existing.id) as Record<string, unknown>;
+  logAdminActivity({
+    adminUserId: req.authUser!.id,
+    action: 'update_mcp_server',
+    targetType: 'mcp_servers',
+    targetId: String(existing.id),
+    details: { name: updatedRow.name, isEnabled: Boolean(updatedRow.is_enabled) },
+  });
+
+  res.json({ ok: true, server: mapMcpServerRow(updatedRow) });
+});
+
+adminRouter.post('/mcp/servers/:id/test', async (req, res) => {
+  const existing = db
+    .prepare(`SELECT * FROM mcp_servers WHERE id = ? AND scope = 'global'`)
+    .get(req.params.id) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Global MCP server not found.' });
+    return;
+  }
+
+  const decryptedToken =
+    typeof existing.auth_header_encrypted === 'string' && existing.auth_header_encrypted.trim()
+      ? decryptMcpSecret(existing.auth_header_encrypted)
+      : '';
+
+  const mapped = mapMcpServerRow(existing);
+  const testRes = await testMcpServerConnection({
+    id: mapped.id,
+    slug: mapped.slug,
+    name: mapped.name,
+    description: mapped.description,
+    connectorType: mapped.connectorType,
+    endpointUrl: mapped.endpointUrl,
+    authHeaderName: mapped.authHeaderName || 'Authorization',
+    authHeaderValue: decryptedToken,
+    discoveredTools: mapped.discoveredTools,
+  });
+
+  const now = new Date().toISOString();
+  const nextDiscoveredJson =
+    testRes.ok || testRes.tools.length > 0
+      ? JSON.stringify(testRes.tools)
+      : String(existing.discovered_tools_json || '[]');
+  db.prepare(`
+    UPDATE mcp_servers
+    SET discovered_tools_json = ?,
+        last_tested_at = ?,
+        last_status = ?,
+        last_error = ?,
+        updated_at = ?
+    WHERE id = ?
+  `).run(
+    nextDiscoveredJson,
+    now,
+    testRes.ok ? 'connected' : 'error',
+    testRes.ok ? null : testRes.error || 'Connection test failed.',
+    now,
+    existing.id
+  );
+
+  const updatedRow = db.prepare('SELECT * FROM mcp_servers WHERE id = ?').get(existing.id) as Record<string, unknown>;
+  res.json({
+    ok: testRes.ok,
+    detail: testRes.ok
+      ? `Connected (${testRes.tools.length} tools ready)`
+      : testRes.error || 'Connection test failed.',
+    error: testRes.error || null,
+    server: mapMcpServerRow(updatedRow),
+  });
+});
+
+adminRouter.delete('/mcp/servers/:id', (req, res) => {
+  const existing = db
+    .prepare(`SELECT * FROM mcp_servers WHERE id = ? AND scope = 'global'`)
+    .get(req.params.id) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Global MCP server not found.' });
+    return;
+  }
+  if (String(existing.connector_type) !== 'remote_http') {
+    res.status(400).json({ error: 'Built-in verified connectors cannot be deleted; disable them instead.' });
+    return;
+  }
+
+  db.prepare('DELETE FROM mcp_servers WHERE id = ?').run(existing.id);
+  logAdminActivity({
+    adminUserId: req.authUser!.id,
+    action: 'delete_mcp_server',
+    targetType: 'mcp_servers',
+    targetId: String(existing.id),
+    details: { name: existing.name },
+  });
+
+  res.json({ ok: true });
+});
+

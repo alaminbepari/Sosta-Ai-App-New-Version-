@@ -6,6 +6,10 @@ import type {
   AutomatedGatewayConfig,
   ManualAccountType,
   ManualPaymentConfig,
+  McpConnectorType,
+  McpGlobalConfig,
+  McpServerRecord,
+  McpToolSummary,
   PromoCampaignConfig,
 } from '../shared/types';
 import {
@@ -15,11 +19,32 @@ import {
 } from '../shared/billingLogic';
 import { DEFAULT_MANUAL_BDT_RATE, normalizeBdMobileNumber } from '../shared/manualPaymentLogic';
 import {
+  parseProviderFamilyBranding,
   parseProviderFamilyVisibility,
+  sanitizeProviderFamilyBrandOverride,
+  type ProviderFamilyBrandingMap,
+  type ProviderFamilyBrandOverride,
   type ProviderFamilyVisibilityMap,
 } from '../shared/providerFamilies';
 import { parseSmartBrainRoutingMode } from '../shared/smartBrain';
+import {
+  normalizeMotionVideoConfig,
+  type MotionVideoAdminConfig,
+} from '../shared/motionVideo';
+import {
+  normalizeTrioAgentConfig,
+  normalizeVisualBrowserConfig,
+  type TrioAgentConfig,
+  type VisualBrowserConfig,
+} from '../shared/agentPipeline';
+import { DEFAULT_PLAN_QUOTAS, getPlanTotalDailyChat } from '../shared/quotaPolicy';
 import { isProviderEnvConfigured } from './aiRouter';
+import {
+  decryptMcpSecret,
+  getBuiltinToolsForConnector,
+  sanitizeMcpSlug,
+  type DecryptedMcpServer,
+} from './mcpClient';
 
 const dbPath = path.resolve(process.cwd(), process.env.DATABASE_PATH || './data/zelora.db');
 fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -115,6 +140,7 @@ export function initDatabase(): void {
       min_plan_tier INTEGER NOT NULL DEFAULT 0,
       is_active INTEGER NOT NULL DEFAULT 1,
       assigned_family_id TEXT,
+      logo_url TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -305,6 +331,29 @@ export function initDatabase(): void {
       cached_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_smart_brain_cache_time ON smart_brain_cache(cached_at DESC);
+
+    CREATE TABLE IF NOT EXISTS mcp_servers (
+      id TEXT PRIMARY KEY,
+      scope TEXT NOT NULL CHECK(scope IN ('global', 'user')),
+      owner_user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      connector_type TEXT NOT NULL CHECK(connector_type IN ('builtin_web', 'builtin_context7', 'builtin_github', 'remote_http')),
+      endpoint_url TEXT NOT NULL DEFAULT '',
+      auth_header_name TEXT,
+      auth_header_encrypted TEXT,
+      is_enabled INTEGER NOT NULL DEFAULT 1,
+      is_verified INTEGER NOT NULL DEFAULT 0,
+      allowed_plan_slugs_json TEXT NOT NULL DEFAULT '[]',
+      discovered_tools_json TEXT NOT NULL DEFAULT '[]',
+      last_tested_at TEXT,
+      last_status TEXT NOT NULL DEFAULT 'untested',
+      last_error TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_mcp_servers_scope ON mcp_servers(scope, is_enabled);
+    CREATE INDEX IF NOT EXISTS idx_mcp_servers_owner ON mcp_servers(owner_user_id);
   `);
 
   // Safe migrations for pre-existing databases
@@ -315,6 +364,12 @@ export function initDatabase(): void {
   }
   if (!colNames.has('project_id')) {
     db.exec('ALTER TABLE conversations ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE SET NULL;');
+  }
+
+  const planCols = db.prepare('PRAGMA table_info(subscription_plans)').all() as Array<{ name: string }>;
+  const planColNames = new Set(planCols.map((c) => c.name));
+  if (!planColNames.has('quota_limits_json')) {
+    db.exec("ALTER TABLE subscription_plans ADD COLUMN quota_limits_json TEXT NOT NULL DEFAULT '{}';");
   }
 
   const userCols = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
@@ -335,6 +390,12 @@ export function initDatabase(): void {
 
   const usageCols = db.prepare('PRAGMA table_info(usage_logs)').all() as Array<{ name: string }>;
   const usageColNames = new Set(usageCols.map((c) => c.name));
+  if (!usageColNames.has('quota_weight')) {
+    db.exec('ALTER TABLE usage_logs ADD COLUMN quota_weight INTEGER NOT NULL DEFAULT 1;');
+  }
+  if (!usageColNames.has('is_trio')) {
+    db.exec('ALTER TABLE usage_logs ADD COLUMN is_trio INTEGER NOT NULL DEFAULT 0;');
+  }
   if (!usageColNames.has('smart_brain_mode')) {
     db.exec('ALTER TABLE usage_logs ADD COLUMN smart_brain_mode TEXT;');
   }
@@ -356,6 +417,9 @@ export function initDatabase(): void {
   if (!modelColNames.has('assigned_family_id')) {
     db.exec('ALTER TABLE ai_models ADD COLUMN assigned_family_id TEXT;');
   }
+  if (!modelColNames.has('logo_url')) {
+    db.exec('ALTER TABLE ai_models ADD COLUMN logo_url TEXT;');
+  }
 
   const msgCols = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>;
   const msgColNames = new Set(msgCols.map((c) => c.name));
@@ -364,6 +428,9 @@ export function initDatabase(): void {
   }
   if (!msgColNames.has('generated_media_json')) {
     db.exec("ALTER TABLE messages ADD COLUMN generated_media_json TEXT NOT NULL DEFAULT '[]';");
+  }
+  if (!msgColNames.has('feedback')) {
+    db.exec('ALTER TABLE messages ADD COLUMN feedback TEXT;');
   }
 
   seedInitialCatalog();
@@ -786,10 +853,38 @@ function seedInitialCatalog(): void {
       1,
     ],
     [
+      'mdl-or-gpt61-terra-pro',
+      'openai/gpt-6.1-terra-pro',
+      'GPT-6.1 Terra Pro',
+      'Pro-tuned OpenAI GPT-6.1 model for fast production coding, technical writing, and vision via OpenRouter.',
+      JSON.stringify(['chat', 'writing', 'coding', 'vision']),
+      0,
+      3000,
+      1.0,
+      5.0,
+      1050000,
+      16384,
+      1,
+    ],
+    [
       'mdl-or-gpt62-sol',
       'openai/gpt-6.2-sol',
       'GPT-6.2 Sol',
       'High-speed frontier OpenAI GPT-6.2 model for complex software engineering and reasoning.',
+      JSON.stringify(['chat', 'writing', 'coding', 'vision', 'reasoning']),
+      0,
+      6000,
+      2.0,
+      10.0,
+      1050000,
+      32768,
+      2,
+    ],
+    [
+      'mdl-or-gpt62-sol-pro',
+      'openai/gpt-6.2-sol-pro',
+      'GPT-6.2 Sol Pro',
+      'Enhanced OpenAI GPT-6.2 Sol Pro for deep engineering, structured outputs, and reasoning via OpenRouter.',
       JSON.stringify(['chat', 'writing', 'coding', 'vision', 'reasoning']),
       0,
       6000,
@@ -897,7 +992,21 @@ function seedInitialCatalog(): void {
       20.0,
       1048576,
       32768,
-      2,
+      3,
+    ],
+    [
+      'mdl-or-gemini-4-argon',
+      'google/gemini-4-argon',
+      'Gemini 4 Argon',
+      'High-precision Google Gemini 4 Argon model via OpenRouter for multi-file software architecture and complex analysis.',
+      JSON.stringify(['chat', 'writing', 'coding', 'vision', 'reasoning']),
+      0,
+      10000,
+      4.0,
+      20.0,
+      1048576,
+      32768,
+      3,
     ],
 
     // --- 3. Claude (Anthropic via OpenRouter) — 5 Latest Models ---
@@ -1072,6 +1181,20 @@ function seedInitialCatalog(): void {
       8000,
       1024,
       1,
+    ],
+    [
+      'mdl-or-nano-banana-3',
+      'google/gemini-nano-banana-3',
+      'Nano Banana 3',
+      'Next-gen Google Gemini Nano Banana 3 studio image synthesis and visual editing via OpenRouter.',
+      JSON.stringify(['image']),
+      28000,
+      0,
+      0.06,
+      0.06,
+      8000,
+      1024,
+      2,
     ],
     [
       'mdl-or-nano-banana-pro',
@@ -2042,6 +2165,585 @@ function seedInitialCatalog(): void {
     v2Tx();
   }
 
+  // One-time migration: 5-Package BD Pricing (Free, Student Lite ৳490, Student Pro ৳990,
+  // Developer Pro ৳3,490, Business Ultra ৳9,990) + Exact 4-Brand Model Filtering (Gemini, GPT, Claude, Grok)
+  const fiveTierMigrated = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'bdFiveTierFourBrandPackagesV1'")
+    .get() as { value: string } | undefined;
+
+  if (!fiveTierMigrated) {
+    const fiveTierTx = db.transaction(() => {
+      // 1. Exact 27 curated 4-brand package models & their minimum tier (0..4)
+      const packageModelTiers: Array<[string, number]> = [
+        // Tier 0 — Free (৳0)
+        ['mdl-or-gpt6-luna', 0],
+        ['mdl-or-claude-haiku', 0],
+        ['mdl-or-gemini-31-flash-lite', 0],
+        ['mdl-or-nano-banana-2-lite', 0],
+        ['mdl-or-grok-420', 0],
+        // Tier 1 — Student Lite (৳490)
+        ['mdl-or-gemini-38-flash', 1],
+        ['mdl-or-gemini-4-hydrogen', 1],
+        ['mdl-or-nano-banana-2', 1],
+        ['mdl-or-nano-banana-21', 1],
+        ['mdl-or-gpt61-terra', 1],
+        ['mdl-or-grok-43', 1],
+        ['mdl-or-grok-420-multi', 1],
+        // Tier 2 — Student Pro (৳990)
+        ['mdl-or-gemini-4-neon', 2],
+        ['mdl-or-gemini-omni-11-video', 2],
+        ['mdl-or-gpt62-sol', 2],
+        ['mdl-or-gpt5-image', 2],
+        ['mdl-or-claude-sonnet', 2],
+        ['mdl-or-grok-47', 2],
+        // Tier 3 — Developer Pro (৳3,490)
+        ['mdl-or-gemini-4-carbon', 3],
+        ['mdl-or-nano-banana-pro', 3],
+        ['mdl-or-gemini-omni-12-video', 3],
+        ['mdl-or-gpt62-astra', 3],
+        ['mdl-or-gpt54-image-2', 3],
+        ['mdl-or-claude-opus', 3],
+        ['mdl-or-claude-fable', 3],
+        // Tier 4 — Business Ultra (৳9,990)
+        ['mdl-or-gpt62-astra-pro', 4],
+        ['mdl-or-claude-mythos', 4],
+      ];
+
+      // Disable every model first, then enable ONLY the exact package models
+      db.prepare('UPDATE ai_models SET is_active = 0, updated_at = ?').run(now);
+      const enableModelStmt = db.prepare(
+        'UPDATE ai_models SET is_active = 1, min_plan_tier = ?, updated_at = ? WHERE id = ?'
+      );
+      for (const [modelId, tier] of packageModelTiers) {
+        enableModelStmt.run(tier, now, modelId);
+      }
+
+      const idsUpToTier = (maxTier: number) =>
+        packageModelTiers.filter(([, t]) => t <= maxTier).map(([id]) => id);
+
+      const upsertPlanStmt = db.prepare(`
+        INSERT INTO subscription_plans (
+          id, slug, name, target_audience, monthly_price_usd, yearly_price_usd,
+          monthly_credits, allowed_model_ids_json, max_input_tokens, max_output_tokens,
+          max_file_size_mb, daily_request_limit, features_json, tier_level, is_active, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          slug = excluded.slug,
+          name = excluded.name,
+          target_audience = excluded.target_audience,
+          monthly_price_usd = excluded.monthly_price_usd,
+          yearly_price_usd = excluded.yearly_price_usd,
+          monthly_credits = excluded.monthly_credits,
+          allowed_model_ids_json = excluded.allowed_model_ids_json,
+          max_input_tokens = excluded.max_input_tokens,
+          max_output_tokens = excluded.max_output_tokens,
+          max_file_size_mb = excluded.max_file_size_mb,
+          daily_request_limit = excluded.daily_request_limit,
+          features_json = excluded.features_json,
+          tier_level = excluded.tier_level,
+          is_active = 1,
+          updated_at = excluded.updated_at
+      `);
+
+      // 1. Free — ৳0/mo (Tier 0)
+      upsertPlanStmt.run(
+        'plan-free',
+        'free',
+        'Free',
+        'For everyone · Try Gemini, GPT, Claude & Grok free',
+        0,
+        0,
+        150_000,
+        JSON.stringify(idsUpToTier(0)),
+        32_000,
+        2048,
+        5,
+        25,
+        JSON.stringify([
+          '150,000 monthly credits (Free forever)',
+          '25 daily requests · 32K context · 5 MB uploads',
+          'Gemini 3.1 Flash Lite, GPT-6 Luna, Claude Haiku 5.5 & Grok 4.20',
+          'Nano Banana 2 Lite images · Fast Built-in Single Agent',
+        ]),
+        0,
+        now
+      );
+
+      // 2. Student Lite — ৳490/mo ($4.08 × 120 = ৳490, Yearly ৳4,900) (Tier 1)
+      upsertPlanStmt.run(
+        'plan-starter',
+        'student-lite',
+        'Student Lite',
+        'Student Plan #1 · Assignments, study notes & daily coding',
+        4.08,
+        40.83,
+        2_000_000,
+        JSON.stringify(idsUpToTier(1)),
+        64_000,
+        4096,
+        15,
+        150,
+        JSON.stringify([
+          '2,000,000 (2M) monthly credits',
+          '150 daily requests · 64K context · 15 MB uploads',
+          'Gemini 3.8 Flash & 4 Hydrogen, GPT-6.1 Terra, Claude Haiku & Grok 4.3',
+          'Nano Banana 2 & 2.1 Image Studio · Credit-Saver Single Agent',
+        ]),
+        1,
+        now
+      );
+
+      // 3. Student Pro — ৳990/mo ($8.25 × 120 = ৳990, Yearly ৳9,900) (Tier 2)
+      upsertPlanStmt.run(
+        'plan-pro',
+        'student-pro',
+        'Student Pro',
+        'Student Plan #2 · CSE, research, thesis & freelancers',
+        8.25,
+        82.5,
+        4_000_000,
+        JSON.stringify(idsUpToTier(2)),
+        128_000,
+        8192,
+        30,
+        350,
+        JSON.stringify([
+          '4,000,000 (4M) monthly credits',
+          '350 daily requests · 128K context · 30 MB uploads',
+          'Claude Sonnet 5.5, GPT-6.2 Sol, Gemini 4 Neon & Grok 4.7',
+          'GPT-5 Image, Gemini Omni 1.1 Video & Trio Agent (Heavy Builds)',
+        ]),
+        2,
+        now
+      );
+
+      // 4. Developer Pro — ৳3,490/mo ($29.08 × 120 = ৳3,490, Yearly ৳34,900) (Tier 3)
+      upsertPlanStmt.run(
+        'plan-business',
+        'developer-pro',
+        'Developer Pro',
+        'Developer Plan #1 · Full-stack engineers & indie SaaS builders',
+        29.08,
+        290.83,
+        15_000_000,
+        JSON.stringify(idsUpToTier(3)),
+        256_000,
+        16384,
+        50,
+        1200,
+        JSON.stringify([
+          '15,000,000 (15M) monthly credits',
+          '1,200 daily requests · 256K context · 50 MB uploads',
+          'Claude Opus 5.5 & Fable 5.2, GPT-6.2 Astra & Gemini 4 Carbon',
+          'Nano Banana Pro, GPT-5.4 Image 2, Omni 1.2 Video & Full Pro Trio Agent',
+        ]),
+        3,
+        now
+      );
+
+      // 5. Business Ultra — ৳9,990/mo ($83.25 × 120 = ৳9,990, Yearly ৳99,900) (Tier 4)
+      upsertPlanStmt.run(
+        'plan-business-ultra',
+        'business-ultra',
+        'Business Ultra',
+        'Business Plan #2 · Agencies, startups & commercial teams',
+        83.25,
+        832.5,
+        45_000_000,
+        JSON.stringify(['*']),
+        256_000,
+        32768,
+        100,
+        5000,
+        JSON.stringify([
+          '45,000,000 (45M) monthly credits (High-Volume Pool)',
+          '5,000 daily requests · 256K context · 100 MB uploads',
+          'All Flagships: GPT-6.2 Astra Pro, Claude Mythos 5.2, Opus 5.5 & Gemini 4 Carbon',
+          'All Image & Video Studios + Flagship 3-AI Trio Agent Unrestricted',
+        ]),
+        4,
+        now
+      );
+
+      // Configure Trio Agent plan policies aligned with the 5 packages
+      const trioConfig = {
+        enabled: true,
+        activationMode: 'heavy_only',
+        allowGuests: false,
+        slots: {
+          architect: { enabled: true, roleLabel: 'Architect', modelId: 'mdl-or-gemini-4-neon' },
+          builder: { enabled: true, roleLabel: 'Builder', modelId: 'mdl-or-claude-sonnet' },
+          reviewer: { enabled: true, roleLabel: 'Reviewer & QA', modelId: 'mdl-or-gpt62-sol' },
+        },
+        planPolicies: {
+          'plan-free': {
+            enabled: false,
+            stages: { architect: false, builder: false, reviewer: false },
+            modelOverrides: {},
+          },
+          'plan-starter': {
+            enabled: false,
+            stages: { architect: false, builder: false, reviewer: false },
+            modelOverrides: {},
+          },
+          'plan-pro': {
+            enabled: true,
+            stages: { architect: true, builder: true, reviewer: true },
+            modelOverrides: {
+              architect: 'mdl-or-gemini-38-flash',
+              builder: 'mdl-or-claude-sonnet',
+              reviewer: 'mdl-or-gpt6-luna',
+            },
+          },
+          'plan-business': {
+            enabled: true,
+            stages: { architect: true, builder: true, reviewer: true },
+            modelOverrides: {
+              architect: 'mdl-or-gemini-4-neon',
+              builder: 'mdl-or-claude-opus',
+              reviewer: 'mdl-or-gpt62-sol',
+            },
+          },
+          'plan-business-ultra': {
+            enabled: true,
+            stages: { architect: true, builder: true, reviewer: true },
+            modelOverrides: {
+              architect: 'mdl-or-gemini-4-carbon',
+              builder: 'mdl-or-claude-opus',
+              reviewer: 'mdl-or-gpt62-astra-pro',
+            },
+          },
+        },
+      };
+
+      const upsertSetting = db.prepare(
+        'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+      );
+      upsertSetting.run('trioAgentConfigJson', JSON.stringify(trioConfig), now);
+      upsertSetting.run('defaultFreeCredits', '150000', now);
+      upsertSetting.run('manualPaymentEnabled', 'true', now);
+      upsertSetting.run('manualBkashEnabled', 'true', now);
+      upsertSetting.run('manualNagadEnabled', 'true', now);
+      upsertSetting.run('gatewayStripeEnabled', 'false', now);
+      upsertSetting.run('gatewaySslcommerzEnabled', 'false', now);
+      upsertSetting.run('gatewayBkashTokenizedEnabled', 'false', now);
+      upsertSetting.run('bdFiveTierFourBrandPackagesV1', 'true', now);
+    });
+    fiveTierTx();
+  }
+
+  // One-time migration: Replace Credit-based limits with 3-Layer Daily + Weekly Reset + Monthly Media Quotas
+  const quotaSystemMigrated = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'bdQuotaSystemNoCreditsV1'")
+    .get() as { value: string } | undefined;
+
+  if (!quotaSystemMigrated) {
+    const quotaTx = db.transaction(() => {
+      const updateQuotaPlan = db.prepare(`
+        UPDATE subscription_plans
+        SET quota_limits_json = ?, daily_request_limit = ?, features_json = ?, updated_at = ?
+        WHERE id = ?
+      `);
+
+      const planQuotaUpdates: Array<{
+        id: string;
+        features: string[];
+      }> = [
+        {
+          id: 'plan-free',
+          features: [
+            '15 Fast AI chats/day · 60/week (auto-resets weekly)',
+            'Images: 2/day burst · 3/week · 5/month (Nano Banana 2 Lite)',
+            'Gemini 3.1 Flash Lite, GPT-6 Luna, Claude Haiku 5.5 & Grok 4.20',
+            'Fast Built-in Single Agent · 5 MB file uploads',
+          ],
+        },
+        {
+          id: 'plan-starter',
+          features: [
+            '110 chats/day (80 Fast + 30 Smart) · 390/week auto-reset',
+            'Images: 10/day burst · 12/week · 25/month (Nano Banana 2 & 2.1)',
+            'Gemini 3.8 Flash & 4 Hydrogen, GPT-6.1 Terra, Claude Haiku & Grok 4.3',
+            'Fast Built-in Single Agent · 15 MB PDF & code uploads',
+          ],
+        },
+        {
+          id: 'plan-pro',
+          features: [
+            '180 chats/day (150 Fast + 30 Pro) · 800/week auto-reset',
+            'Images: 15/day burst · 20/week · 50/month (incl. GPT-5 Image)',
+            'Videos: 1/week · 3/month (Gemini Omni 1.1) · Trio Agent: 5/wk · 15/mo',
+            'Claude Sonnet 5.5, GPT-6.2 Sol, Gemini 4 Neon & Grok 4.7 · 30 MB uploads',
+          ],
+        },
+        {
+          id: 'plan-business',
+          features: [
+            '510 chats/day (400 Fast + 80 Pro + 30 Flagship) · 2,450/week reset',
+            'Images: 30/day burst · 50/week · 150/month (4K Pro = 2× quota)',
+            'Videos: 3/week · 8/month (Omni 1.2) · Full Pro Trio: 15/wk · 50/mo',
+            'Claude Opus 5.5 & Fable 5.2, GPT-6.2 Astra & Gemini 4 Carbon · 50 MB uploads',
+          ],
+        },
+        {
+          id: 'plan-business-ultra',
+          features: [
+            '1,480 chats/day (1,000 Fast + 400 Pro + 80 Ultra) · 8,300/week reset',
+            'Images: 60/day burst · 125/week · 400/month (4K Pro = 2× quota)',
+            'Videos: 8/week · 25/month · Flagship Trio Agent: 40/wk · 140/mo',
+            'All Flagships: GPT-6.2 Astra Pro, Claude Mythos 5.2 & Opus 5.5 · 100 MB uploads',
+          ],
+        },
+      ];
+
+      for (const item of planQuotaUpdates) {
+        const limits = DEFAULT_PLAN_QUOTAS[item.id];
+        updateQuotaPlan.run(
+          JSON.stringify(limits),
+          getPlanTotalDailyChat(limits),
+          JSON.stringify(item.features),
+          now,
+          item.id
+        );
+      }
+
+      db.prepare(
+        'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+      ).run('bdQuotaSystemNoCreditsV1', 'true', now);
+    });
+    quotaTx();
+  }
+
+  // One-time migration: SostaAI 5-Package BDT Catalog (Free ৳0, Starter ৳490, Pro ৳1,190,
+  // Business ৳2,990, Agency ৳9,990) + all 31 live verified 4-brand OpenRouter models
+  const sostaV2Migrated = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'sostaPackagesBdtV2'")
+    .get() as { value: string } | undefined;
+
+  if (!sostaV2Migrated) {
+    const sostaV2Tx = db.transaction(() => {
+      const curatedModelTiers: Array<[string, number]> = [
+        // Tier 0 — Free (৳0)
+        ['mdl-or-gpt6-luna', 0],
+        ['mdl-or-gemini-31-flash-lite', 0],
+        ['mdl-or-claude-haiku', 0],
+        ['mdl-or-grok-420', 0],
+        ['mdl-or-nano-banana-2-lite', 0],
+        // Tier 1 — Starter (৳490)
+        ['mdl-or-gpt61-terra', 1],
+        ['mdl-or-gpt61-terra-pro', 1],
+        ['mdl-or-gemini-38-flash', 1],
+        ['mdl-or-gemini-4-hydrogen', 1],
+        ['mdl-or-grok-43', 1],
+        ['mdl-or-grok-420-multi', 1],
+        ['mdl-or-nano-banana-2', 1],
+        ['mdl-or-nano-banana-21', 1],
+        // Tier 2 — Pro (৳1,190)
+        ['mdl-or-gpt62-sol', 2],
+        ['mdl-or-gpt62-sol-pro', 2],
+        ['mdl-or-gemini-4-neon', 2],
+        ['mdl-or-claude-sonnet', 2],
+        ['mdl-or-grok-47', 2],
+        ['mdl-or-gpt5-image', 2],
+        ['mdl-or-nano-banana-3', 2],
+        ['mdl-or-gemini-omni-11-video', 2],
+        // Tier 3 — Business (৳2,990)
+        ['mdl-or-gpt62-astra', 3],
+        ['mdl-or-gemini-4-carbon', 3],
+        ['mdl-or-gemini-4-argon', 3],
+        ['mdl-or-claude-opus', 3],
+        ['mdl-or-claude-fable', 3],
+        ['mdl-or-nano-banana-pro', 3],
+        ['mdl-or-gpt54-image-2', 3],
+        ['mdl-or-gemini-omni-12-video', 3],
+        // Tier 4 — Agency (৳9,990)
+        ['mdl-or-gpt62-astra-pro', 4],
+        ['mdl-or-claude-mythos', 4],
+      ];
+
+      // Keep every selected package model live (is_active = 1) and disable dormant extras
+      db.prepare('UPDATE ai_models SET is_active = 0, updated_at = ?').run(now);
+      const enableModelStmt = db.prepare(
+        'UPDATE ai_models SET is_active = 1, min_plan_tier = ?, updated_at = ? WHERE id = ?'
+      );
+      for (const [modelId, tier] of curatedModelTiers) {
+        enableModelStmt.run(tier, now, modelId);
+      }
+
+      const idsUpToTier = (maxTier: number) =>
+        curatedModelTiers.filter(([, t]) => t <= maxTier).map(([id]) => id);
+
+      const upsertSostaPlan = db.prepare(`
+        INSERT INTO subscription_plans (
+          id, slug, name, target_audience, monthly_price_usd, yearly_price_usd,
+          monthly_credits, allowed_model_ids_json, max_input_tokens, max_output_tokens,
+          max_file_size_mb, daily_request_limit, quota_limits_json, features_json, tier_level, is_active, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          slug = excluded.slug,
+          name = excluded.name,
+          target_audience = excluded.target_audience,
+          monthly_price_usd = excluded.monthly_price_usd,
+          yearly_price_usd = excluded.yearly_price_usd,
+          monthly_credits = excluded.monthly_credits,
+          allowed_model_ids_json = excluded.allowed_model_ids_json,
+          max_input_tokens = excluded.max_input_tokens,
+          max_output_tokens = excluded.max_output_tokens,
+          max_file_size_mb = excluded.max_file_size_mb,
+          daily_request_limit = excluded.daily_request_limit,
+          quota_limits_json = excluded.quota_limits_json,
+          features_json = excluded.features_json,
+          tier_level = excluded.tier_level,
+          is_active = 1,
+          updated_at = excluded.updated_at
+      `);
+
+      const sostaPlans: Array<{
+        id: string;
+        slug: string;
+        name: string;
+        targetAudience: string;
+        monthlyUsd: number;
+        yearlyUsd: number;
+        monthlyCredits: number;
+        allowedIds: string[];
+        maxIn: number;
+        maxOut: number;
+        maxFileMb: number;
+        tier: number;
+        features: string[];
+      }> = [
+        {
+          id: 'plan-free',
+          slug: 'free',
+          name: 'Free',
+          targetAudience: 'For everyone · Try GPT, Gemini, Claude & Grok free',
+          monthlyUsd: 0,
+          yearlyUsd: 0,
+          monthlyCredits: 150_000,
+          allowedIds: idsUpToTier(0),
+          maxIn: 32_000,
+          maxOut: 2048,
+          maxFileMb: 5,
+          tier: 0,
+          features: [
+            '15 Fast chats/day · 60/week (auto-resets weekly)',
+            'Images: 2/day · 3/week · 5/mo (Nano Banana 2 Lite)',
+            'GPT-6 Luna, Gemini 3.1 Flash Lite, Claude Haiku 5.5 & Grok 4.20',
+            'Auto AI Router + Writing Agent · 5 MB uploads',
+          ],
+        },
+        {
+          id: 'plan-starter',
+          slug: 'starter',
+          name: 'Starter',
+          targetAudience: '৳490/mo · Students, daily chat, coding & study notes',
+          monthlyUsd: 4.08,
+          yearlyUsd: 40.83,
+          monthlyCredits: 2_000_000,
+          allowedIds: idsUpToTier(1),
+          maxIn: 64_000,
+          maxOut: 4096,
+          maxFileMb: 15,
+          tier: 1,
+          features: [
+            '110 chats/day (80 Fast + 30 Smart) · 390/week reset',
+            'Images: 10/day · 12/week · 25/mo (Nano Banana 2 & 2.1)',
+            'GPT-6.1 Terra & Terra Pro, Gemini 4 Hydrogen, Gemini 3.8 Flash & Grok 4.3',
+            'Media Studio (Images) + Code Studio Preview · 15 MB uploads',
+          ],
+        },
+        {
+          id: 'plan-pro',
+          slug: 'pro',
+          name: 'Pro',
+          targetAudience: '৳1,190/mo · Freelancers, CSE devs, research & creators',
+          monthlyUsd: 9.92,
+          yearlyUsd: 99.17,
+          monthlyCredits: 6_000_000,
+          allowedIds: idsUpToTier(2),
+          maxIn: 128_000,
+          maxOut: 8192,
+          maxFileMb: 30,
+          tier: 2,
+          features: [
+            '180 chats/day (150 Fast + 30 Pro) · 800/week reset',
+            'Images: 60/mo (Nano Banana 3 & GPT-5 Image) · Videos: 5/mo (Omni 1.1)',
+            'GPT-6.2 Sol & Sol Pro, Claude Sonnet 5.5, Gemini 4 Neon & Grok 4.7',
+            '3-AI Trio Agent (5/wk · 15/mo) + Video Studio unlocked · 30 MB uploads',
+          ],
+        },
+        {
+          id: 'plan-business',
+          slug: 'business',
+          name: 'Business',
+          targetAudience: '৳2,990/mo · Full-stack engineers & indie SaaS builders',
+          monthlyUsd: 24.92,
+          yearlyUsd: 249.17,
+          monthlyCredits: 16_000_000,
+          allowedIds: idsUpToTier(3),
+          maxIn: 256_000,
+          maxOut: 16384,
+          maxFileMb: 50,
+          tier: 3,
+          features: [
+            '510 chats/day (400 Fast + 80 Pro + 30 Flagship) · 2,450/week reset',
+            'Images: 150/mo (Nano Banana Pro & GPT-5.4 Image 2) · Videos: 12/mo (Omni 1.2)',
+            'GPT-6.2 Astra, Claude Opus 5.5 & Fable 5.2, Gemini 4 Carbon & Argon',
+            'Full Pro 3-AI Trio Agent (15/wk · 50/mo) · 50 MB uploads',
+          ],
+        },
+        {
+          id: 'plan-business-ultra',
+          slug: 'agency',
+          name: 'Agency',
+          targetAudience: '৳9,990/mo · Agencies, startups & commercial AI teams',
+          monthlyUsd: 83.25,
+          yearlyUsd: 832.5,
+          monthlyCredits: 55_000_000,
+          allowedIds: ['*'],
+          maxIn: 256_000,
+          maxOut: 32768,
+          maxFileMb: 100,
+          tier: 4,
+          features: [
+            '1,480 chats/day (1,000 Fast + 400 Pro + 80 Flagship) · 8,300/week reset',
+            'Images: 400/mo (4K Pro unlocked) · Videos: 30/mo (Omni 1.1 & 1.2)',
+            'All 31 Live Models: GPT-6.2 Astra Pro, Claude Mythos 5.2, Opus 5.5, Argon & Carbon',
+            'Unrestricted Flagship 3-AI Trio Agent (40/wk · 140/mo) · 100 MB uploads',
+          ],
+        },
+      ];
+
+      for (const p of sostaPlans) {
+        const limits = DEFAULT_PLAN_QUOTAS[p.id];
+        upsertSostaPlan.run(
+          p.id,
+          p.slug,
+          p.name,
+          p.targetAudience,
+          p.monthlyUsd,
+          p.yearlyUsd,
+          p.monthlyCredits,
+          JSON.stringify(p.allowedIds),
+          p.maxIn,
+          p.maxOut,
+          p.maxFileMb,
+          getPlanTotalDailyChat(limits),
+          JSON.stringify(limits),
+          JSON.stringify(p.features),
+          p.tier,
+          now
+        );
+      }
+
+      db.prepare(
+        'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+      ).run('sostaPackagesBdtV2', 'true', now);
+    });
+    sostaV2Tx();
+  }
+
   // Ensure users whose default_model_id pointed to a paused/removed model fall back cleanly to GPT-6 Luna
   db.prepare(
     `UPDATE users SET default_model_id = 'mdl-or-gpt6-luna'
@@ -2096,6 +2798,52 @@ function seedInitialCatalog(): void {
     db.prepare("DELETE FROM users WHERE id LIKE 'usr-seed-%'").run();
   });
   cleanupDemoTx();
+
+  // 6. Idempotently seed built-in official MCP connectors
+  const insertBuiltinMcp = db.prepare(`
+    INSERT OR IGNORE INTO mcp_servers (
+      id, scope, owner_user_id, name, description, connector_type, endpoint_url,
+      auth_header_name, auth_header_encrypted, is_enabled, is_verified,
+      allowed_plan_slugs_json, discovered_tools_json, last_tested_at, last_status, last_error,
+      created_at, updated_at
+    ) VALUES (?, 'global', NULL, ?, ?, ?, ?, NULL, NULL, 1, 1, '[]', ?, ?, 'ready', NULL, ?, ?)
+  `);
+  const seedBuiltinMcpTx = db.transaction(() => {
+    insertBuiltinMcp.run(
+      'mcp-builtin-web',
+      'Web Search & Fetch',
+      'Search the live web and read public documentation or articles in real time.',
+      'builtin_web',
+      '',
+      JSON.stringify(getBuiltinToolsForConnector('builtin_web')),
+      now,
+      now,
+      now
+    );
+    insertBuiltinMcp.run(
+      'mcp-builtin-context7',
+      'Context7 Live Docs',
+      'Fetch up-to-date framework & library documentation (Next.js, React, Supabase, Tailwind, Prisma, etc.).',
+      'builtin_context7',
+      'https://mcp.context7.com/mcp',
+      JSON.stringify(getBuiltinToolsForConnector('builtin_context7')),
+      now,
+      now,
+      now
+    );
+    insertBuiltinMcp.run(
+      'mcp-builtin-github',
+      'GitHub Code Explorer',
+      'Search public GitHub repositories, inspect directory trees, read files, and check issues.',
+      'builtin_github',
+      'https://api.github.com',
+      JSON.stringify(getBuiltinToolsForConnector('builtin_github')),
+      now,
+      now,
+      now
+    );
+  });
+  seedBuiltinMcpTx();
 }
 
 export function getSystemSettings(): Record<string, string> {
@@ -2125,6 +2873,43 @@ export function saveProviderFamilyVisibility(
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
   `).run(JSON.stringify(next), nowIso);
   return next;
+}
+
+export function getProviderFamilyBranding(): ProviderFamilyBrandingMap {
+  const raw = getSystemSettings();
+  return parseProviderFamilyBranding(raw.providerFamilyBranding);
+}
+
+export function saveProviderFamilyBranding(
+  familyId: string,
+  override: ProviderFamilyBrandOverride | null
+): ProviderFamilyBrandingMap {
+  const current = getProviderFamilyBranding();
+  const normalizedKey = familyId.trim().toLowerCase();
+  const next: ProviderFamilyBrandingMap = { ...current };
+  if (!override) {
+    delete next[normalizedKey];
+  } else {
+    const clean = sanitizeProviderFamilyBrandOverride(override);
+    if (clean) {
+      next[normalizedKey] = clean;
+    } else {
+      delete next[normalizedKey];
+    }
+  }
+  const validated = parseProviderFamilyBranding(next);
+  const nowIso = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO system_settings (key, value, updated_at)
+    VALUES ('providerFamilyBranding', ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `).run(JSON.stringify(validated), nowIso);
+  try {
+    db.pragma('wal_checkpoint(PASSIVE)');
+  } catch {
+    // Ignore checkpoint errors if WAL mode is not active
+  }
+  return validated;
 }
 
 export function getPromoCampaignConfig(): PromoCampaignConfig {
@@ -2169,14 +2954,74 @@ export function getRuntimeConfig() {
     videoStudioEnabled: raw.videoStudioEnabled !== 'false',
     fileUploadEnabled: raw.fileUploadEnabled !== 'false',
     defaultNewUserModelId: raw.defaultNewUserModelId?.trim() || 'mdl-or-gpt6-luna',
+    backgroundModelId: raw.backgroundModelId?.trim() || 'auto',
     openrouterProfitMarginPercent: clampProfitMarginPercent(
       raw.openrouterProfitMarginPercent ?? DEFAULT_OPENROUTER_PROFIT_MARGIN_PERCENT
     ),
     smartBrainMode: parseSmartBrainRoutingMode(raw.smartBrainMode),
     globalSystemPrompt: raw.globalSystemPrompt?.trim() || '',
     providerFamilyVisibility: parseProviderFamilyVisibility(raw.providerFamilyVisibility),
+    providerFamilyBranding: getProviderFamilyBranding(),
     promoCampaign: getPromoCampaignConfig(),
+    trioAgentConfig: getTrioAgentConfig(),
   };
+}
+
+export function getTrioAgentConfig(): TrioAgentConfig {
+  const raw = getSystemSettings();
+  return normalizeTrioAgentConfig(raw.trioAgentConfigJson);
+}
+
+export function saveTrioAgentConfig(config: TrioAgentConfig): TrioAgentConfig {
+  const normalized = normalizeTrioAgentConfig(config);
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+  ).run('trioAgentConfigJson', JSON.stringify(normalized), nowIso);
+  try {
+    db.pragma('wal_checkpoint(PASSIVE)');
+  } catch {
+    // Ignore checkpoint errors if WAL mode is not active
+  }
+  return normalized;
+}
+
+export function getVisualBrowserConfig(): VisualBrowserConfig {
+  const raw = getSystemSettings();
+  return normalizeVisualBrowserConfig(raw.visualBrowserConfigJson);
+}
+
+export function saveVisualBrowserConfig(config: VisualBrowserConfig): VisualBrowserConfig {
+  const normalized = normalizeVisualBrowserConfig(config);
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+  ).run('visualBrowserConfigJson', JSON.stringify(normalized), nowIso);
+  try {
+    db.pragma('wal_checkpoint(PASSIVE)');
+  } catch {
+    // Ignore checkpoint errors if WAL mode is not active
+  }
+  return normalized;
+}
+
+export function getMotionVideoConfig(): MotionVideoAdminConfig {
+  const raw = getSystemSettings();
+  return normalizeMotionVideoConfig(raw.motionVideoConfigJson);
+}
+
+export function saveMotionVideoConfig(config: MotionVideoAdminConfig): MotionVideoAdminConfig {
+  const normalized = normalizeMotionVideoConfig(config);
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+  ).run('motionVideoConfigJson', JSON.stringify(normalized), nowIso);
+  try {
+    db.pragma('wal_checkpoint(PASSIVE)');
+  } catch {
+    // Ignore checkpoint errors if WAL mode is not active
+  }
+  return normalized;
 }
 
 function parseAccountType(rawVal: string | undefined): ManualAccountType {
@@ -2377,3 +3222,222 @@ export function logAdminActivity(params: {
     new Date().toISOString()
   );
 }
+
+// ============================================================================
+// MCP (Model Context Protocol) Configuration & Server Store Helpers
+// ============================================================================
+
+export const DEFAULT_MCP_GLOBAL_CONFIG: McpGlobalConfig = {
+  enabled: true,
+  allowCustomUserServers: true,
+  allowedPlanSlugs: ['starter', 'pro', 'business', 'agency'],
+  maxCustomServersPerUser: 5,
+  maxToolCallsPerTurn: 6,
+};
+
+function sanitizePlanSlugList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const slug = String(item || '').trim().toLowerCase();
+    if (slug && slug.length <= 64 && !seen.has(slug)) {
+      seen.add(slug);
+      out.push(slug);
+    }
+  }
+  return out;
+}
+
+export function normalizeMcpGlobalConfig(raw: unknown): McpGlobalConfig {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const maxCustom = Number(obj.maxCustomServersPerUser);
+  const maxCalls = Number(obj.maxToolCallsPerTurn);
+  return {
+    enabled: obj.enabled !== false,
+    allowCustomUserServers: obj.allowCustomUserServers !== false,
+    allowedPlanSlugs: sanitizePlanSlugList(obj.allowedPlanSlugs),
+    maxCustomServersPerUser: Number.isFinite(maxCustom)
+      ? Math.max(0, Math.min(25, Math.round(maxCustom)))
+      : DEFAULT_MCP_GLOBAL_CONFIG.maxCustomServersPerUser,
+    maxToolCallsPerTurn: Number.isFinite(maxCalls)
+      ? Math.max(1, Math.min(16, Math.round(maxCalls)))
+      : DEFAULT_MCP_GLOBAL_CONFIG.maxToolCallsPerTurn,
+  };
+}
+
+export function getMcpGlobalConfig(): McpGlobalConfig {
+  const raw = getSystemSettings();
+  if (!raw.mcpGlobalConfigJson) return { ...DEFAULT_MCP_GLOBAL_CONFIG };
+  try {
+    return normalizeMcpGlobalConfig(JSON.parse(raw.mcpGlobalConfigJson));
+  } catch {
+    return { ...DEFAULT_MCP_GLOBAL_CONFIG };
+  }
+}
+
+export function saveMcpGlobalConfig(cfg: Partial<McpGlobalConfig>): McpGlobalConfig {
+  const merged = normalizeMcpGlobalConfig({ ...getMcpGlobalConfig(), ...cfg });
+  const nowIso = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO system_settings (key, value, updated_at)
+    VALUES ('mcpGlobalConfigJson', ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `).run(JSON.stringify(merged), nowIso);
+  try {
+    db.pragma('wal_checkpoint(PASSIVE)');
+  } catch {
+    // Ignore WAL checkpoint error
+  }
+  return merged;
+}
+
+export function isPlanAllowedForMcp(
+  planSlug: string,
+  allowedPlanSlugs: string[],
+  isAdmin = false
+): boolean {
+  if (isAdmin) return true;
+  if (!allowedPlanSlugs || allowedPlanSlugs.length === 0) return true;
+  return allowedPlanSlugs.includes(planSlug.trim().toLowerCase());
+}
+
+function safeParseJsonArray<T>(raw: unknown): T[] {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function mapMcpServerRow(row: Record<string, unknown>): McpServerRecord {
+  const connectorType = String(row.connector_type || 'remote_http') as McpConnectorType;
+  const discoveredRaw = safeParseJsonArray<McpToolSummary>(row.discovered_tools_json);
+  const discoveredTools =
+    discoveredRaw.length > 0
+      ? discoveredRaw
+      : connectorType !== 'remote_http'
+      ? getBuiltinToolsForConnector(connectorType)
+      : [];
+
+  const rawStatus = String(row.last_status || 'untested');
+  const lastStatus: McpServerRecord['lastStatus'] =
+    rawStatus === 'connected' || rawStatus === 'ok'
+      ? 'connected'
+      : rawStatus === 'ready'
+      ? 'ready'
+      : rawStatus === 'error'
+      ? 'error'
+      : 'untested';
+
+  const name = String(row.name || 'MCP Server');
+
+  return {
+    id: String(row.id),
+    scope: row.scope === 'user' ? 'user' : 'global',
+    ownerUserId: row.owner_user_id ? String(row.owner_user_id) : null,
+    slug: sanitizeMcpSlug(name),
+    name,
+    description: String(row.description || ''),
+    connectorType,
+    endpointUrl: String(row.endpoint_url || ''),
+    authHeaderName: row.auth_header_name ? String(row.auth_header_name) : 'Authorization',
+    hasAuthHeader: Boolean(row.auth_header_encrypted && String(row.auth_header_encrypted).trim()),
+    enabled: Boolean(row.is_enabled),
+    allowedPlanSlugs: sanitizePlanSlugList(safeParseJsonArray<string>(row.allowed_plan_slugs_json)),
+    discoveredTools,
+    lastTestedAt: row.last_tested_at ? String(row.last_tested_at) : null,
+    lastStatus,
+    lastError: row.last_error ? String(row.last_error) : null,
+    createdAt: String(row.created_at || ''),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+export function listAccessibleMcpServersForUser(
+  userId: string,
+  planSlug: string,
+  isAdmin = false
+): McpServerRecord[] {
+  const globalRows = db
+    .prepare(
+      `SELECT * FROM mcp_servers
+       WHERE scope = 'global' AND is_enabled = 1
+       ORDER BY is_verified DESC, created_at ASC`
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  const userRows = db
+    .prepare(
+      `SELECT * FROM mcp_servers
+       WHERE scope = 'user' AND owner_user_id = ?
+       ORDER BY created_at DESC`
+    )
+    .all(userId) as Array<Record<string, unknown>>;
+
+  const accessibleGlobal = globalRows
+    .map(mapMcpServerRow)
+    .filter((srv) => isPlanAllowedForMcp(planSlug, srv.allowedPlanSlugs, isAdmin));
+
+  const ownServers = userRows.map(mapMcpServerRow);
+  return [...accessibleGlobal, ...ownServers];
+}
+
+export function loadDecryptedMcpServersByIds(params: {
+  userId: string;
+  planSlug: string;
+  isAdmin?: boolean;
+  serverIds: string[];
+}): DecryptedMcpServer[] {
+  const cfg = getMcpGlobalConfig();
+  if (!cfg.enabled && !params.isAdmin) return [];
+  if (!isPlanAllowedForMcp(params.planSlug, cfg.allowedPlanSlugs, Boolean(params.isAdmin))) {
+    return [];
+  }
+
+  const uniqueIds = Array.from(
+    new Set(params.serverIds.map((id) => String(id || '').trim()).filter(Boolean))
+  ).slice(0, 8);
+  if (uniqueIds.length === 0) return [];
+
+  const placeholders = uniqueIds.map(() => '?').join(',');
+  const rows = db
+    .prepare(`SELECT * FROM mcp_servers WHERE id IN (${placeholders})`)
+    .all(...uniqueIds) as Array<Record<string, unknown>>;
+
+  const result: DecryptedMcpServer[] = [];
+  for (const row of rows) {
+    if (!row.is_enabled) continue;
+    const isGlobal = row.scope === 'global';
+    const isOwn = row.scope === 'user' && String(row.owner_user_id || '') === params.userId;
+    if (!isGlobal && !isOwn) continue;
+    if (!isGlobal && !cfg.allowCustomUserServers && !params.isAdmin) continue;
+
+    const mapped = mapMcpServerRow(row);
+    if (isGlobal && !isPlanAllowedForMcp(params.planSlug, mapped.allowedPlanSlugs, Boolean(params.isAdmin))) {
+      continue;
+    }
+
+    const authHeaderValue =
+      typeof row.auth_header_encrypted === 'string' && row.auth_header_encrypted.trim()
+        ? decryptMcpSecret(row.auth_header_encrypted)
+        : '';
+
+    result.push({
+      id: mapped.id,
+      slug: mapped.slug,
+      name: mapped.name,
+      description: mapped.description,
+      connectorType: mapped.connectorType,
+      endpointUrl: mapped.endpointUrl,
+      authHeaderName: mapped.authHeaderName,
+      authHeaderValue,
+      discoveredTools: mapped.discoveredTools,
+    });
+  }
+
+  return result;
+}
+

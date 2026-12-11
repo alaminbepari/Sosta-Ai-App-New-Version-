@@ -78,8 +78,21 @@
   }
 
   button:not(:disabled),
-  [role="button"]:not([aria-disabled="true"]) {
+  [role="button"]:not([aria-disabled="true"]),
+  [role="tab"] {
     cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+
+  button:not(:disabled):not([aria-haspopup="listbox"]):not(.no-tactile):active {
+    transform: scale(0.97);
+  }
+
+  .overflow-y-auto,
+  .overflow-x-auto {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
   }
 
   :focus-visible {
@@ -96,21 +109,34 @@
   text-wrap: balance;
 }
 
-/* Smooth tactile surface utility */
+/* Smooth tactile surface utility (native-app spring card & press feedback) */
 .zelora-interactive-card {
-  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1),
-    border-color 0.24s cubic-bezier(0.16, 1, 0.3, 1),
-    box-shadow 0.24s cubic-bezier(0.16, 1, 0.3, 1),
-    background-color 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.22s cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform;
+  -webkit-tap-highlight-color: transparent;
 }
 
-.zelora-interactive-card:hover {
-  transform: translateY(-2px);
+@media (hover: hover) {
+  .zelora-interactive-card:hover {
+    transform: translate3d(0, -2px, 0);
+  }
 }
 
 .zelora-interactive-card:active {
-  transform: translateY(0) scale(0.992);
+  transform: translate3d(0, 0, 0) scale(0.982);
+}
+
+/* Native-like momentum & subtle lift for sidebar and message items */
+.zelora-tactile {
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.zelora-tactile:active {
+  transform: scale(0.968);
 }
 
 @keyframes zelora-fade-in {

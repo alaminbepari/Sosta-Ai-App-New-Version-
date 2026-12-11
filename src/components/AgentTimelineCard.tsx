@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Eye,
   Globe,
   Loader2,
   Sparkles,
@@ -32,6 +33,9 @@ export function AgentTimelineCard({ steps, isStreaming }: AgentTimelineCardProps
     }
     if (step.status === 'error') {
       return <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />;
+    }
+    if (step.toolName === 'browser_inspect' || step.toolName === 'browser_interact') {
+      return <Eye className="w-3.5 h-3.5 text-cyan-500 shrink-0" />;
     }
     if (step.toolName === 'web_search' || step.toolName === 'fetch_url') {
       return <Globe className="w-3.5 h-3.5 text-emerald-500 shrink-0" />;

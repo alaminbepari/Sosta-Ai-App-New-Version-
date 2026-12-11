@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
+  Eye,
   FileCode2,
   Loader2,
   Sparkles,
@@ -122,48 +123,47 @@ export function CodingProgressCard({
         <div className="px-3.5 pb-3 pt-1 border-t border-[#ECEEF2] dark:border-[#26282D] space-y-2.5 text-xs">
           {/* Multi-AI Agent Trio Stages (when active) */}
           {agentStages.length > 0 && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 pt-1">
-              {(['architect', 'builder', 'reviewer'] as const).map((stageKey) => {
-                const st = agentStages.find((s) => s.stage === stageKey);
-                const family =
-                  stageKey === 'architect'
-                    ? 'gemini'
-                    : stageKey === 'builder'
-                    ? 'claude'
-                    : 'chatgpt';
-                const defaultRole =
-                  stageKey === 'architect'
-                    ? 'Gemini Architect'
-                    : stageKey === 'builder'
-                    ? 'Claude Builder'
-                    : 'GPT Reviewer';
-                return (
-                  <div
-                    key={stageKey}
-                    className={`rounded-xl border px-2.5 py-1.5 transition-colors ${
-                      st?.status === 'running'
-                        ? 'border-[#4F6BFF]/60 bg-[#4F6BFF]/[0.06]'
-                        : st?.status === 'done'
-                        ? 'border-emerald-500/35 bg-emerald-500/[0.05]'
-                        : 'border-[#E5E7EB] dark:border-[#2C2E33] bg-white dark:bg-[#222429] opacity-75'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="inline-flex items-center gap-1.5 min-w-0">
-                        <ProviderBrandLogo family={family} size="sm" />
-                        <span className="font-semibold text-[11px] text-[#18181B] dark:text-white truncate">
-                          {st?.roleLabel || defaultRole}
+            <div
+              className={`grid grid-cols-1 ${
+                agentStages.length === 2
+                  ? 'sm:grid-cols-2'
+                  : agentStages.length >= 3
+                  ? 'sm:grid-cols-3'
+                  : 'sm:grid-cols-1'
+              } gap-1.5 pt-1`}
+            >
+              {agentStages.map((st) => (
+                <div
+                  key={st.stage}
+                  title={`${st.roleLabel} · ${st.modelName}`}
+                  className={`rounded-xl border px-2.5 py-1.5 transition-colors ${
+                    st.status === 'running'
+                      ? 'border-[#4F6BFF]/60 bg-[#4F6BFF]/[0.06]'
+                      : st.status === 'done'
+                      ? 'border-emerald-500/35 bg-emerald-500/[0.05]'
+                      : 'border-[#E5E7EB] dark:border-[#2C2E33] bg-white dark:bg-[#222429] opacity-75'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <ProviderBrandLogo family={st.family} size="sm" />
+                      <span className="min-w-0">
+                        <span className="block font-semibold text-[11px] text-[#18181B] dark:text-white truncate">
+                          {st.roleLabel}
+                        </span>
+                        <span className="block text-[10px] text-[#71717A] dark:text-[#9AA0A6] truncate">
+                          {st.modelName}
                         </span>
                       </span>
-                      {st?.status === 'running' ? (
-                        <Loader2 className="w-3 h-3 animate-spin text-[#4F6BFF] shrink-0" />
-                      ) : st?.status === 'done' ? (
-                        <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />
-                      ) : null}
-                    </div>
+                    </span>
+                    {st.status === 'running' ? (
+                      <Loader2 className="w-3 h-3 animate-spin text-[#4F6BFF] shrink-0" />
+                    ) : st.status === 'done' ? (
+                      <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />
+                    ) : null}
                   </div>
-                );
-              })}
+                </div>
+              ))}
             </div>
           )}
 
@@ -180,6 +180,8 @@ export function CodingProgressCard({
                       <Loader2 className="w-3.5 h-3.5 text-[#4F6BFF] animate-spin shrink-0" />
                     ) : step.status === 'error' ? (
                       <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    ) : step.toolName === 'browser_inspect' || step.toolName === 'browser_interact' ? (
+                      <Eye className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
                     ) : (
                       <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                     )}

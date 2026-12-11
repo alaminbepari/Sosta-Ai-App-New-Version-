@@ -257,3 +257,58 @@ test('resolveEconomicalModelForFamily always selects the lowest-credit accessibl
   const guestCheapest = resolveEconomicalModelForFamily(gptModels, 'chatgpt', { isGuest: true });
   assert.equal(guestCheapest?.id, 'mdl-gpt-cheap-no-vision');
 });
+
+test('provider family branding overrides rename Meta Llama -> Muse AI and NVIDIA cleanly', async () => {
+  const {
+    getProviderFamilyMeta,
+    isSafeBrandLogoUrl,
+    parseProviderFamilyBranding,
+    setGlobalProviderFamilyBranding,
+  } = await import('./providerFamilies');
+
+  const parsed = parseProviderFamilyBranding({
+    'meta-llama': {
+      label: 'Muse AI',
+      shortLabel: 'Muse',
+      subtitle: 'Custom fast Bangla & English assistant',
+      logoUrl: 'https://cdn.example.com/muse-logo.png',
+      badgeText: 'MU',
+      badgeColor: '#6366f1',
+    },
+    nvidia: {
+      label: 'Nova Engine',
+      subtitle: 'Custom NVIDIA reasoning cluster',
+      logoUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    },
+  });
+
+  const metaLlama = getProviderFamilyMeta('meta-llama', parsed);
+  assert.equal(metaLlama.label, 'Muse AI');
+  assert.equal(metaLlama.shortLabel, 'Muse');
+  assert.equal(metaLlama.subtitle, 'Custom fast Bangla & English assistant');
+  assert.equal(metaLlama.logoUrl, 'https://cdn.example.com/muse-logo.png');
+  assert.equal(metaLlama.badgeText, 'MU');
+  assert.equal(metaLlama.badgeColor, '#6366f1');
+  assert.equal(metaLlama.hasCustomBrand, true);
+
+  const nvidiaMeta = getProviderFamilyMeta('nvidia', parsed);
+  assert.equal(nvidiaMeta.label, 'Nova Engine');
+  assert.ok(nvidiaMeta.logoUrl?.startsWith('data:image/png;base64,'));
+
+  // Global registry sync & reset
+  setGlobalProviderFamilyBranding(parsed);
+  assert.equal(getProviderFamilyMeta('meta-llama').label, 'Muse AI');
+  setGlobalProviderFamilyBranding({});
+  assert.equal(getProviderFamilyMeta('meta-llama').label, 'Meta Llama');
+
+  // Strict security checks for logo URLs
+  assert.equal(isSafeBrandLogoUrl('https://cdn.example.com/logo.webp'), true);
+  assert.equal(isSafeBrandLogoUrl('data:image/png;base64,AAAA'), true);
+  assert.equal(isSafeBrandLogoUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeBrandLogoUrl('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4='), false);
+  assert.equal(isSafeBrandLogoUrl('data:text/html;base64,PHNjcmlwdD4='), false);
+  assert.equal(isSafeBrandLogoUrl('http://example.com/logo.png'), false);
+  assert.equal(isSafeBrandLogoUrl('https://localhost/logo.png'), false);
+  assert.equal(isSafeBrandLogoUrl('https://127.0.0.1/logo.png'), false);
+  assert.equal(isSafeBrandLogoUrl('https://169.254.169.254/latest/meta-data'), false);
+});

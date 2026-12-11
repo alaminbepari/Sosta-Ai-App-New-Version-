@@ -5,6 +5,7 @@ import {
   Check,
   Copy,
   Download,
+  Film,
   Globe,
   Image as ImageIcon,
   Loader2,
@@ -23,6 +24,7 @@ import type {
   MediaGalleryItem,
   UserProfile,
 } from '../../shared/types';
+import type { UserQuotaStatus } from '../../shared/quotaPolicy';
 import {
   getImageModelCapabilities,
   normalizeImageGenerationParams,
@@ -37,9 +39,10 @@ import { ModelSelectorDropdown } from './ModelSelectorDropdown';
 interface ImageStudioProps {
   user: UserProfile | null;
   models: AIModelRecord[];
-  onCreditsUpdated: (newBalance: number) => void;
+  onCreditsUpdated: (newBalance: number, quotaStatus?: UserQuotaStatus) => void;
   onOpenUpgrade: () => void;
   onOpenAuth: (mode?: 'login' | 'register', reason?: string) => void;
+  onAnimateInVideo?: (item: { imageDataUrl: string; prompt: string }) => void;
 }
 
 interface GeneratedImageItem {
@@ -83,6 +86,7 @@ export function ImageStudio({
   onCreditsUpdated,
   onOpenUpgrade,
   onOpenAuth,
+  onAnimateInVideo,
 }: ImageStudioProps) {
   const imageModels = useMemo(
     () =>
@@ -298,7 +302,7 @@ export function ImageStudio({
           creditsUsed: res.creditsUsed,
         }).catch(() => {});
       }
-      onCreditsUpdated(res.creditsBalance);
+      onCreditsUpdated(res.creditsBalance, res.quotaStatus);
     } catch (err) {
       if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
         setStatusNotice('Image generation canceled.');
@@ -389,7 +393,11 @@ export function ImageStudio({
             </p>
           </div>
           <div className="text-xs font-mono tabular-nums text-[#5C5C5C] dark:text-[#A1A1AA] whitespace-nowrap shrink-0">
-            {user ? `Balance: ${user.creditsBalance.toLocaleString()} credits` : 'Sign in to generate'}
+            {user
+              ? user.quotaStatus
+                ? `Images: ${user.quotaStatus.monthlyImagesRemaining}/${user.quotaStatus.monthlyImagesLimit} mo · ${user.quotaStatus.dailyImagesRemaining}/${user.quotaStatus.dailyImagesLimit} today`
+                : `${user.planName} Plan`
+              : 'Sign in to generate'}
           </div>
         </div>
 
@@ -739,6 +747,16 @@ export function ImageStudio({
                           <RotateCcw className="w-3.5 h-3.5" />
                           <span>Remix</span>
                         </button>
+                        {onAnimateInVideo && (
+                          <button
+                            type="button"
+                            onClick={() => onAnimateInVideo({ imageDataUrl: item.imageDataUrl, prompt: item.prompt })}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[#2563EB] dark:text-[#8FB0FF] bg-[#4F6BFF]/10 hover:bg-[#4F6BFF]/15 font-medium transition-colors"
+                          >
+                            <Film className="w-3.5 h-3.5" />
+                            <span>Animate</span>
+                          </button>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-1">

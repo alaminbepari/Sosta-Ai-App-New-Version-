@@ -7,12 +7,27 @@ export type AdminModelGroupId = AIProviderFamilyId | 'image' | 'video';
 
 export type ProviderFamilyVisibilityMap = Record<string, boolean>;
 
+export interface ProviderFamilyBrandOverride {
+  label?: string;
+  shortLabel?: string;
+  subtitle?: string;
+  logoUrl?: string | null;
+  badgeText?: string | null;
+  badgeColor?: string | null;
+}
+
+export type ProviderFamilyBrandingMap = Record<string, ProviderFamilyBrandOverride>;
+
 export interface AIProviderFamilyMeta {
   id: AIProviderFamilyId;
   label: string;
   shortLabel: string;
   subtitle: string;
   isBuiltIn?: boolean;
+  logoUrl?: string | null;
+  badgeText?: string | null;
+  badgeColor?: string | null;
+  hasCustomBrand?: boolean;
 }
 
 export interface AdminModelGroupSection {
@@ -23,6 +38,156 @@ export interface AdminModelGroupSection {
   models: AIModelRecord[];
   activeCount: number;
   totalCount: number;
+  logoUrl?: string | null;
+  badgeText?: string | null;
+  badgeColor?: string | null;
+  hasCustomBrand?: boolean;
+}
+
+const SAFE_RASTER_DATA_URL_REGEX =
+  /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+const MAX_LOGO_DATA_URL_LENGTH = 360_000;
+const MAX_LOGO_HTTPS_URL_LENGTH = 2048;
+const SAFE_HEX_COLOR_REGEX = /^#[0-9a-fA-F]{6}$/;
+
+function isPrivateOrBlockedLogoHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host === '::'
+  ) {
+    return true;
+  }
+  if (/^127\./.test(host) || /^10\./.test(host) || /^0\./.test(host) || /^169\.254\./.test(host)) {
+    return true;
+  }
+  if (/^192\.168\./.test(host)) return true;
+  const match172 = host.match(/^172\.(\d+)\./);
+  if (match172) {
+    const second = Number(match172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  if (/^(fc|fd|fe80:)/i.test(host)) return true;
+  return false;
+}
+
+/**
+ * Validates brand/model logo URLs strictly:
+ * - Allows ONLY public HTTPS image URLs (blocking localhost/private/metadata IPs & non-HTTPS)
+ * - Or safe raster base64 data URLs (PNG/JPEG/WebP/GIF <= ~265 KB; explicitly blocks SVG/HTML/JS XSS).
+ */
+export function isSafeBrandLogoUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('data:')) {
+    if (trimmed.length > MAX_LOGO_DATA_URL_LENGTH) return false;
+    return SAFE_RASTER_DATA_URL_REGEX.test(trimmed);
+  }
+  if (trimmed.length > MAX_LOGO_HTTPS_URL_LENGTH) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    if (isPrivateOrBlockedLogoHost(parsed.hostname)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isSafeBrandHexColor(raw: unknown): raw is string {
+  return typeof raw === 'string' && SAFE_HEX_COLOR_REGEX.test(raw.trim());
+}
+
+export function sanitizeProviderFamilyBrandOverride(
+  raw: unknown
+): ProviderFamilyBrandOverride | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const out: ProviderFamilyBrandOverride = {};
+
+  if (typeof obj.label === 'string') {
+    const cleaned = obj.label.trim().slice(0, 48);
+    if (cleaned) out.label = cleaned;
+  }
+  if (typeof obj.shortLabel === 'string') {
+    const cleaned = obj.shortLabel.trim().slice(0, 24);
+    if (cleaned) out.shortLabel = cleaned;
+  }
+  if (typeof obj.subtitle === 'string') {
+    const cleaned = obj.subtitle.trim().slice(0, 160);
+    if (cleaned) out.subtitle = cleaned;
+  }
+  if (typeof obj.logoUrl === 'string' && obj.logoUrl.trim()) {
+    const candidate = obj.logoUrl.trim();
+    if (isSafeBrandLogoUrl(candidate)) {
+      out.logoUrl = candidate;
+    }
+  }
+  if (typeof obj.badgeText === 'string') {
+    const cleaned = obj.badgeText
+      .trim()
+      .replace(/[^a-zA-Z0-9+]/g, '')
+      .slice(0, 3)
+      .toUpperCase();
+    if (cleaned) out.badgeText = cleaned;
+  }
+  if (typeof obj.badgeColor === 'string' && isSafeBrandHexColor(obj.badgeColor)) {
+    out.badgeColor = obj.badgeColor.trim().toLowerCase();
+  }
+
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+export function parseProviderFamilyBranding(
+  raw: string | Partial<ProviderFamilyBrandingMap> | null | undefined
+): ProviderFamilyBrandingMap {
+  const result: ProviderFamilyBrandingMap = {};
+  if (!raw) return result;
+
+  let parsed: Record<string, unknown> | null = null;
+  if (typeof raw === 'string') {
+    try {
+      const obj = JSON.parse(raw);
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        parsed = obj as Record<string, unknown>;
+      }
+    } catch {
+      return result;
+    }
+  } else if (typeof raw === 'object') {
+    parsed = raw as Record<string, unknown>;
+  }
+
+  if (!parsed) return result;
+  for (const [key, val] of Object.entries(parsed)) {
+    const normalizedKey = normalizeVendorSlug(key);
+    if (!normalizedKey || !isProviderFamilyId(normalizedKey)) continue;
+    const clean = sanitizeProviderFamilyBrandOverride(val);
+    if (clean) {
+      result[normalizedKey] = clean;
+    }
+  }
+  return result;
+}
+
+let globalProviderFamilyBranding: ProviderFamilyBrandingMap = {};
+
+export function getGlobalProviderFamilyBranding(): ProviderFamilyBrandingMap {
+  return globalProviderFamilyBranding;
+}
+
+export function setGlobalProviderFamilyBranding(
+  branding?: Partial<ProviderFamilyBrandingMap> | null
+): void {
+  globalProviderFamilyBranding = parseProviderFamilyBranding(branding);
 }
 
 export const DEFAULT_PROVIDER_FAMILY: BuiltInProviderFamilyId = 'chatgpt';
@@ -236,7 +401,7 @@ export function isAdminModelGroupId(value: string): value is AdminModelGroupId {
   return normalized === 'image' || normalized === 'video' || isProviderFamilyId(normalized);
 }
 
-export function getProviderFamilyMeta(familyId: AIProviderFamilyId): AIProviderFamilyMeta {
+export function getDefaultProviderFamilyMeta(familyId: AIProviderFamilyId): AIProviderFamilyMeta {
   const normalized = normalizeVendorSlug(familyId);
   const builtIn = AI_PROVIDER_FAMILIES.find((f) => f.id === normalized);
   if (builtIn) return builtIn;
@@ -259,6 +424,38 @@ export function getProviderFamilyMeta(familyId: AIProviderFamilyId): AIProviderF
     shortLabel: label,
     subtitle: `${label} models via OpenRouter`,
     isBuiltIn: false,
+  };
+}
+
+export function getProviderFamilyMeta(
+  familyId: AIProviderFamilyId,
+  brandingOverride?: Partial<ProviderFamilyBrandingMap> | null
+): AIProviderFamilyMeta {
+  const base = getDefaultProviderFamilyMeta(familyId);
+  const sourceMap = brandingOverride ?? globalProviderFamilyBranding;
+  const custom = sourceMap ? sourceMap[base.id] : undefined;
+  if (!custom) return base;
+
+  const customLabel = custom.label?.trim();
+  const customShortLabel = custom.shortLabel?.trim();
+  const customSubtitle = custom.subtitle?.trim();
+  const customLogoUrl =
+    custom.logoUrl && isSafeBrandLogoUrl(custom.logoUrl) ? custom.logoUrl : null;
+  const customBadgeText = custom.badgeText?.trim() || null;
+  const customBadgeColor =
+    custom.badgeColor && isSafeBrandHexColor(custom.badgeColor) ? custom.badgeColor : null;
+
+  return {
+    ...base,
+    label: customLabel || base.label,
+    shortLabel: customShortLabel || customLabel || base.shortLabel,
+    subtitle: customSubtitle || base.subtitle,
+    logoUrl: customLogoUrl,
+    badgeText: customBadgeText,
+    badgeColor: customBadgeColor,
+    hasCustomBrand: Boolean(
+      customLabel || customShortLabel || customSubtitle || customLogoUrl || customBadgeText || customBadgeColor
+    ),
   };
 }
 
@@ -463,7 +660,10 @@ export function filterModelsByProviderFamily(
  * dynamically added vendor families (DeepSeek, Meta Llama, Qwen, Mistral, etc.)
  * sorted alphabetically by display label.
  */
-export function getAllProviderFamiliesForModels(models: AIModelRecord[]): AIProviderFamilyMeta[] {
+export function getAllProviderFamiliesForModels(
+  models: AIModelRecord[],
+  brandingOverride?: Partial<ProviderFamilyBrandingMap> | null
+): AIProviderFamilyMeta[] {
   const dynamicIds = new Set<string>();
   for (const model of models) {
     const fam = classifyModelProviderFamily(model);
@@ -471,11 +671,14 @@ export function getAllProviderFamiliesForModels(models: AIModelRecord[]): AIProv
       dynamicIds.add(fam);
     }
   }
+  const builtInMetas = AI_PROVIDER_FAMILIES.map((f) =>
+    getProviderFamilyMeta(f.id, brandingOverride)
+  );
   const dynamicMetas = Array.from(dynamicIds)
-    .map((id) => getProviderFamilyMeta(id))
+    .map((id) => getProviderFamilyMeta(id, brandingOverride))
     .sort((a, b) => a.label.localeCompare(b.label));
 
-  return [...AI_PROVIDER_FAMILIES, ...dynamicMetas];
+  return [...builtInMetas, ...dynamicMetas];
 }
 
 /**
@@ -484,10 +687,11 @@ export function getAllProviderFamiliesForModels(models: AIModelRecord[]): AIProv
  */
 export function getVisibleProviderFamilies(
   chatModels: AIModelRecord[],
-  visibility?: Partial<ProviderFamilyVisibilityMap> | null
+  visibility?: Partial<ProviderFamilyVisibilityMap> | null,
+  brandingOverride?: Partial<ProviderFamilyBrandingMap> | null
 ): AIProviderFamilyMeta[] {
   const resolved = parseProviderFamilyVisibility(visibility);
-  const allFamilies = getAllProviderFamiliesForModels(chatModels);
+  const allFamilies = getAllProviderFamiliesForModels(chatModels, brandingOverride);
   return allFamilies.filter((family) => {
     if (resolved[family.id] === false) return false;
     return filterModelsByProviderFamily(chatModels, family.id).length > 0;
@@ -559,8 +763,11 @@ export function resolveDefaultModelForFamily(
  * (ChatGPT, Gemini, Claude, Grok + any auto-added vendor providers like DeepSeek,
  * Meta Llama, Qwen, Mistral) plus Image Models and Video Models.
  */
-export function groupModelsForAdminCatalog(models: AIModelRecord[]): AdminModelGroupSection[] {
-  const allFamilies = getAllProviderFamiliesForModels(models);
+export function groupModelsForAdminCatalog(
+  models: AIModelRecord[],
+  brandingOverride?: Partial<ProviderFamilyBrandingMap> | null
+): AdminModelGroupSection[] {
+  const allFamilies = getAllProviderFamiliesForModels(models, brandingOverride);
   const buckets: Record<string, AIModelRecord[]> = {
     image: [],
     video: [],
@@ -589,6 +796,10 @@ export function groupModelsForAdminCatalog(models: AIModelRecord[]): AdminModelG
       models: list,
       activeCount: list.filter((m) => m.isActive).length,
       totalCount: list.length,
+      logoUrl: family.logoUrl ?? null,
+      badgeText: family.badgeText ?? null,
+      badgeColor: family.badgeColor ?? null,
+      hasCustomBrand: Boolean(family.hasCustomBrand),
     };
   });
 

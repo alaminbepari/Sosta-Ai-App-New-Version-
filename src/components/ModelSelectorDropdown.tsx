@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Check, ChevronDown, Lock, Sparkles } from 'lucide-react';
 import type { AIModelRecord } from '../../shared/types';
@@ -8,6 +8,7 @@ import {
   formatModelTriggerLabel,
   getNextDropdownIndex,
 } from '../lib/modelDropdownUtils';
+import { isSafeBrandLogoUrl } from '../lib/providerFamilyUtils';
 
 export interface ModelDropdownAutoOption {
   enabled: boolean;
@@ -48,6 +49,10 @@ export function ModelSelectorDropdown({
 }: ModelSelectorDropdownProps) {
   const [open, setOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
+  const [resolvedPlacement, setResolvedPlacement] = useState<'bottom' | 'top'>(placement);
+  const [menuMaxHeight, setMenuMaxHeight] = useState<number>(340);
+  const [menuShiftX, setMenuShiftX] = useState<number>(0);
+  const [menuWidth, setMenuWidth] = useState<number | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const listboxId = useId();
@@ -141,19 +146,68 @@ export function ModelSelectorDropdown({
     }
   };
 
+  useLayoutEffect(() => {
+    if (!open || !triggerRef.current || typeof window === 'undefined') return;
+
+    const updatePosition = () => {
+      if (!triggerRef.current) return;
+      const rect = triggerRef.current.getBoundingClientRect();
+      const headerReservePx = 72;
+      const edgePaddingPx = 12;
+      const spaceAbove = Math.max(0, rect.top - headerReservePx);
+      const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - edgePaddingPx);
+
+      let nextPlacement: 'bottom' | 'top' = placement;
+      if (placement === 'top' && spaceAbove < 320 && spaceBelow >= spaceAbove) {
+        nextPlacement = 'bottom';
+      } else if (placement === 'bottom' && spaceBelow < 220 && spaceAbove > spaceBelow) {
+        nextPlacement = 'top';
+      }
+      const available = nextPlacement === 'top' ? spaceAbove : spaceBelow;
+      setResolvedPlacement(nextPlacement);
+      setMenuMaxHeight(Math.max(150, Math.min(340, Math.floor(available - 16))));
+
+      if (variant === 'header' || variant === 'composer') {
+        const viewportWidth = window.innerWidth;
+        const desiredWidth = Math.min(
+          viewportWidth >= 640 ? 336 : 320,
+          Math.max(220, viewportWidth - edgePaddingPx * 2)
+        );
+        let shiftX = 0;
+        if (rect.left + desiredWidth > viewportWidth - edgePaddingPx) {
+          shiftX = viewportWidth - edgePaddingPx - (rect.left + desiredWidth);
+        }
+        if (rect.left + shiftX < edgePaddingPx) {
+          shiftX = edgePaddingPx - rect.left;
+        }
+        setMenuWidth(Math.round(desiredWidth));
+        setMenuShiftX(Math.round(shiftX));
+      } else {
+        setMenuWidth(null);
+        setMenuShiftX(0);
+      }
+    };
+
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+    };
+  }, [open, placement, variant]);
+
   const isHeader = variant === 'header';
   const isComposer = variant === 'composer';
-  const isTopPlacement = placement === 'top';
+  const isTopPlacement = resolvedPlacement === 'top';
 
   const triggerClassName = isHeader
     ? `group inline-flex items-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-full text-[14.5px] sm:text-[15px] font-semibold tracking-[-0.01em] text-[#0D0D0D] dark:text-[#ECECEC] transition-all duration-200 max-w-full min-w-0 cursor-pointer select-none active:scale-[0.98] ${
         open ? 'bg-[#F2F2F2] dark:bg-[#2F2F2F]' : 'hover:bg-[#F4F4F4] dark:hover:bg-[#2C2C2C]'
       }`
     : isComposer
-    ? `group inline-flex items-center gap-1.5 h-9 px-2.5 rounded-full text-[12.5px] sm:text-[13px] font-medium tracking-[-0.005em] text-[#262626] dark:text-[#E5E5E5] transition-all duration-150 max-w-[195px] sm:max-w-[270px] min-w-0 cursor-pointer select-none active:scale-[0.98] disabled:opacity-50 disabled:cursor-default ${
+    ? `group inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-[36px] px-2.5 rounded-full text-[12.5px] sm:text-[13px] font-medium tracking-[-0.005em] text-[#262626] dark:text-[#E5E5E5] transition-all duration-150 max-w-full sm:max-w-[240px] md:max-w-[270px] min-w-0 cursor-pointer select-none active:scale-[0.98] disabled:opacity-50 disabled:cursor-default ${
         open
-          ? 'bg-[#EFEFEF] dark:bg-[#3A3A3A] text-[#0D0D0D] dark:text-white'
-          : 'hover:bg-[#F3F3F3] dark:hover:bg-[#383838]'
+          ? 'bg-[#EAEAEA] dark:bg-[#3A3A3A] text-[#0D0D0D] dark:text-white'
+          : 'bg-[#F4F4F6] dark:bg-[#343436] sm:bg-transparent sm:dark:bg-transparent hover:bg-[#EFEFEF] dark:hover:bg-[#383838]'
       }`
     : `w-full min-h-[42px] flex items-center justify-between gap-2 rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] px-3.5 py-2 text-[13.5px] font-medium text-[#0D0D0D] dark:text-[#ECECEC] hover:border-[#BDBDBD] dark:hover:border-[#525252] focus:outline-none focus:ring-2 focus:ring-[#0D0D0D]/15 dark:focus:ring-white/20 transition-all duration-200 cursor-pointer text-left`;
 
@@ -163,7 +217,7 @@ export function ModelSelectorDropdown({
 
   const popoverWidthClass =
     isHeader || isComposer
-      ? 'left-0 w-[min(308px,calc(100vw-2.5rem))] sm:w-[336px]'
+      ? 'w-[min(320px,calc(100vw-1.5rem))] sm:w-[336px]'
       : 'left-0 right-0 w-full';
 
   const triggerText = isAutoSelected
@@ -221,9 +275,20 @@ export function ModelSelectorDropdown({
             initial="initial"
             animate="animate"
             exit="exit"
+            style={
+              isHeader || isComposer
+                ? {
+                    left: `${menuShiftX}px`,
+                    ...(menuWidth ? { width: `${menuWidth}px` } : {}),
+                  }
+                : undefined
+            }
             className={`absolute ${popoverPositionClass} z-50 rounded-2xl border border-[#E6E6E6] dark:border-[#363636] bg-white/95 dark:bg-[#252525]/95 backdrop-blur-xl shadow-[0_14px_40px_rgba(0,0,0,0.14)] dark:shadow-[0_18px_48px_rgba(0,0,0,0.48)] p-1.5 overflow-hidden ${popoverWidthClass}`}
           >
-            <div className="max-h-[min(360px,54vh)] overflow-y-auto overscroll-contain space-y-0.5 pr-0.5">
+            <div
+              style={{ maxHeight: `${menuMaxHeight}px` }}
+              className="overflow-y-auto overscroll-contain space-y-0.5 pr-0.5"
+            >
               {hasAutoOption && (
                 <>
                   <button
@@ -303,6 +368,18 @@ export function ModelSelectorDropdown({
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
+                        {model.logoUrl && isSafeBrandLogoUrl(model.logoUrl) && (
+                          <img
+                            src={model.logoUrl}
+                            alt=""
+                            aria-hidden="true"
+                            referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              e.currentTarget.style.display = 'none';
+                            }}
+                            className="w-4 h-4 rounded-[4px] object-cover shrink-0"
+                          />
+                        )}
                         <span
                           className={`text-[13.5px] truncate ${
                             isSelected

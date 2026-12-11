@@ -11,6 +11,7 @@ import {
 import type { UserProfile } from '../../shared/types';
 import { db, getRuntimeConfig, getSystemSettings } from '../db';
 import { refreshUserBillingCycleIfDue } from '../creditService';
+import { getUserQuotaStatus } from '../quotaService';
 import {
   clearSessionCookie,
   createRateLimiter,
@@ -119,6 +120,7 @@ export function loadUserProfile(userId: string): UserProfile | null {
     defaultModelId: row.default_model_id,
     hasPassword: row.has_password !== 0,
     createdAt: row.created_at,
+    quotaStatus: getUserQuotaStatus(row.id),
     ...(row.role === 'admin' ? { adminPortalPath: getActiveAdminPortalPath() } : {}),
   };
 }

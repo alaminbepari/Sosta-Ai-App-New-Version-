@@ -11,7 +11,9 @@ import {
   AgentWorkspaceStore,
   executeAgentTool,
   getAgentToolDefinitions,
+  type AgentToolExecutionResult,
 } from './agentTools';
+import type { DynamicMcpToolBinding } from './mcpClient';
 
 export interface RunAgenticLoopParams {
   conversationId?: string;
@@ -31,6 +33,10 @@ export interface RunAgenticLoopParams {
   baseSystemInstruction: string;
   maxOutputTokens: number;
   enableWebTools: boolean;
+  enableVisualBrowser?: boolean;
+  maxVisualChecks?: number;
+  mcpTools?: DynamicMcpToolBinding[];
+  maxMcpToolCalls?: number;
   blueprintHint?: string;
   signal: AbortSignal;
   onAgentStep: (step: AgentStepEvent) => void;
@@ -51,10 +57,36 @@ export interface RunAgenticLoopResult {
   previewSessionId?: string;
 }
 
-function describeToolStepTitle(toolName: AgentToolName, args: Record<string, unknown>): {
+function describeToolStepTitle(
+  toolName: AgentToolName,
+  args: Record<string, unknown>,
+  mcpMap?: Map<string, DynamicMcpToolBinding>
+): {
   title: string;
   targetPath?: string;
 } {
+  const mcpBinding = mcpMap?.get(toolName);
+  if (mcpBinding) {
+    const queryOrTarget =
+      typeof args.query === 'string' && args.query.trim()
+        ? `: "${args.query.trim().slice(0, 40)}"`
+        : typeof args.path === 'string' && args.path.trim()
+        ? `: ${args.path.trim().slice(0, 40)}`
+        : typeof args.url === 'string' && args.url.trim()
+        ? `: ${args.url.trim().slice(0, 44)}`
+        : typeof args.libraryName === 'string' && args.libraryName.trim()
+        ? `: ${args.libraryName.trim().slice(0, 40)}`
+        : '';
+    return {
+      title: `MCP · ${mcpBinding.serverName} · ${mcpBinding.originalToolName}${queryOrTarget}`,
+      targetPath:
+        typeof args.url === 'string'
+          ? args.url
+          : typeof args.repo === 'string'
+          ? `${args.owner || ''}/${args.repo}`
+          : undefined,
+    };
+  }
   const pathStr = typeof args.path === 'string' ? args.path.trim() : '';
   switch (toolName) {
     case 'list_files':
@@ -69,6 +101,22 @@ function describeToolStepTitle(toolName: AgentToolName, args: Record<string, unk
       return { title: `Removing ${pathStr || 'file'}`, targetPath: pathStr || undefined };
     case 'verify_preview':
       return { title: 'Compiling & verifying localhost:3100 preview' };
+    case 'browser_inspect': {
+      const vp = typeof args.viewport === 'string' ? args.viewport : 'both';
+      const rt = typeof args.route === 'string' && args.route.trim() ? args.route.trim() : '/';
+      return {
+        title: `Inspecting live UI in Chromium (${vp})`,
+        targetPath: rt,
+      };
+    }
+    case 'browser_interact': {
+      const act = typeof args.action === 'string' ? args.action : 'click';
+      const target = typeof args.selector === 'string' ? args.selector.slice(0, 40) : '';
+      return {
+        title: target ? `Testing UI ${act}: ${target}` : `Testing UI ${act} in browser`,
+        targetPath: target || undefined,
+      };
+    }
     case 'web_search':
       return {
         title: `Searching web: "${String(args.query || '').slice(0, 48)}"`,
@@ -89,6 +137,8 @@ function buildAgentSystemPrompt(params: {
   workspace: AgentWorkspaceStore;
   includeWorkspaceTools: boolean;
   includeWebTools: boolean;
+  includeVisualBrowser?: boolean;
+  mcpTools?: DynamicMcpToolBinding[];
   blueprintHint?: string;
 }): string {
   const existingFiles = params.workspace.listFiles();
@@ -112,7 +162,14 @@ function buildAgentSystemPrompt(params: {
         "'use client';" +
         '` UI with real interactive sample data. NEVER stop after creating only types/helpers without `app/page.tsx`.',
       '4) SELF-HEALING VERIFY: Call `verify_preview` after writing `app/page.tsx`. If `verify_preview` reports any error, fix it with `edit_file`/`write_file` and re-verify.',
-      '5) FINAL ANSWER STYLE: Only after `app/page.tsx` is written & verified, write 1 brief confirmation sentence and 3 concise bullet points ("What Was Built") in the user\'s language.',
+      ...(params.includeVisualBrowser
+        ? [
+            '5) VISUAL BROWSER QA (HEADLESS CHROMIUM): After `verify_preview` succeeds, call `browser_inspect` (with `viewport: "both"`) to open the live rendered app in headless Chromium. You will receive real Desktop + Mobile screenshots, console/page errors, broken image checks, horizontal overflow metrics, and interactive element selectors. If you see layout overlap, blank sections, poor contrast, mobile overflow, or runtime errors — or want to test clicks/forms via `browser_interact` — fix the code with `edit_file`/`write_file`, run `verify_preview`, and re-inspect before answering.',
+            '6) FINAL ANSWER STYLE: Only after `app/page.tsx` is compiled & visually verified, write 1 brief confirmation sentence and 3 concise bullet points ("What Was Built") in the user\'s language.',
+          ]
+        : [
+            '5) FINAL ANSWER STYLE: Only after `app/page.tsx` is written & verified, write 1 brief confirmation sentence and 3 concise bullet points ("What Was Built") in the user\'s language.',
+          ]),
       fileListNote
     );
     if (params.blueprintHint) {
@@ -122,7 +179,29 @@ function buildAgentSystemPrompt(params: {
 
   if (params.includeWebTools) {
     toolRules.push(
-      'WEB RESEARCH TOOLS: When the user asks for current information, live facts, package docs, or provides/mentions a web link, call `web_search` and/or `fetch_url` first, verify the retrieved facts, and include concise clickable Markdown links `[Source Title](https://...)` in your answer.'
+      'AUTONOMOUS WEB RESEARCH TOOLS: You have live `web_search` and `fetch_url` tools enabled automatically in the background.',
+      '- Whenever the request asks for current facts, live prices/weather/scores, recent releases, documentation, or references a URL, call `web_search` and/or `fetch_url` BEFORE answering.',
+      '- If search snippets are brief or incomplete, follow up with `fetch_url` on the best source URLs to read full details.',
+      '- If a search returns no results, refine your query with shorter, cleaner keywords and retry once.',
+      '- Include clickable Markdown citations `[Source Title](https://...)` for retrieved facts.'
+    );
+  }
+
+  if (params.mcpTools && params.mcpTools.length > 0) {
+    const grouped = new Map<string, string[]>();
+    for (const binding of params.mcpTools) {
+      const list = grouped.get(binding.serverName) || [];
+      list.push(binding.qualifiedName);
+      grouped.set(binding.serverName, list);
+    }
+    const connectorSummary = Array.from(grouped.entries())
+      .map(([srv, names]) => `  * ${srv}: ${names.join(', ')}`)
+      .join('\n');
+    toolRules.push(
+      'CONNECTED MCP (MODEL CONTEXT PROTOCOL) TOOLS:',
+      'The user explicitly enabled these external MCP connectors for this turn. Prefer calling the relevant `mcp__*` tools whenever the user asks about live docs, GitHub repositories, web pages, or connected external services:',
+      connectorSummary,
+      '- Summarize tool observations accurately and cite real URLs/paths returned by MCP tools. Never fabricate tool results.'
     );
   }
 
@@ -178,11 +257,30 @@ export async function runAgenticLoop(
   const isCodingMode = params.mode === 'coding';
   const includeWorkspaceTools = isCodingMode;
   const includeWebTools = params.enableWebTools;
+  const includeVisualBrowser = isCodingMode && Boolean(params.enableVisualBrowser);
+  const visualChecksTracker = {
+    count: 0,
+    max: Math.max(1, Math.min(8, params.maxVisualChecks ?? 4)),
+  };
+  const mcpTools = params.mcpTools ?? [];
+  const mcpToolMap = new Map<string, DynamicMcpToolBinding>(
+    mcpTools.map((b) => [b.qualifiedName, b])
+  );
+  const maxMcpCalls = Math.max(1, Math.min(16, params.maxMcpToolCalls ?? 6));
+  let mcpCallsUsed = 0;
 
-  const tools = getAgentToolDefinitions({
-    includeWorkspaceTools,
-    includeWebTools,
-  });
+  const tools = [
+    ...getAgentToolDefinitions({
+      includeWorkspaceTools,
+      includeWebTools,
+      includeVisualBrowser,
+    }),
+    ...mcpTools.map((b) => ({
+      name: b.qualifiedName as AgentToolName,
+      description: b.description,
+      parameters: b.parameters,
+    })),
+  ];
 
   const workspace = new AgentWorkspaceStore();
   if (isCodingMode) {
@@ -195,8 +293,44 @@ export async function runAgenticLoop(
     workspace,
     includeWorkspaceTools,
     includeWebTools,
+    includeVisualBrowser,
+    mcpTools,
     blueprintHint: params.blueprintHint,
   });
+
+  const runToolOrMcp = async (
+    toolName: AgentToolName,
+    args: Record<string, unknown>
+  ): Promise<AgentToolExecutionResult> => {
+    const mcpBinding = mcpToolMap.get(toolName);
+    if (mcpBinding) {
+      if (mcpCallsUsed >= maxMcpCalls) {
+        return {
+          ok: false,
+          output: `MCP tool call limit (${maxMcpCalls}) reached for this turn. Synthesize the final answer using results already gathered.`,
+          detail: 'MCP turn limit reached',
+        };
+      }
+      mcpCallsUsed += 1;
+      try {
+        return await mcpBinding.execute(args, params.signal);
+      } catch (err) {
+        return {
+          ok: false,
+          output: err instanceof Error ? err.message : 'MCP tool execution failed.',
+          detail: 'MCP tool error',
+        };
+      }
+    }
+    return executeAgentTool(toolName, args, {
+      workspace,
+      signal: params.signal,
+      includeWorkspaceTools,
+      includeWebTools,
+      includeVisualBrowser,
+      visualChecksUsed: visualChecksTracker,
+    });
+  };
 
   const steps: AgentStepEvent[] = [];
   const pushStep = (step: AgentStepEvent) => {
@@ -245,12 +379,28 @@ export async function runAgenticLoop(
     });
   }
 
-  const MAX_ITERATIONS = isCodingMode ? 8 : 6;
+  const MAX_ITERATIONS = isCodingMode ? (includeVisualBrowser ? 14 : 10) : 6;
   let finalAnswerProse = '';
   let zeroFileNudges = 0;
 
+  const pruneOlderToolImages = () => {
+    let seenLatestImageTool = false;
+    for (let idx = conversationMsgs.length - 1; idx >= 0; idx--) {
+      const m = conversationMsgs[idx];
+      if (m.role === 'tool' && m.images && m.images.length > 0) {
+        if (!seenLatestImageTool) {
+          seenLatestImageTool = true;
+        } else {
+          conversationMsgs[idx] = { ...m, images: undefined };
+        }
+      }
+    }
+  };
+
   for (let iter = 1; iter <= MAX_ITERATIONS; iter++) {
     if (params.signal.aborted) break;
+
+    pruneOlderToolImages();
 
     const turnRes = await completeTurnWithTools({
       providerSlug: params.model.providerSlug,
@@ -375,6 +525,84 @@ export async function runAgenticLoop(
         }
       }
 
+      if (
+        includeVisualBrowser &&
+        workspaceMutated &&
+        workspace.lastCompileOk === true &&
+        visualChecksTracker.count === 0 &&
+        iter < MAX_ITERATIONS
+      ) {
+        const visualStepId = `step-visual-${iter}`;
+        const startedVisual = Date.now();
+        pushStep({
+          id: visualStepId,
+          iteration: iter,
+          kind: 'verify',
+          toolName: 'browser_inspect',
+          title: 'Visually inspecting Desktop & Mobile in Chromium',
+          status: 'running',
+        });
+
+        const inspectRes = await executeAgentTool(
+          'browser_inspect',
+          { route: '/', viewport: 'both' },
+          {
+            workspace,
+            signal: params.signal,
+            includeWorkspaceTools: true,
+            includeWebTools,
+            includeVisualBrowser: true,
+            visualChecksUsed: visualChecksTracker,
+          }
+        );
+
+        let hasVisualDefects = !inspectRes.ok;
+        try {
+          const parsedSummary = JSON.parse(inspectRes.output) as {
+            hasVisualOrRuntimeIssues?: boolean;
+          };
+          if (parsedSummary.hasVisualOrRuntimeIssues) {
+            hasVisualDefects = true;
+          }
+        } catch {
+          // Keep inspectRes.ok result
+        }
+
+        pushStep({
+          id: visualStepId,
+          iteration: iter,
+          kind: 'verify',
+          toolName: 'browser_inspect',
+          title: hasVisualDefects
+            ? 'Visual browser caught UI/console issue — auto-fixing'
+            : 'Visually verified Desktop & Mobile in Chromium',
+          detail: inspectRes.detail,
+          targetPath: '/',
+          status: hasVisualDefects ? 'error' : 'done',
+          durationMs: Date.now() - startedVisual,
+        });
+
+        if (hasVisualDefects) {
+          conversationMsgs.push({
+            role: 'assistant',
+            content: candidateText || 'Running final visual browser check...',
+          });
+          conversationMsgs.push({
+            role: 'user',
+            content: `Automated Visual Browser Check detected runtime or layout defects:\n${inspectRes.output}\n\nInspect the attached screenshots and diagnostics, fix the defects using edit_file or write_file, run verify_preview, and verify again.`,
+            attachments: (inspectRes.images || []).map((img, i) => ({
+              id: `visual-${iter}-${i}`,
+              name: img.label || `visual-check-${i + 1}.jpg`,
+              kind: 'image' as const,
+              mimeType: img.mimeType,
+              sizeBytes: Math.round((img.dataBase64.length * 3) / 4),
+              dataBase64: img.dataBase64,
+            })),
+          });
+          continue;
+        }
+      }
+
       finalAnswerProse = candidateText;
       break;
     }
@@ -386,63 +614,109 @@ export async function runAgenticLoop(
       toolCalls: turnRes.toolCalls,
     });
 
-    // Execute every tool call requested in this iteration
-    for (const tc of turnRes.toolCalls) {
-      if (params.signal.aborted) break;
+    // Execute read-only tools concurrently when the entire batch is read-only; otherwise preserve sequential safety
+    const readOnlySet = new Set<AgentToolName>(['list_files', 'read_file', 'web_search', 'fetch_url']);
+    const canRunBatchInParallel =
+      turnRes.toolCalls.length > 1 &&
+      turnRes.toolCalls.every((tc) => readOnlySet.has(tc.name) || mcpToolMap.has(tc.name));
 
-      const stepId = `step-${iter}-${tc.id}`;
-      const meta = describeToolStepTitle(tc.name, tc.arguments);
-      const started = Date.now();
-
-      pushStep({
-        id: stepId,
-        iteration: iter,
-        kind: tc.name === 'verify_preview' ? 'verify' : 'tool',
-        toolName: tc.name,
-        title: meta.title,
-        targetPath: meta.targetPath,
-        status: 'running',
+    if (canRunBatchInParallel) {
+      const prepared = turnRes.toolCalls.map((tc) => {
+        const stepId = `step-${iter}-${tc.id}`;
+        const meta = describeToolStepTitle(tc.name, tc.arguments, mcpToolMap);
+        pushStep({
+          id: stepId,
+          iteration: iter,
+          kind: 'tool',
+          toolName: tc.name,
+          title: meta.title,
+          targetPath: meta.targetPath,
+          status: 'running',
+        });
+        return { tc, stepId, meta, started: Date.now() };
       });
 
-      const toolRes = await executeAgentTool(tc.name, tc.arguments, {
-        workspace,
-        signal: params.signal,
-        includeWorkspaceTools,
-        includeWebTools,
-      });
+      const batchResults = await Promise.all(
+        prepared.map(async (item) => {
+          const toolRes = await runToolOrMcp(item.tc.name, item.tc.arguments);
+          return { ...item, toolRes };
+        })
+      );
 
-      if (tc.name === 'write_file' || tc.name === 'edit_file' || tc.name === 'delete_file') {
-        if (toolRes.ok) {
-          workspaceMutated = true;
-        }
-      }
-
-      pushStep({
-        id: stepId,
-        iteration: iter,
-        kind: tc.name === 'verify_preview' ? 'verify' : 'tool',
-        toolName: tc.name,
-        title: meta.title,
-        detail: toolRes.detail || (toolRes.ok ? 'Done' : 'Needs fix'),
-        targetPath: toolRes.targetPath || meta.targetPath,
-        status: toolRes.ok ? 'done' : 'error',
-        durationMs: Date.now() - started,
-      });
-
-      if (workspaceMutated && params.onWorkspaceSync && (tc.name === 'verify_preview' || tc.name === 'write_file' || tc.name === 'edit_file')) {
-        params.onWorkspaceSync({
-          sessionId: workspace.lastPreviewSessionId,
-          title: workspace.projectTitle,
-          files: workspace.toArtifactProjectFiles(),
+      for (const { tc, stepId, meta, started, toolRes } of batchResults) {
+        pushStep({
+          id: stepId,
+          iteration: iter,
+          kind: 'tool',
+          toolName: tc.name,
+          title: meta.title,
+          detail: toolRes.detail || (toolRes.ok ? 'Done' : 'Needs fix'),
+          targetPath: toolRes.targetPath || meta.targetPath,
+          status: toolRes.ok ? 'done' : 'error',
+          durationMs: Date.now() - started,
+        });
+        conversationMsgs.push({
+          role: 'tool',
+          toolCallId: tc.id,
+          name: tc.name,
+          content: toolRes.output,
         });
       }
+    } else {
+      // Execute tool calls sequentially when mutations/verify_preview are present
+      for (const tc of turnRes.toolCalls) {
+        if (params.signal.aborted) break;
 
-      conversationMsgs.push({
-        role: 'tool',
-        toolCallId: tc.id,
-        name: tc.name,
-        content: toolRes.output,
-      });
+        const stepId = `step-${iter}-${tc.id}`;
+        const meta = describeToolStepTitle(tc.name, tc.arguments, mcpToolMap);
+        const started = Date.now();
+
+        pushStep({
+          id: stepId,
+          iteration: iter,
+          kind: tc.name === 'verify_preview' || tc.name === 'browser_inspect' || tc.name === 'browser_interact' ? 'verify' : 'tool',
+          toolName: tc.name,
+          title: meta.title,
+          targetPath: meta.targetPath,
+          status: 'running',
+        });
+
+        const toolRes = await runToolOrMcp(tc.name, tc.arguments);
+
+        if (tc.name === 'write_file' || tc.name === 'edit_file' || tc.name === 'delete_file') {
+          if (toolRes.ok) {
+            workspaceMutated = true;
+          }
+        }
+
+        pushStep({
+          id: stepId,
+          iteration: iter,
+          kind: tc.name === 'verify_preview' || tc.name === 'browser_inspect' || tc.name === 'browser_interact' ? 'verify' : 'tool',
+          toolName: tc.name,
+          title: meta.title,
+          detail: toolRes.detail || (toolRes.ok ? 'Done' : 'Needs fix'),
+          targetPath: toolRes.targetPath || meta.targetPath,
+          status: toolRes.ok ? 'done' : 'error',
+          durationMs: Date.now() - started,
+        });
+
+        if (workspaceMutated && params.onWorkspaceSync && (tc.name === 'verify_preview' || tc.name === 'write_file' || tc.name === 'edit_file')) {
+          params.onWorkspaceSync({
+            sessionId: workspace.lastPreviewSessionId,
+            title: workspace.projectTitle,
+            files: workspace.toArtifactProjectFiles(),
+          });
+        }
+
+        conversationMsgs.push({
+          role: 'tool',
+          toolCallId: tc.id,
+          name: tc.name,
+          content: toolRes.output,
+          ...(toolRes.images && toolRes.images.length > 0 ? { images: toolRes.images } : {}),
+        });
+      }
     }
   }
 

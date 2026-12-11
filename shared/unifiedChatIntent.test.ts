@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { detectUnifiedChatIntent } from './unifiedChatIntent';
+import {
+  detectUnifiedChatIntent,
+  isCapabilityOrInfoQuestion,
+  isHeavyProjectBuildPrompt,
+} from './unifiedChatIntent';
 
 test('detectUnifiedChatIntent routes coding prompts in default chat mode automatically', () => {
   const r1 = detectUnifiedChatIntent({
@@ -20,6 +24,77 @@ test('detectUnifiedChatIntent routes coding prompts in default chat mode automat
     mode: 'chat',
   });
   assert.equal(r3.kind, 'coding');
+});
+
+test('detectUnifiedChatIntent keeps Banglish, Bangla, and English capability/info questions in regular chat', () => {
+  const questions = [
+    'Tmi ki code korte pari?',
+    'Tmi ki code korte paro?',
+    'Tumi ki website banate paro?',
+    'Apni ki app design korte paren?',
+    'Can you code?',
+    'Can you write code?',
+    'Can you build websites?',
+    'তুমি কি কোড করতে পারো?',
+    'What is React and how does JSX work?',
+    'Explain Tailwind CSS grid layout',
+    'Kya tum code kar sakte ho?',
+  ];
+
+  for (const prompt of questions) {
+    const res = detectUnifiedChatIntent({ prompt, mode: 'chat' });
+    assert.equal(res.kind, 'chat', `Expected chat for "${prompt}"`);
+    assert.equal(isCapabilityOrInfoQuestion(prompt), true);
+    assert.equal(isHeavyProjectBuildPrompt({ prompt, mode: 'chat' }), false);
+  }
+});
+
+test('isHeavyProjectBuildPrompt activates Trio only for substantial software/website/full-app builds', () => {
+  assert.equal(
+    isHeavyProjectBuildPrompt({
+      prompt: 'Build a full e-commerce web application with product catalog, shopping cart, checkout, and admin dashboard',
+      mode: 'chat',
+    }),
+    true
+  );
+  assert.equal(
+    isHeavyProjectBuildPrompt({
+      prompt: 'Amk ekta full school management system software banau',
+      mode: 'chat',
+    }),
+    true
+  );
+  assert.equal(
+    isHeavyProjectBuildPrompt({
+      prompt: 'Create a SaaS analytics dashboard with charts, sidebar, and user tables',
+      mode: 'coding',
+    }),
+    true
+  );
+
+  // Small / quick coding requests stay on lightweight built-in single agent
+  assert.equal(
+    isHeavyProjectBuildPrompt({
+      prompt: 'Write a JavaScript function to sort an array of numbers',
+      mode: 'chat',
+    }),
+    false
+  );
+  assert.equal(
+    isHeavyProjectBuildPrompt({
+      prompt: 'Fix the button color to blue',
+      mode: 'coding',
+      hasExistingCodingArtifacts: true,
+    }),
+    false
+  );
+  assert.equal(
+    isHeavyProjectBuildPrompt({
+      prompt: 'amk ekta calculator website banau',
+      mode: 'chat',
+    }),
+    false
+  );
 });
 
 test('detectUnifiedChatIntent routes image and video prompts with aspect ratio & duration', () => {

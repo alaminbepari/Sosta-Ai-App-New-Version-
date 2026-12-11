@@ -841,3 +841,13 @@ export async function startLocalPreviewRuntimeServer(preferredPort = 3100): Prom
 
   return tryListen(preferredPort);
 }
+
+export async function stopLocalPreviewRuntimeServer(): Promise<void> {
+  if (!previewHttpServer) return;
+  const srv = previewHttpServer;
+  previewHttpServer = null;
+  activePreviewPort = null;
+  await new Promise<void>((resolve) => {
+    srv.close(() => resolve());
+  });
+}

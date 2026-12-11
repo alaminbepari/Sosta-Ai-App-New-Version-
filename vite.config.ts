@@ -4,16 +4,15 @@ import fs from 'fs';
 import path from 'path';
 import {fileURLToPath} from 'url';
 import {defineConfig} from 'vite';
-import {VitePWA} from 'vite-plugin-pwa';
 import {SOSTAAI_WEB_MANIFEST} from './shared/pwaManifest.ts';
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 
-export default defineConfig(() => {
-  return {
-    plugins: [
-      react(),
-      tailwindcss(),
+export default defineConfig(async ({command}) => {
+  const buildPlugins = [];
+  if (command === 'build') {
+    const {VitePWA} = await import('vite-plugin-pwa');
+    buildPlugins.push(
       VitePWA({
         registerType: 'autoUpdate',
         useCredentials: true,
@@ -78,7 +77,31 @@ export default defineConfig(() => {
           enabled: false,
           type: 'classic',
         },
-      }),
+      })
+    );
+  } else {
+    buildPlugins.push({
+      name: 'dev-pwa-register-stub',
+      resolveId(id: string) {
+        if (id === 'virtual:pwa-register') {
+          return '\0virtual:pwa-register';
+        }
+        return null;
+      },
+      load(id: string) {
+        if (id === '\0virtual:pwa-register') {
+          return 'export function registerSW() { return () => Promise.resolve(); }';
+        }
+        return null;
+      },
+    });
+  }
+
+  return {
+    plugins: [
+      react(),
+      tailwindcss(),
+      ...buildPlugins,
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
@@ -108,6 +131,35 @@ export default defineConfig(() => {
     resolve: {
       alias: {
         '@': path.resolve(rootDir, '.'),
+      },
+    },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('firebase') || id.includes('@firebase')) return 'vendor-firebase';
+            if (id.includes('recharts') || id.includes('d3-') || id.includes('victory-vendor')) {
+              return 'vendor-charts';
+            }
+            if (id.includes('motion') || id.includes('framer-motion')) return 'vendor-motion';
+            if (
+              id.includes('react-markdown') ||
+              id.includes('remark-') ||
+              id.includes('micromark') ||
+              id.includes('mdast') ||
+              id.includes('hast') ||
+              id.includes('unist')
+            ) {
+              return 'vendor-markdown';
+            }
+            if (id.includes('lucide-react')) return 'vendor-icons';
+            if (id.includes('react-dom') || id.includes('/react/') || id.includes('scheduler')) {
+              return 'vendor-react';
+            }
+            return undefined;
+          },
+        },
       },
     },
     server: {

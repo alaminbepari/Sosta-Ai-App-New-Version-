@@ -23,6 +23,7 @@ import {
   setOnUnauthorizedHandler,
   setSessionActive,
 } from './lib/api';
+import { setGlobalProviderFamilyBranding } from './lib/providerFamilyUtils';
 import { auth } from './lib/firebase';
 import {
   clearFirestoreSyncQueue,
@@ -219,6 +220,7 @@ export default function App() {
       const data = await api.getPublicCatalog();
       setBranding(data.branding);
       if (data.runtimeConfig) {
+        setGlobalProviderFamilyBranding(data.runtimeConfig.providerFamilyBranding);
         setRuntimeConfig(data.runtimeConfig);
       }
     } catch {

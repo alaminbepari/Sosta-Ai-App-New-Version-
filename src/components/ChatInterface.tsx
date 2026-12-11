@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   canvasSplitVariants,
@@ -23,8 +23,8 @@ import {
   Download,
   Eye,
   FileText,
+  Film,
   FolderArchive,
-  Globe,
   GripVertical,
   Image as ImageIcon,
   Layers,
@@ -51,6 +51,7 @@ import type {
   ChatMessage,
   Conversation,
   GeneratedMediaItem,
+  McpWorkspaceStatus,
   UserProfile,
   WorkspaceMode,
 } from '../../shared/types';
@@ -65,7 +66,7 @@ import { AgentTimelineCard } from './AgentTimelineCard';
 import {
   triggerProjectZipDownload,
   triggerSingleFileDownload,
-} from './CodingArtifactCanvas';
+} from '../lib/artifactExportUtils';
 import {
   computeAutoScrollStateAfterScroll,
   computeScrollTopOnContainerResize,
@@ -83,18 +84,28 @@ import {
   resolveDefaultModelForFamily,
   resolveEconomicalModelForFamily,
   type AIProviderFamilyId,
+  type ProviderFamilyBrandingMap,
   type ProviderFamilyVisibilityMap,
 } from '../lib/providerFamilyUtils';
+import { lazyWithRetry } from '../lib/lazyWithRetry';
 import { ChatMessageRow } from './ChatMessageRow';
-import { CodingArtifactCanvas } from './CodingArtifactCanvas';
-import { CustomSelectDropdown } from './CustomSelectDropdown';
 import { InlineDictationBar } from './InlineDictationBar';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { ModelSelectorDropdown } from './ModelSelectorDropdown';
+import { McpToolsPopover } from './McpToolsPopover';
+import { CodingAgentModeDropdown } from './CodingAgentModeDropdown';
 import { ProviderBrandLogo } from './ProviderBrandLogo';
 import { ProviderSelectorDropdown } from './ProviderSelectorDropdown';
 import { ThinkingStatusIndicator } from './ThinkingStatusIndicator';
-import { VoiceChatOverlay } from './VoiceChatOverlay';
+import { loadUserMcpSelection, saveUserMcpSelection } from '../lib/mcpPreferences';
+import type { UserQuotaStatus } from '../../shared/quotaPolicy';
+
+const CodingArtifactCanvas = lazyWithRetry(() =>
+  import('./CodingArtifactCanvas').then((m) => ({ default: m.CodingArtifactCanvas }))
+);
+const VoiceChatOverlay = lazyWithRetry(() =>
+  import('./VoiceChatOverlay').then((m) => ({ default: m.VoiceChatOverlay }))
+);
 
 export interface GuestQuotaState {
   used: number;
@@ -113,7 +124,11 @@ interface ChatInterfaceProps {
   conversation: Conversation | null;
   messages: ChatMessage[];
   onMessagesChange: (updater: (prev: ChatMessage[]) => ChatMessage[]) => void;
-  onConversationSynced: (conversationId: string, newCreditsBalance?: number) => void;
+  onConversationSynced: (
+    conversationId: string,
+    newCreditsBalance?: number,
+    quotaStatus?: UserQuotaStatus
+  ) => void;
   onToggleSaveConversation: (conversation: Conversation) => void;
   onOpenUpgrade: () => void;
   onNewChat?: () => void;
@@ -127,15 +142,25 @@ interface ChatInterfaceProps {
   activeProjectId?: string | null;
   activeProjectName?: string | null;
   onNavigateSection?: (
-    target: 'chat' | 'writing' | 'coding' | 'file' | 'images' | 'videos'
+    target:
+      | 'chat'
+      | 'writing'
+      | 'coding'
+      | 'file'
+      | 'images'
+      | 'videos'
+      | 'motion-video'
+      | 'connectors'
   ) => void;
   voiceChatEnabled?: boolean;
   voiceServerAvailable?: boolean;
   fileUploadEnabled?: boolean;
   imageStudioEnabled?: boolean;
   videoStudioEnabled?: boolean;
+  motionVideoEnabled?: boolean;
   guestChatEnabled?: boolean;
   providerFamilyVisibility?: ProviderFamilyVisibilityMap;
+  providerFamilyBranding?: ProviderFamilyBrandingMap;
   initialDraft?: string | null;
   onInitialDraftConsumed?: () => void;
 }
@@ -222,8 +247,10 @@ export function ChatInterface({
   fileUploadEnabled = true,
   imageStudioEnabled = true,
   videoStudioEnabled = true,
+  motionVideoEnabled = true,
   guestChatEnabled = true,
   providerFamilyVisibility,
+  providerFamilyBranding,
   initialDraft = null,
   onInitialDraftConsumed,
 }: ChatInterfaceProps) {
@@ -244,7 +271,7 @@ export function ChatInterface({
   const visibleProviderFamilies =
     chatModels.length === 0
       ? AI_PROVIDER_FAMILIES
-      : getVisibleProviderFamilies(chatModels, providerFamilyVisibility);
+      : getVisibleProviderFamilies(chatModels, providerFamilyVisibility, providerFamilyBranding);
   const firstVisibleFamilyId = visibleProviderFamilies[0]?.id || null;
   const isSelectedFamilyVisible = visibleProviderFamilies.some(
     (f) => f.id === selectedProviderFamily
@@ -272,7 +299,7 @@ export function ChatInterface({
   }, [chatModels.length, firstVisibleFamilyId, isSelectedFamilyVisible, activeModelId, onSelectModel]);
 
   const familyModels = filterModelsByProviderFamily(chatModels, selectedProviderFamily);
-  const activeFamilyMeta = getProviderFamilyMeta(selectedProviderFamily);
+  const activeFamilyMeta = getProviderFamilyMeta(selectedProviderFamily, providerFamilyBranding);
   const modelCountsByFamily: Record<AIProviderFamilyId, number> = {
     chatgpt: filterModelsByProviderFamily(chatModels, 'chatgpt').length,
     gemini: filterModelsByProviderFamily(chatModels, 'gemini').length,
@@ -320,14 +347,10 @@ export function ChatInterface({
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
 
   // Mode-specific controls
-  const [writingTone, setWritingTone] = useState('Executive & Clear');
-  const [writingFormat, setWritingFormat] = useState('Article / Memo');
-  const [writingAudience, setWritingAudience] = useState('General Readers');
   const [codingAgentMode, setCodingAgentMode] = useState<CodingAgentMode>('trio');
   const [agentStages, setAgentStages] = useState<AgentStageEvent[]>([]);
   const [agentSteps, setAgentSteps] = useState<AgentStepEvent[]>([]);
   const [streamingMedia, setStreamingMedia] = useState<GeneratedMediaItem[]>([]);
-  const [webSearchEnabled, setWebSearchEnabled] = useState(false);
   const [canvasOpen, setCanvasOpen] = useState(false);
   const [canvasExpanded, setCanvasExpanded] = useState(false);
   const [canvasWidthPct, setCanvasWidthPct] = useState(58);
@@ -341,6 +364,82 @@ export function ChatInterface({
   const [cardMenuArtifactId, setCardMenuArtifactId] = useState<string | null>(null);
   const [cardCopiedArtifactId, setCardCopiedArtifactId] = useState<string | null>(null);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // MCP (Model Context Protocol) Connectors state (OFF by default on Free plan; Web + Context7 ON for paid plans)
+  const effectiveMcpPlanSlug = user?.role === 'admin' ? 'admin' : user?.planSlug;
+  const [mcpStatus, setMcpStatus] = useState<McpWorkspaceStatus | null>(null);
+  const [mcpLoading, setMcpLoading] = useState(false);
+  const [selectedMcpIds, setSelectedMcpIds] = useState<string[]>(() =>
+    !isGuest && user?.id ? loadUserMcpSelection(user.id, effectiveMcpPlanSlug) : []
+  );
+
+  const mcpUserId = !isGuest && user?.id ? user.id : null;
+
+  const refreshMcpServers = useCallback(async () => {
+    if (isGuest) {
+      setMcpStatus(null);
+      return;
+    }
+    setMcpLoading(true);
+    try {
+      const data = await api.getMcpServers();
+      setMcpStatus(data);
+      if (data.enabled && data.planAllowed) {
+        const validIds = new Set(data.servers.filter((s) => s.enabled).map((s) => s.id));
+        setSelectedMcpIds((prev) => {
+          const cleaned = prev.filter((id) => validIds.has(id));
+          if (cleaned.length !== prev.length && mcpUserId) {
+            saveUserMcpSelection(mcpUserId, cleaned, false);
+          }
+          return cleaned;
+        });
+      } else {
+        setSelectedMcpIds([]);
+      }
+    } catch {
+      // Non-fatal: keep UI responsive even if MCP fetch fails transiently
+    } finally {
+      setMcpLoading(false);
+    }
+  }, [isGuest, mcpUserId]);
+
+  useEffect(() => {
+    if (isGuest || !mcpUserId) {
+      setSelectedMcpIds([]);
+      setMcpStatus(null);
+      return;
+    }
+    setSelectedMcpIds(loadUserMcpSelection(mcpUserId, effectiveMcpPlanSlug));
+    refreshMcpServers();
+  }, [isGuest, mcpUserId, effectiveMcpPlanSlug, refreshMcpServers]);
+
+  const handleToggleMcpServer = useCallback(
+    (serverId: string) => {
+      setSelectedMcpIds((prev) => {
+        const next = prev.includes(serverId)
+          ? prev.filter((id) => id !== serverId)
+          : [...prev, serverId];
+        if (mcpUserId) {
+          saveUserMcpSelection(mcpUserId, next, false);
+        }
+        return next;
+      });
+    },
+    [mcpUserId]
+  );
+
+  useEffect(() => {
+    if (isGuest) return;
+    const handleMcpExternalUpdate = (e: Event) => {
+      const detail = (e as CustomEvent<{ selectedIds?: string[] }>).detail;
+      if (detail && Array.isArray(detail.selectedIds)) {
+        setSelectedMcpIds(detail.selectedIds.filter((v): v is string => typeof v === 'string'));
+      }
+      void refreshMcpServers();
+    };
+    window.addEventListener('sostaai:mcp-updated', handleMcpExternalUpdate);
+    return () => window.removeEventListener('sostaai:mcp-updated', handleMcpExternalUpdate);
+  }, [isGuest, refreshMcpServers]);
 
   const abortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -763,12 +862,7 @@ export function ChatInterface({
     setLatestVoiceReply({ id: voiceReplyCounterRef.current, text: rawText });
   };
 
-  const getModeOptions = (): Record<string, string> | undefined => {
-    if (mode === 'writing') {
-      return { tone: writingTone, format: writingFormat, audience: writingAudience };
-    }
-    return undefined;
-  };
+  const getModeOptions = (): Record<string, string> | undefined => undefined;
 
   const handleModelChange = (nextModelId: string) => {
     setIsAutoModelMode(false);
@@ -1048,8 +1142,7 @@ export function ChatInterface({
           autoMode: isAutoModelMode,
           mode: mode === 'writing' || mode === 'coding' ? mode : 'chat',
           agentMode: mode === 'coding' || mode === 'chat' ? codingAgentMode : 'single',
-          agentEnabled: mode === 'coding' || webSearchEnabled ? true : undefined,
-          webSearchEnabled,
+          agentEnabled: mode === 'coding' ? true : undefined,
           isVoiceMode: opts.isVoiceMode,
           history: opts.regenerate ? historySnapshot.slice(0, -1) : historySnapshot,
         },
@@ -1261,8 +1354,15 @@ export function ChatInterface({
           autoMode: isAutoModelMode,
           mode,
           agentMode: mode === 'coding' || mode === 'chat' ? codingAgentMode : 'single',
-          agentEnabled: mode === 'coding' || webSearchEnabled ? true : undefined,
-          webSearchEnabled,
+          agentEnabled: mode === 'coding' ? true : undefined,
+          mcpServerIds:
+            !isGuest &&
+            (mcpStatus !== null
+              ? mcpStatus.enabled && mcpStatus.planAllowed
+              : effectiveMcpPlanSlug !== 'free') &&
+            selectedMcpIds.length > 0
+              ? selectedMcpIds
+              : undefined,
           content: opts.content,
           modeOptions: getModeOptions(),
           attachments: opts.attachmentsToSend,
@@ -1334,7 +1434,11 @@ export function ChatInterface({
             setStreamingText('');
             setStreamingMedia([]);
             setIsStreaming(false);
-            onConversationSynced(summary.conversationId, summary.creditsBalance);
+            onConversationSynced(
+              summary.conversationId,
+              summary.creditsBalance,
+              summary.quotaStatus
+            );
             notifyVoiceReply(accumulated);
           },
           onError: (msg) => {
@@ -1466,6 +1570,19 @@ export function ChatInterface({
     setEditingMessageId(null);
   }, []);
 
+  const handleMessageFeedback = useCallback(
+    (msg: ChatMessage, rating: 'like' | 'dislike') => {
+      const nextRating: 'like' | 'dislike' | null = msg.feedback === rating ? null : rating;
+      onMessagesChange((prev) =>
+        prev.map((m) => (m.id === msg.id ? { ...m, feedback: nextRating } : m))
+      );
+      if (!isGuest && msg.id && !msg.id.startsWith('guest-') && !msg.id.startsWith('aborted-')) {
+        void api.submitMessageFeedback(msg.id, nextRating).catch(() => {});
+      }
+    },
+    [isGuest, onMessagesChange]
+  );
+
   const handleRegenerate = () => {
     const lastUser = [...messages].reverse().find((m) => m.role === 'user');
     if (!lastUser) return;
@@ -1544,7 +1661,7 @@ export function ChatInterface({
 
   const activePlaceholder =
     mode === 'chat'
-      ? 'Ask anything, build an app, or generate images & videos...'
+      ? 'Ask anything, create apps or media...'
       : modeMeta.placeholder;
 
   useEffect(() => {
@@ -1615,7 +1732,7 @@ export function ChatInterface({
         </div>
       )}
 
-      <div className="relative rounded-[24px] border border-[#E6E6E8] dark:border-[#3D3D3D] bg-white dark:bg-[#2B2B2B] shadow-[0_2px_16px_rgba(0,0,0,0.06)] dark:shadow-[0_4px_18px_rgba(0,0,0,0.28)] hover:border-[#D4D4D8] dark:hover:border-[#4F4F4F] px-2.5 sm:px-3 pt-2 pb-2 transition-all duration-200 focus-within:border-[#C7C7CC] dark:focus-within:border-[#606060] focus-within:shadow-[0_6px_24px_rgba(0,0,0,0.09)] dark:focus-within:shadow-[0_6px_24px_rgba(0,0,0,0.34)]">
+      <div className="@container relative z-20 rounded-[24px] border border-[#E6E6E8] dark:border-[#3D3D3D] bg-white dark:bg-[#2B2B2B] shadow-[0_2px_16px_rgba(0,0,0,0.06)] dark:shadow-[0_4px_18px_rgba(0,0,0,0.28)] hover:border-[#D4D4D8] dark:hover:border-[#4F4F4F] px-2.5 sm:px-3 pt-2 pb-2 transition-all duration-200 focus-within:border-[#C7C7CC] dark:focus-within:border-[#606060] focus-within:shadow-[0_6px_24px_rgba(0,0,0,0.09)] dark:focus-within:shadow-[0_6px_24px_rgba(0,0,0,0.34)]">
         <input
           ref={fileInputRef}
           type="file"
@@ -1659,16 +1776,16 @@ export function ChatInterface({
               }`}
             />
 
-            {/* Bottom Composer Toolbar: Attach (+) + Filtered Model Switcher (left) | Mic + Primary Action (right) */}
+            {/* Bottom Composer Toolbar: Compact single-row layout across mobile & desktop */}
             <div className="flex items-center justify-between gap-2 pt-0.5">
-              <div className="flex items-center gap-1 min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 min-w-0 flex-1">
                 {/* ChatGPT-style Multi-Option Attach (+) Menu */}
                 <div ref={attachMenuRef} className="relative shrink-0">
                   <button
                     type="button"
                     onClick={() => setAttachMenuOpen((prev) => !prev)}
                     disabled={isStreaming}
-                    aria-label="Add photos, files, or tools"
+                    aria-label={attachMenuOpen ? 'Close attachment and tool options' : 'Add photos, files, or tools'}
                     aria-expanded={attachMenuOpen}
                     aria-haspopup="menu"
                     className={`w-9 h-9 rounded-full inline-flex items-center justify-center transition-all duration-150 active:scale-95 disabled:opacity-40 ${
@@ -1748,6 +1865,20 @@ export function ChatInterface({
                             <span>Create video</span>
                           </button>
                         )}
+                        {motionVideoEnabled && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setAttachMenuOpen(false);
+                              onNavigateSection?.('motion-video');
+                            }}
+                            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] text-[#0D0D0D] dark:text-[#ECECEC] hover:bg-[#F3F3F3] dark:hover:bg-[#333333] transition-colors text-left"
+                          >
+                            <Film className="w-4 h-4 text-[#5C5C5C] dark:text-[#A1A1AA] shrink-0" />
+                            <span>AI Motion Video Studio</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           role="menuitem"
@@ -1770,103 +1901,70 @@ export function ChatInterface({
                           className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] text-[#0D0D0D] dark:text-[#ECECEC] hover:bg-[#F3F3F3] dark:hover:bg-[#333333] transition-colors text-left"
                         >
                           <Code2 className="w-4 h-4 text-[#5C5C5C] dark:text-[#A1A1AA] shrink-0" />
-                          <span>AI Coding</span>
+                          <span>Code Studio</span>
                         </button>
-                        {fileUploadEnabled && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setAttachMenuOpen(false);
-                              onNavigateSection?.('file');
-                            }}
-                            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] text-[#0D0D0D] dark:text-[#ECECEC] hover:bg-[#F3F3F3] dark:hover:bg-[#333333] transition-colors text-left"
-                          >
-                            <FileText className="w-4 h-4 text-[#5C5C5C] dark:text-[#A1A1AA] shrink-0" />
-                            <span>Analyze document</span>
-                          </button>
-                        )}
                       </motion.div>
                     )}
                   </AnimatePresence>
                 </div>
 
-                {/* Inline Model Switcher (filtered strictly by top-bar AI provider selection) */}
-                <ModelSelectorDropdown
-                  models={familyModels}
-                  selectedModelId={activeModel?.id || ''}
-                  onSelectModel={handleModelChange}
-                  isGuest={isGuest}
-                  variant="composer"
-                  placement="top"
-                  leadingIcon={<ProviderBrandLogo family={selectedProviderFamily} size="sm" />}
-                  label={`Select ${activeFamilyMeta.label} model`}
-                  emptyText={
-                    chatModels.length === 0
-                      ? 'Loading models...'
-                      : `No ${activeFamilyMeta.label} models`
-                  }
-                  testId="composer-model-selector"
-                  autoOption={{
-                    enabled: familyModels.length > 0,
-                    isSelected: isAutoModelMode,
-                    resolvedModel: autoResolvedModel,
-                    onSelectAuto: handleSelectAutoModel,
-                  }}
-                />
-
-                {mode === 'coding' && (
-                  <div
-                    role="group"
-                    aria-label="Coding AI mode"
-                    data-testid="coding-agent-trio-toggle"
-                    className="inline-flex items-center p-0.5 rounded-full border border-[#E2E2E2] dark:border-[#3A3A3A] bg-[#F7F7F8] dark:bg-[#222222] shrink-0"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setCodingAgentMode('single')}
-                      className={`px-2 py-1 rounded-full text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                        codingAgentMode === 'single'
-                          ? 'bg-white dark:bg-[#383838] text-[#0D0D0D] dark:text-white shadow-xs'
-                          : 'text-[#666666] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white'
-                      }`}
-                    >
-                      Single AI
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCodingAgentMode('trio')}
-                      title="Gemini (Architect) + Claude (Builder) + GPT (Reviewer)"
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                        codingAgentMode === 'trio'
-                          ? 'bg-[#2563EB] text-white shadow-xs'
-                          : 'text-[#666666] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white'
-                      }`}
-                    >
-                      <Bot className="w-3 h-3 shrink-0" />
-                      <span>Trio Agent</span>
-                    </button>
-                  </div>
+                {/* MCP Live Connectors Selector (Chat & Code Studio) */}
+                {!isGuest && (mcpStatus === null || mcpStatus.enabled) && (
+                  <McpToolsPopover
+                    status={mcpStatus}
+                    loading={mcpLoading}
+                    selectedIds={selectedMcpIds}
+                    onToggleServer={handleToggleMcpServer}
+                    onRefresh={refreshMcpServers}
+                    onOpenUpgrade={onOpenUpgrade}
+                    onBrowseAll={() => onNavigateSection?.('connectors')}
+                    disabled={isStreaming}
+                  />
                 )}
 
-                <button
-                  type="button"
-                  data-testid="web-agent-toggle"
-                  onClick={() => setWebSearchEnabled((v) => !v)}
-                  aria-pressed={webSearchEnabled}
-                  title="Enable live Web Search & URL Reader agent tools"
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border text-[11.5px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    webSearchEnabled
-                      ? 'border-[#4F6BFF]/45 bg-[#4F6BFF]/10 text-[#2563EB] dark:text-[#8FB0FF]'
-                      : 'border-[#E2E2E2] dark:border-[#3A3A3A] bg-[#F7F7F8] dark:bg-[#222222] text-[#666666] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white'
-                  }`}
-                >
-                  <Globe className="w-3.5 h-3.5 shrink-0" />
-                  <span>Web Agent</span>
-                </button>
+                {/* Compact Trio Agent / Single AI Dropdown beside Connector (Code Studio only) */}
+                {mode === 'coding' && (
+                  <CodingAgentModeDropdown
+                    mode={codingAgentMode}
+                    onChange={setCodingAgentMode}
+                    disabled={isStreaming}
+                  />
+                )}
+
+                {/* Inline Model Switcher (filtered strictly by top-bar AI provider selection) */}
+                <div className="min-w-0 flex-1 @[480px]:flex-initial">
+                  <ModelSelectorDropdown
+                    models={familyModels}
+                    selectedModelId={activeModel?.id || ''}
+                    onSelectModel={handleModelChange}
+                    isGuest={isGuest}
+                    variant="composer"
+                    placement="top"
+                    leadingIcon={
+                      <ProviderBrandLogo
+                        family={selectedProviderFamily}
+                        logoUrl={!isAutoModelMode ? activeModel?.logoUrl : undefined}
+                        size="sm"
+                      />
+                    }
+                    label={`Select ${activeFamilyMeta.label} model`}
+                    emptyText={
+                      chatModels.length === 0
+                        ? 'Loading models...'
+                        : `No ${activeFamilyMeta.label} models`
+                    }
+                    testId="composer-model-selector"
+                    autoOption={{
+                      enabled: familyModels.length > 0,
+                      isSelected: isAutoModelMode,
+                      resolvedModel: autoResolvedModel,
+                      onSelectAuto: handleSelectAutoModel,
+                    }}
+                  />
+                </div>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="order-3 flex items-center gap-1.5 shrink-0">
                 {/* ChatGPT-style Voice Dictation Mic Button (Auto-detects any spoken language) */}
                 {voiceChatEnabled && (
                   <button
@@ -1986,9 +2084,7 @@ export function ChatInterface({
             </span>
           )
         ) : (
-          <span className="tabular-nums hidden sm:inline">
-            {user.planName} · {user.creditsBalance.toLocaleString()} credits available
-          </span>
+          <span className="hidden sm:inline">{user.planName} Plan</span>
         )}
       </p>
     </div>
@@ -2098,9 +2194,6 @@ export function ChatInterface({
             </>
           ) : (
             <>
-              <span className="hidden md:inline text-xs font-mono tabular-nums text-[#6B6B6B] dark:text-[#A1A1AA] px-2">
-                {user.creditsBalance.toLocaleString()} credits
-              </span>
               {conversation && (
                 <button
                   type="button"
@@ -2134,63 +2227,6 @@ export function ChatInterface({
         </div>
       </header>
 
-      {/* Compact Mode-Specific Controls for Writing only (Coding uses clean GPT-style Canvas) */}
-      {mode === 'writing' && (
-        <div
-          data-testid="mode-controls-bar"
-          className="shrink-0 w-full max-w-full overflow-x-auto px-3 sm:px-5 py-2 border-y border-[#EFEFEF] dark:border-[#2E2E2E] bg-[#FAFAFA] dark:bg-[#1B1B1B] flex items-center justify-start sm:justify-center gap-2.5 sm:gap-4 text-xs"
-        >
-          <div className="flex items-center gap-1.5 shrink-0">
-            <label htmlFor="writing-tone" className="text-[#6B6B6B] dark:text-[#A1A1AA] whitespace-nowrap">
-              Tone
-            </label>
-            <CustomSelectDropdown
-              id="writing-tone"
-              variant="compact"
-              ariaLabel="Writing tone"
-              value={writingTone}
-              onChange={setWritingTone}
-              options={[
-                { value: 'Executive & Clear', label: 'Executive & Clear' },
-                { value: 'Technical & Analytical', label: 'Technical & Analytical' },
-                { value: 'Persuasive & Concise', label: 'Persuasive & Concise' },
-                { value: 'Academic & Formal', label: 'Academic & Formal' },
-              ]}
-            />
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <label htmlFor="writing-format" className="text-[#6B6B6B] dark:text-[#A1A1AA] whitespace-nowrap">
-              Format
-            </label>
-            <CustomSelectDropdown
-              id="writing-format"
-              variant="compact"
-              ariaLabel="Writing format"
-              value={writingFormat}
-              onChange={setWritingFormat}
-              options={[
-                { value: 'Article / Memo', label: 'Article / Memo' },
-                { value: 'Product Specification', label: 'Product Specification' },
-                { value: 'Email Sequence', label: 'Email Sequence' },
-                { value: 'Release Notes', label: 'Release Notes' },
-              ]}
-            />
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <label htmlFor="writing-audience" className="text-[#6B6B6B] dark:text-[#A1A1AA] whitespace-nowrap">
-              Audience
-            </label>
-            <input
-              id="writing-audience"
-              type="text"
-              value={writingAudience}
-              onChange={(e) => setWritingAudience(e.target.value)}
-              className="w-32 sm:w-36 min-h-[32px] rounded-lg border border-[#E0E0E0] dark:border-[#383838] bg-white dark:bg-[#262626] px-2.5 py-1 text-[13px] sm:text-xs text-[#0D0D0D] dark:text-[#ECECEC]"
-            />
-          </div>
-        </div>
-      )}
-
       {/* Main Chat Canvas: Mobile thumb-zone bottom composer + Desktop balanced center canvas */}
       {isEmpty ? (
         <motion.div
@@ -2207,13 +2243,67 @@ export function ChatInterface({
                 Project · {activeProjectName}
               </p>
             )}
-            <h1
-              className={`font-display text-[23px] sm:text-[28px] lg:text-[30px] font-semibold tracking-[-0.02em] leading-tight text-[#0D0D0D] dark:text-white text-center text-balance ${
-                !isGuest && mode === 'chat' ? 'hidden lg:block lg:mb-6' : 'mb-4 lg:mb-6'
-              }`}
-            >
+            <h1 className="font-display text-[26px] sm:text-[30px] lg:text-[32px] font-semibold tracking-[-0.02em] leading-tight text-[#0D0D0D] dark:text-white text-center text-balance mb-5 lg:mb-6">
               {modeMeta.heading}
             </h1>
+
+            {/* Screenshot-matched compact 2x2 Home Action Grid directly below heading */}
+            {mode === 'chat' && (
+              <div
+                data-testid="home-quick-actions"
+                className="w-full max-w-[336px] sm:max-w-[376px] mx-auto mb-5 lg:mb-6 space-y-2"
+              >
+                <div className="grid grid-cols-2 gap-2">
+                  {imageStudioEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateSection?.('images')}
+                      className="h-[40px] sm:h-[44px] px-3 sm:px-3.5 rounded-xl border border-[#E4E4E7] dark:border-[#323236] bg-white/80 dark:bg-[#1E1E21]/80 hover:bg-[#F5F5F7] dark:hover:bg-[#28282C] hover:border-[#CFCFD6] dark:hover:border-[#44444A] inline-flex items-center justify-center gap-2 text-[12.5px] sm:text-[13.5px] font-medium text-[#18181B] dark:text-[#F4F4F6] active:scale-[0.985] transition-all whitespace-nowrap"
+                    >
+                      <ImageIcon className="w-[15px] h-[15px] sm:w-[16px] sm:h-[16px] text-[#52525B] dark:text-[#A1A1AA] shrink-0 stroke-[1.75]" />
+                      <span className="truncate">Create an image</span>
+                    </button>
+                  )}
+                  {videoStudioEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateSection?.('videos')}
+                      className="h-[40px] sm:h-[44px] px-3 sm:px-3.5 rounded-xl border border-[#E4E4E7] dark:border-[#323236] bg-white/80 dark:bg-[#1E1E21]/80 hover:bg-[#F5F5F7] dark:hover:bg-[#28282C] hover:border-[#CFCFD6] dark:hover:border-[#44444A] inline-flex items-center justify-center gap-2 text-[12.5px] sm:text-[13.5px] font-medium text-[#18181B] dark:text-[#F4F4F6] active:scale-[0.985] transition-all whitespace-nowrap"
+                    >
+                      <Clapperboard className="w-[15px] h-[15px] sm:w-[16px] sm:h-[16px] text-[#52525B] dark:text-[#A1A1AA] shrink-0 stroke-[1.75]" />
+                      <span className="truncate">Create a video</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onNavigateSection?.('coding')}
+                    className="h-[40px] sm:h-[44px] px-3 sm:px-3.5 rounded-xl border border-[#E4E4E7] dark:border-[#323236] bg-white/80 dark:bg-[#1E1E21]/80 hover:bg-[#F5F5F7] dark:hover:bg-[#28282C] hover:border-[#CFCFD6] dark:hover:border-[#44444A] inline-flex items-center justify-center gap-2 text-[12.5px] sm:text-[13.5px] font-medium text-[#18181B] dark:text-[#F4F4F6] active:scale-[0.985] transition-all whitespace-nowrap"
+                  >
+                    <Code2 className="w-[15px] h-[15px] sm:w-[16px] sm:h-[16px] text-[#52525B] dark:text-[#A1A1AA] shrink-0 stroke-[1.75]" />
+                    <span className="truncate">Build an app</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateSection?.('writing')}
+                    className="h-[40px] sm:h-[44px] px-3 sm:px-3.5 rounded-xl border border-[#E4E4E7] dark:border-[#323236] bg-white/80 dark:bg-[#1E1E21]/80 hover:bg-[#F5F5F7] dark:hover:bg-[#28282C] hover:border-[#CFCFD6] dark:hover:border-[#44444A] inline-flex items-center justify-center gap-2 text-[12.5px] sm:text-[13.5px] font-medium text-[#18181B] dark:text-[#F4F4F6] active:scale-[0.985] transition-all whitespace-nowrap"
+                  >
+                    <Pencil className="w-[15px] h-[15px] sm:w-[16px] sm:h-[16px] text-[#52525B] dark:text-[#A1A1AA] shrink-0 stroke-[1.75]" />
+                    <span className="truncate">Write or edit</span>
+                  </button>
+                </div>
+
+                {motionVideoEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateSection?.('motion-video')}
+                    className="w-full h-[38px] sm:h-[42px] px-3.5 rounded-xl border border-[#E4E4E7] dark:border-[#323236] bg-white/80 dark:bg-[#1E1E21]/80 hover:bg-[#F5F5F7] dark:hover:bg-[#28282C] hover:border-[#CFCFD6] dark:hover:border-[#44444A] inline-flex items-center justify-center gap-2 text-[12.5px] sm:text-[13px] font-medium text-[#18181B] dark:text-[#F4F4F6] active:scale-[0.99] transition-all whitespace-nowrap"
+                  >
+                    <Film className="w-[15px] h-[15px] text-[#52525B] dark:text-[#A1A1AA] shrink-0 stroke-[1.75]" />
+                    <span>AI Motion Video Studio</span>
+                  </button>
+                )}
+              </div>
+            )}
 
             {error && (
               <div
@@ -2236,77 +2326,34 @@ export function ChatInterface({
             )}
           </div>
 
-          {/* Mobile Post-Login Clean Unboxed Quick Actions docked above composer */}
-          {!isGuest && mode === 'chat' && (
-            <div
-              data-testid="mobile-quick-shortcuts"
-              className="lg:hidden w-full max-w-3xl mx-auto mb-3 px-1.5 flex flex-col items-start gap-2"
-            >
-              {imageStudioEnabled && (
-                <button
-                  type="button"
-                  onClick={() => onNavigateSection?.('images')}
-                  className="w-fit max-w-full inline-flex items-center gap-3 px-2 py-1.5 rounded-xl text-[14px] leading-snug text-[#4B4B4B] dark:text-[#CFCFD4] hover:bg-[#F5F5F5] dark:hover:bg-[#2B2B2B] active:scale-[0.98] transition-all text-left"
-                >
-                  <ImageIcon className="w-[18px] h-[18px] text-[#5C5C5C] dark:text-[#A1A1AA] shrink-0 stroke-[1.75]" />
-                  <span>Create an image</span>
-                </button>
-              )}
-              {videoStudioEnabled && (
-                <button
-                  type="button"
-                  onClick={() => onNavigateSection?.('videos')}
-                  className="w-fit max-w-full inline-flex items-center gap-3 px-2 py-1.5 rounded-xl text-[14px] leading-snug text-[#4B4B4B] dark:text-[#CFCFD4] hover:bg-[#F5F5F5] dark:hover:bg-[#2B2B2B] active:scale-[0.98] transition-all text-left"
-                >
-                  <Clapperboard className="w-[18px] h-[18px] text-[#5C5C5C] dark:text-[#A1A1AA] shrink-0 stroke-[1.75]" />
-                  <span>Create a video</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => onNavigateSection?.('coding')}
-                className="w-fit max-w-full inline-flex items-center gap-3 px-2 py-1.5 rounded-xl text-[14px] leading-snug text-[#4B4B4B] dark:text-[#CFCFD4] hover:bg-[#F5F5F5] dark:hover:bg-[#2B2B2B] active:scale-[0.98] transition-all text-left"
-              >
-                <Code2 className="w-[18px] h-[18px] text-[#5C5C5C] dark:text-[#A1A1AA] shrink-0 stroke-[1.75]" />
-                <span>Build an app</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigateSection?.('writing')}
-                className="w-fit max-w-full inline-flex items-center gap-3 px-2 py-1.5 rounded-xl text-[14px] leading-snug text-[#4B4B4B] dark:text-[#CFCFD4] hover:bg-[#F5F5F5] dark:hover:bg-[#2B2B2B] active:scale-[0.98] transition-all text-left"
-              >
-                <Pencil className="w-[18px] h-[18px] text-[#5C5C5C] dark:text-[#A1A1AA] shrink-0 stroke-[1.75]" />
-                <span>Write or edit</span>
-              </button>
-            </div>
-          )}
-
           {/* Bottom-pinned composer on mobile, centered composer on desktop */}
           <div className="zelora-safe-bottom shrink-0 w-full max-w-3xl mx-auto pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:pb-0">
             {composerElement}
 
-            {/* Subtle Desktop Quick Starters with crisp staggered reveal */}
-            <motion.div
-              variants={staggerContainerVariants}
-              initial="initial"
-              animate="animate"
-              className="hidden lg:flex mt-5 flex-wrap items-center justify-center gap-2 max-w-2xl mx-auto"
-            >
-              {QUICK_STARTERS[mode].map((starter) => (
-                <motion.button
-                  key={starter.label}
-                  variants={staggerItemVariants}
-                  type="button"
-                  onClick={() => {
-                    setInput(starter.prompt);
-                    textareaRef.current?.focus();
-                  }}
-                  className="px-3.5 py-1.5 rounded-full border border-[#E5E5E5] dark:border-[#383838] bg-white dark:bg-[#262626] text-xs font-medium text-[#404040] dark:text-[#D4D4D8] hover:border-[#BDBDBD] dark:hover:border-[#525252] hover:bg-[#F7F7F7] dark:hover:bg-[#303030] hover:-translate-y-[1px] active:scale-[0.98] transition-all duration-150"
-                >
-                  {starter.label}
-                </motion.button>
-              ))}
-            </motion.div>
+            {/* Subtle Desktop Quick Starters for specialized modes (coding, writing, file) */}
+            {mode !== 'chat' && (
+              <motion.div
+                variants={staggerContainerVariants}
+                initial="initial"
+                animate="animate"
+                className="hidden lg:flex mt-5 flex-wrap items-center justify-center gap-2 max-w-2xl mx-auto"
+              >
+                {QUICK_STARTERS[mode].map((starter) => (
+                  <motion.button
+                    key={starter.label}
+                    variants={staggerItemVariants}
+                    type="button"
+                    onClick={() => {
+                      setInput(starter.prompt);
+                      textareaRef.current?.focus();
+                    }}
+                    className="px-3.5 py-1.5 rounded-full border border-[#E5E5E5] dark:border-[#383838] bg-white dark:bg-[#262626] text-xs font-medium text-[#404040] dark:text-[#D4D4D8] hover:border-[#BDBDBD] dark:hover:border-[#525252] hover:bg-[#F7F7F7] dark:hover:bg-[#303030] hover:-translate-y-[1px] active:scale-[0.98] transition-all duration-150"
+                  >
+                    {starter.label}
+                  </motion.button>
+                ))}
+              </motion.div>
+            )}
 
             {mode === 'file' && (
               <div className="mt-3 flex justify-center">
@@ -2425,6 +2472,7 @@ export function ChatInterface({
                       onSaveEdit={stableSaveEdit}
                       onCopy={handleCopyMessage}
                       onRegenerate={stableRegenerate}
+                      onFeedback={handleMessageFeedback}
                     />
                     {msgArtifacts.length > 0 && (
                       <div className="flex flex-wrap gap-2 pl-1">
@@ -2763,41 +2811,53 @@ export function ChatInterface({
                   isResizingCanvas ? '' : 'transition-[width] duration-200 ease-out'
                 }`}
               >
-                <CodingArtifactCanvas
-                  artifacts={codingArtifacts}
-                  activeArtifactId={selectedArtifactId}
-                  onSelectArtifact={setSelectedArtifactId}
-                  requestedCodeFocus={requestedCodeFocus}
-                  isStreaming={isStreaming}
-                  isResizing={isResizingCanvas}
-                  isExpanded={canvasExpanded}
-                  onToggleExpand={() => setCanvasExpanded((prev) => !prev)}
-                  onClose={() => {
-                    setCanvasExpanded(false);
-                    setCanvasOpen(false);
-                  }}
-                  onQuickAction={handleCanvasQuickAction}
-                />
+                <Suspense
+                  fallback={
+                    <div className="flex-1 flex items-center justify-center bg-[#FAFAFB] dark:bg-[#19191B] text-xs font-medium text-[#6B6B6B] dark:text-[#A1A1AA]">
+                      Loading Code Studio Canvas…
+                    </div>
+                  }
+                >
+                  <CodingArtifactCanvas
+                    artifacts={codingArtifacts}
+                    activeArtifactId={selectedArtifactId}
+                    onSelectArtifact={setSelectedArtifactId}
+                    requestedCodeFocus={requestedCodeFocus}
+                    isStreaming={isStreaming}
+                    isResizing={isResizingCanvas}
+                    isExpanded={canvasExpanded}
+                    onToggleExpand={() => setCanvasExpanded((prev) => !prev)}
+                    onClose={() => {
+                      setCanvasExpanded(false);
+                      setCanvasOpen(false);
+                    }}
+                    onQuickAction={handleCanvasQuickAction}
+                  />
+                </Suspense>
               </motion.div>
             )}
           </AnimatePresence>
         </div>
       )}
 
-      {/* Full-Screen ChatGPT-Style Live Voice Listener */}
-      <VoiceChatOverlay
-        open={voiceChatOpen}
-        modelName={activeModel?.displayName || siteName}
-        siteName={siteName}
-        isStreaming={isStreaming}
-        streamingText={streamingText}
-        latestReply={latestVoiceReply}
-        voiceServerAvailable={voiceServerAvailable}
-        onSendVoicePrompt={submitVoicePrompt}
-        onStopStreaming={handleStop}
-        onNewChat={onNewChat}
-        onClose={handleCloseVoiceChat}
-      />
+      {/* Full-Screen ChatGPT-Style Live Voice Listener (loaded on demand) */}
+      {voiceChatOpen && (
+        <Suspense fallback={null}>
+          <VoiceChatOverlay
+            open={voiceChatOpen}
+            modelName={activeModel?.displayName || siteName}
+            siteName={siteName}
+            isStreaming={isStreaming}
+            streamingText={streamingText}
+            latestReply={latestVoiceReply}
+            voiceServerAvailable={voiceServerAvailable}
+            onSendVoicePrompt={submitVoicePrompt}
+            onStopStreaming={handleStop}
+            onNewChat={onNewChat}
+            onClose={handleCloseVoiceChat}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

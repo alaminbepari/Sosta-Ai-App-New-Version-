@@ -4,15 +4,17 @@ import {
   BarChart3,
   Bookmark,
   Check,
+  ChevronDown,
   Clapperboard,
   Code2,
   CreditCard,
-  FileText,
+  Film,
   Folder,
   FolderPlus,
   Image as ImageIcon,
   LayoutGrid,
   Library,
+  Loader2,
   Lock,
   LogOut,
   Megaphone,
@@ -23,6 +25,7 @@ import {
   Pencil,
   Pin,
   PinOff,
+  Plug,
   Receipt,
   Search,
   Settings,
@@ -62,10 +65,20 @@ import {
   calculateManualBdtAmount,
 } from '../../shared/manualPaymentLogic';
 import {
+  getPlanTotalDailyChat,
+  getPlanTotalWeeklyChat,
+  parsePlanQuotaLimits,
+  type UserQuotaStatus,
+} from '../../shared/quotaPolicy';
+import {
   parseAndroidLaunchIntent,
   stripAndroidLaunchParams,
 } from '../../shared/twaUtils';
 import { api } from '../lib/api';
+import {
+  reconcileConversations,
+  reconcileProjects,
+} from '../lib/conversationHistoryUtils';
 import {
   expandCollapseVariants,
   pageRouteVariants,
@@ -90,11 +103,8 @@ import { MobileSwipeDrawer } from './MobileSwipeDrawer';
 import { PWAInstallButton } from './PWAInstallButton';
 import { lazyWithRetry } from '../lib/lazyWithRetry';
 
-const ImageStudio = lazyWithRetry(() =>
-  import('./ImageStudio').then((m) => ({ default: m.ImageStudio }))
-);
-const VideoStudio = lazyWithRetry(() =>
-  import('./VideoStudio').then((m) => ({ default: m.VideoStudio }))
+const FlowStudio = lazyWithRetry(() =>
+  import('./FlowStudio').then((m) => ({ default: m.FlowStudio }))
 );
 const SettingsProfileView = lazyWithRetry(() =>
   import('./AccountViews').then((m) => ({ default: m.SettingsProfileView }))
@@ -104,6 +114,12 @@ const SubscriptionBillingView = lazyWithRetry(() =>
 );
 const UsageCreditsView = lazyWithRetry(() =>
   import('./AccountViews').then((m) => ({ default: m.UsageCreditsView }))
+);
+const ConnectorsDirectoryView = lazyWithRetry(() =>
+  import('./ConnectorsDirectoryView').then((m) => ({ default: m.ConnectorsDirectoryView }))
+);
+const MotionVideoStudio = lazyWithRetry(() =>
+  import('./MotionVideoStudio').then((m) => ({ default: m.MotionVideoStudio }))
 );
 
 const LazyViewFallback = (
@@ -130,6 +146,8 @@ type WorkspaceSection =
   | 'file'
   | 'images'
   | 'videos'
+  | 'motion-video'
+  | 'connectors'
   | 'library'
   | 'explore'
   | 'usage'
@@ -178,12 +196,29 @@ export function UserWorkspace({
 }: UserWorkspaceProps) {
   const isGuest = !user;
   const isAdmin = user?.role === 'admin';
+  const normalizedPlanSlug = (user?.planSlug || 'free').trim().toLowerCase();
+  const isFreePlan = Boolean(user) && !isAdmin && normalizedPlanSlug === 'free';
+  const isStarterPlan =
+    Boolean(user) &&
+    !isAdmin &&
+    (normalizedPlanSlug === 'starter' || normalizedPlanSlug === 'student-lite');
   const isPremiumUser = isPremiumSubscription(user);
-  const canUseImages = isAdmin || (runtimeConfig?.imageStudioEnabled ?? true);
-  const canUseVideos = isAdmin || (runtimeConfig?.videoStudioEnabled ?? true);
+  const canUseImages = isAdmin || (!isFreePlan && (runtimeConfig?.imageStudioEnabled ?? true));
+  const canUseVideos = isAdmin || (!isFreePlan && (runtimeConfig?.videoStudioEnabled ?? true));
   const canUseVoice = isAdmin || (runtimeConfig?.voiceChatEnabled ?? true);
   const canUseFiles = isAdmin || (runtimeConfig?.fileUploadEnabled ?? true);
   const canUseGuestChat = runtimeConfig?.guestChatEnabled ?? true;
+  const [motionVideoAccess, setMotionVideoAccess] = useState<{
+    enabled: boolean;
+    planAllowed: boolean;
+  } | null>(null);
+  const isMotionVideoEnabled = isAdmin || (motionVideoAccess ? motionVideoAccess.enabled : true);
+  const canUseMotionVideo =
+    isAdmin ||
+    (Boolean(user) &&
+      (motionVideoAccess
+        ? motionVideoAccess.enabled && motionVideoAccess.planAllowed
+        : !isFreePlan && !isStarterPlan));
   const [dismissedAnnouncement, setDismissedAnnouncement] = useState<string | null>(null);
 
   const [section, setSection] = useState<WorkspaceSection>(() => {
@@ -209,6 +244,7 @@ export function UserWorkspace({
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [projectsOpen, setProjectsOpen] = useState(true);
   const [creatingProject, setCreatingProject] = useState(false);
   const [newProjectName, setNewProjectName] = useState('');
 
@@ -218,11 +254,20 @@ export function UserWorkspace({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const [deletingConvId, setDeletingConvId] = useState<string | null>(null);
+  const [confirmDeleteConv, setConfirmDeleteConv] = useState<Conversation | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [libraryFilter, setLibraryFilter] = useState<'all' | 'saved'>('all');
   const workspaceRootRef = useRef<HTMLDivElement | null>(null);
+  const serverConversationsRef = useRef<Conversation[]>([]);
+  const cloudConversationsRef = useRef<Conversation[]>([]);
+  const deletedConvIdsRef = useRef<Set<string>>(new Set());
+  const serverProjectsRef = useRef<ProjectRecord[]>([]);
+  const cloudProjectsRef = useRef<ProjectRecord[]>([]);
+  const deletedProjectIdsRef = useRef<Set<string>>(new Set());
 
   const [guestQuota, setGuestQuota] = useState<GuestQuotaState>({
     used: 0,
@@ -274,44 +319,6 @@ export function UserWorkspace({
     }
   }, [userId]);
 
-  const loadConversations = useCallback(
-    async (q = '', projId: string | null = activeProjectId) => {
-      if (!userId) {
-        setConversations([]);
-        return;
-      }
-      try {
-        const res = await api.getConversations({
-          q: q || undefined,
-          projectId: projId || undefined,
-        });
-        setConversations(res.conversations);
-      } catch {
-        // ignore
-      }
-    },
-    [userId, activeProjectId]
-  );
-
-  const loadProjects = useCallback(async () => {
-    if (!userId) {
-      setProjects([]);
-      return;
-    }
-    try {
-      const res = await api.getProjects();
-      setProjects(res.projects);
-    } catch {
-      // ignore
-    }
-  }, [userId]);
-
-  useEffect(() => {
-    void loadModelsAndCatalog();
-    void loadConversations();
-    void loadProjects();
-  }, [loadModelsAndCatalog, loadConversations, loadProjects]);
-
   const searchQueryRef = useRef(searchQuery);
   const activeProjectIdRef = useRef(activeProjectId);
   useEffect(() => {
@@ -321,53 +328,121 @@ export function UserWorkspace({
     activeProjectIdRef.current = activeProjectId;
   }, [activeProjectId]);
 
+  const syncMergedConversations = useCallback(
+    (qOverride?: string, projOverride?: string | null) => {
+      const qVal = qOverride !== undefined ? qOverride : searchQueryRef.current;
+      const projVal = projOverride !== undefined ? projOverride : activeProjectIdRef.current;
+      setConversations(
+        reconcileConversations({
+          serverConversations: serverConversationsRef.current,
+          cloudConversations: cloudConversationsRef.current,
+          deletedIds: deletedConvIdsRef.current,
+          searchQuery: qVal,
+          activeProjectId: projVal,
+        })
+      );
+    },
+    []
+  );
+
+  const syncMergedProjects = useCallback(() => {
+    setProjects(
+      reconcileProjects({
+        serverProjects: serverProjectsRef.current,
+        cloudProjects: cloudProjectsRef.current,
+        deletedIds: deletedProjectIdsRef.current,
+      })
+    );
+  }, []);
+
+  const loadConversations = useCallback(
+    async (q = '', projId: string | null = activeProjectId) => {
+      if (!userId) {
+        serverConversationsRef.current = [];
+        cloudConversationsRef.current = [];
+        deletedConvIdsRef.current.clear();
+        setConversations([]);
+        return;
+      }
+      try {
+        const res = await api.getConversations({
+          q: q || undefined,
+          projectId: projId || undefined,
+        });
+        serverConversationsRef.current = res.conversations.filter(
+          (c) => !deletedConvIdsRef.current.has(c.id)
+        );
+        syncMergedConversations(q, projId);
+      } catch {
+        syncMergedConversations(q, projId);
+      }
+    },
+    [userId, activeProjectId, syncMergedConversations]
+  );
+
+  const loadProjects = useCallback(async () => {
+    if (!userId) {
+      serverProjectsRef.current = [];
+      cloudProjectsRef.current = [];
+      deletedProjectIdsRef.current.clear();
+      setProjects([]);
+      return;
+    }
+    try {
+      const res = await api.getProjects();
+      serverProjectsRef.current = res.projects.filter(
+        (p) => !deletedProjectIdsRef.current.has(p.id)
+      );
+      syncMergedProjects();
+    } catch {
+      syncMergedProjects();
+    }
+  }, [userId, syncMergedProjects]);
+
+  useEffect(() => {
+    deletedConvIdsRef.current.clear();
+    deletedProjectIdsRef.current.clear();
+    serverConversationsRef.current = [];
+    cloudConversationsRef.current = [];
+    serverProjectsRef.current = [];
+    cloudProjectsRef.current = [];
+    setHistoryError(null);
+  }, [userId]);
+
+  useEffect(() => {
+    void loadModelsAndCatalog();
+    void loadConversations();
+    void loadProjects();
+  }, [loadModelsAndCatalog, loadConversations, loadProjects]);
+
   // Real-time Firebase Firestore cloud sync for verified Google-authenticated users
   useEffect(() => {
     if (!firebaseUid || !userId) return;
     const unsubProjects = subscribeFirestoreProjects(firebaseUid, (cloudProjects) => {
-      if (cloudProjects.length === 0) return;
-      setProjects((prev) => {
-        const merged = new Map<string, ProjectRecord>();
-        for (const p of prev) merged.set(p.id, p);
-        for (const cp of cloudProjects) {
-          if (!merged.has(cp.id)) merged.set(cp.id, cp);
-        }
-        return Array.from(merged.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-      });
+      cloudProjectsRef.current = cloudProjects;
+      syncMergedProjects();
     });
 
     const unsubConversations = subscribeFirestoreConversations(firebaseUid, (cloudConvs) => {
-      if (cloudConvs.length === 0) return;
-      const activeQ = searchQueryRef.current.trim().toLowerCase();
-      const activeProj = activeProjectIdRef.current;
-      const filteredCloud = cloudConvs.filter((cc) => {
-        if (activeProj && cc.projectId !== activeProj) return false;
-        if (activeQ && !cc.title.toLowerCase().includes(activeQ)) return false;
-        return true;
-      });
-      if (filteredCloud.length === 0) return;
-
-      setConversations((prev) => {
-        const merged = new Map<string, Conversation>();
-        for (const c of prev) merged.set(c.id, c);
-        for (const cc of filteredCloud) {
-          const existing = merged.get(cc.id);
-          if (!existing || cc.updatedAt > existing.updatedAt) {
-            merged.set(cc.id, existing ? { ...existing, ...cc } : cc);
-          }
+      cloudConversationsRef.current = cloudConvs;
+      // Clear tombstones once Firestore confirms the conversation is gone from cloud
+      const cloudIdSet = new Set(cloudConvs.map((c) => c.id));
+      for (const deletedId of Array.from(deletedConvIdsRef.current)) {
+        if (
+          !cloudIdSet.has(deletedId) &&
+          !serverConversationsRef.current.some((c) => c.id === deletedId)
+        ) {
+          deletedConvIdsRef.current.delete(deletedId);
         }
-        return Array.from(merged.values()).sort((a, b) => {
-          if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-          return b.updatedAt.localeCompare(a.updatedAt);
-        });
-      });
+      }
+      syncMergedConversations();
     });
 
     return () => {
       unsubProjects();
       unsubConversations();
     };
-  }, [firebaseUid, userId]);
+  }, [firebaseUid, userId, syncMergedConversations, syncMergedProjects]);
 
   useEffect(() => {
     if (!userId) {
@@ -396,12 +471,37 @@ export function UserWorkspace({
     window.history.replaceState({}, '', cleanUrl);
   }, []);
 
-  // Redirect away from any studio section disabled via Admin kill-switches
+  // Sync AI Motion Video package permissions for signed-in user
   useEffect(() => {
-    if (section === 'images' && !canUseImages) setSection('chat');
-    else if (section === 'videos' && !canUseVideos) setSection('chat');
+    if (!user?.id) {
+      setMotionVideoAccess(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getMotionVideoConfig()
+      .then((cfg) => {
+        if (!cancelled) {
+          setMotionVideoAccess({
+            enabled: cfg.enabled,
+            planAllowed: cfg.planAllowed !== false,
+          });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setMotionVideoAccess(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, user?.planSlug, user?.role]);
+
+  // Redirect away from any studio section disabled via Admin kill-switches or Free plan limits
+  useEffect(() => {
+    if (section === 'images' && !canUseImages) setSection(isFreePlan ? 'subscription' : 'chat');
+    else if (section === 'videos' && !canUseVideos) setSection(isFreePlan ? 'subscription' : 'chat');
     else if (section === 'file' && !canUseFiles) setSection('chat');
-  }, [section, canUseImages, canUseVideos, canUseFiles]);
+  }, [section, canUseImages, canUseVideos, canUseFiles, isFreePlan]);
 
   useEffect(() => {
     if (!userId) return;
@@ -415,6 +515,7 @@ export function UserWorkspace({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        setConfirmDeleteConv(null);
         setAccountMenuOpen(false);
         setMobileMenuOpen(false);
         setCreatingProject(false);
@@ -480,10 +581,18 @@ export function UserWorkspace({
     setMobileMenuOpen(false);
   };
 
-  const handleConversationSynced = async (conversationId: string, newCreditsBalance?: number) => {
+  const handleConversationSynced = async (
+    conversationId: string,
+    newCreditsBalance?: number,
+    newQuotaStatus?: UserQuotaStatus
+  ) => {
     if (!user) return;
-    if (typeof newCreditsBalance === 'number') {
-      onUserUpdated({ ...user, creditsBalance: newCreditsBalance });
+    if (typeof newCreditsBalance === 'number' || newQuotaStatus) {
+      onUserUpdated({
+        ...user,
+        ...(typeof newCreditsBalance === 'number' ? { creditsBalance: newCreditsBalance } : {}),
+        ...(newQuotaStatus ? { quotaStatus: newQuotaStatus } : {}),
+      });
     }
     await loadConversations(searchQuery, activeProjectId);
     await loadProjects();
@@ -510,68 +619,138 @@ export function UserWorkspace({
     }
   };
 
+  const applyOptimisticConversationPatch = useCallback(
+    (id: string, patch: Partial<Conversation>) => {
+      const nowIso = new Date().toISOString();
+      serverConversationsRef.current = serverConversationsRef.current.map((c) =>
+        c.id === id ? { ...c, ...patch, updatedAt: nowIso } : c
+      );
+      cloudConversationsRef.current = cloudConversationsRef.current.map((c) =>
+        c.id === id ? { ...c, ...patch, updatedAt: nowIso } : c
+      );
+      syncMergedConversations();
+      setActiveConversation((prev) =>
+        prev && prev.id === id ? { ...prev, ...patch, updatedAt: nowIso } : prev
+      );
+    },
+    [syncMergedConversations]
+  );
+
   const handleRenameSubmit = async (id: string) => {
     const trimmed = renameDraft.trim();
     setRenamingId(null);
     if (!trimmed) return;
+    setHistoryError(null);
+    const existingConv = conversations.find((c) => c.id === id);
+    applyOptimisticConversationPatch(id, { title: trimmed });
+
+    let serverConv: Conversation | null = null;
     try {
       const res = await api.updateConversation(id, { title: trimmed });
-      await loadConversations(searchQuery, activeProjectId);
-      if (activeConversation?.id === id) {
-        setActiveConversation((prev) => (prev ? { ...prev, title: trimmed } : null));
-      }
-      if (firebaseUid && res.conversation) {
-        void upsertFirestoreConversation(firebaseUid, res.conversation).catch(() => {});
-      }
+      serverConv = res.conversation;
     } catch {
-      // Handled globally if 401; ignore transient mutation error
+      // Conversation may exist only in Firestore cloud sync; still persist there
     }
+
+    if (firebaseUid) {
+      const targetConv = serverConv || (existingConv ? { ...existingConv, title: trimmed } : null);
+      if (targetConv) {
+        void upsertFirestoreConversation(firebaseUid, targetConv).catch(() => {});
+      }
+    }
+    await loadConversations(searchQuery, activeProjectId);
   };
 
   const handleToggleSave = async (conv: Conversation) => {
+    setHistoryError(null);
+    const nextSaved = !conv.isSaved;
+    applyOptimisticConversationPatch(conv.id, { isSaved: nextSaved });
+
+    let serverConv: Conversation | null = null;
     try {
-      const updated = await api.updateConversation(conv.id, { isSaved: !conv.isSaved });
-      await loadConversations(searchQuery, activeProjectId);
-      if (activeConversation?.id === conv.id) {
-        setActiveConversation(updated.conversation);
-      }
-      if (firebaseUid && updated.conversation) {
-        void upsertFirestoreConversation(firebaseUid, updated.conversation).catch(() => {});
-      }
+      const updated = await api.updateConversation(conv.id, { isSaved: nextSaved });
+      serverConv = updated.conversation;
     } catch {
-      // Handled globally if 401
+      // Cloud-only conversation fallback
     }
+
+    if (firebaseUid) {
+      void upsertFirestoreConversation(
+        firebaseUid,
+        serverConv || { ...conv, isSaved: nextSaved }
+      ).catch(() => {});
+    }
+    await loadConversations(searchQuery, activeProjectId);
   };
 
   const handleTogglePin = async (conv: Conversation) => {
+    setHistoryError(null);
+    const nextPinned = !conv.isPinned;
+    applyOptimisticConversationPatch(conv.id, { isPinned: nextPinned });
+
+    let serverConv: Conversation | null = null;
     try {
-      const updated = await api.updateConversation(conv.id, { isPinned: !conv.isPinned });
-      await loadConversations(searchQuery, activeProjectId);
-      if (activeConversation?.id === conv.id) {
-        setActiveConversation(updated.conversation);
-      }
-      if (firebaseUid && updated.conversation) {
-        void upsertFirestoreConversation(firebaseUid, updated.conversation).catch(() => {});
-      }
+      const updated = await api.updateConversation(conv.id, { isPinned: nextPinned });
+      serverConv = updated.conversation;
     } catch {
-      // Handled globally if 401
+      // Cloud-only conversation fallback
     }
+
+    if (firebaseUid) {
+      void upsertFirestoreConversation(
+        firebaseUid,
+        serverConv || { ...conv, isPinned: nextPinned }
+      ).catch(() => {});
+    }
+    await loadConversations(searchQuery, activeProjectId);
   };
 
   const handleDeleteConversation = async (id: string) => {
+    if (deletingConvId === id) return;
+    setHistoryError(null);
+    setDeletingConvId(id);
+
+    // Tombstone & remove optimistically so neither SQLite reload nor Firestore snapshot resurrects it
+    deletedConvIdsRef.current.add(id);
+    serverConversationsRef.current = serverConversationsRef.current.filter((c) => c.id !== id);
+    cloudConversationsRef.current = cloudConversationsRef.current.filter((c) => c.id !== id);
+    syncMergedConversations();
+
+    if (activeConversation?.id === id) {
+      setActiveConversation(null);
+      setMessages([]);
+    }
+
     try {
-      await api.deleteConversation(id);
-      if (activeConversation?.id === id) {
-        setActiveConversation(null);
-        setMessages([]);
-      }
+      const tasks: Promise<unknown>[] = [api.deleteConversation(id)];
       if (firebaseUid) {
-        void deleteFirestoreConversation(firebaseUid, id).catch(() => {});
+        tasks.push(deleteFirestoreConversation(firebaseUid, id));
       }
+      const results = await Promise.allSettled(tasks);
+      const serverOk = results[0]?.status === 'fulfilled';
+      const cloudOk = !firebaseUid || (results[1]?.status === 'fulfilled' && results[1].value !== false);
+
+      if (!serverOk && !cloudOk) {
+        const reason =
+          results[0]?.status === 'rejected' && results[0].reason instanceof Error
+            ? results[0].reason.message
+            : 'Unable to delete chat history right now. Please try again.';
+        deletedConvIdsRef.current.delete(id);
+        setHistoryError(reason);
+        await loadConversations(searchQuery, activeProjectId);
+        return;
+      }
+
       await loadConversations(searchQuery, activeProjectId);
       await loadProjects();
-    } catch {
-      // Handled globally if 401
+    } catch (err) {
+      deletedConvIdsRef.current.delete(id);
+      setHistoryError(
+        err instanceof Error ? err.message : 'Unable to delete chat history right now.'
+      );
+      await loadConversations(searchQuery, activeProjectId);
+    } finally {
+      setDeletingConvId((curr) => (curr === id ? null : curr));
     }
   };
 
@@ -599,34 +778,42 @@ export function UserWorkspace({
   };
 
   const handleDeleteProject = async (id: string) => {
+    setHistoryError(null);
+    deletedProjectIdsRef.current.add(id);
+    serverProjectsRef.current = serverProjectsRef.current.filter((p) => p.id !== id);
+    cloudProjectsRef.current = cloudProjectsRef.current.filter((p) => p.id !== id);
+    syncMergedProjects();
+    if (activeProjectId === id) {
+      setActiveProjectId(null);
+    }
+
     try {
-      await api.deleteProject(id);
+      const tasks: Promise<unknown>[] = [api.deleteProject(id)];
       if (firebaseUid) {
-        void deleteFirestoreProject(firebaseUid, id).catch(() => {});
+        tasks.push(deleteFirestoreProject(firebaseUid, id));
       }
-      if (activeProjectId === id) {
-        setActiveProjectId(null);
-      }
+      await Promise.allSettled(tasks);
       await loadProjects();
       await loadConversations(searchQuery, activeProjectId === id ? null : activeProjectId);
     } catch {
-      // Handled globally if 401
+      deletedProjectIdsRef.current.delete(id);
+      await loadProjects();
     }
   };
 
   const handleSelectNav = (target: WorkspaceSection) => {
     if (isGuest && target !== 'chat' && target !== 'settings' && target !== 'subscription') {
       const featureLabels: Partial<Record<WorkspaceSection, string>> = {
-        images: 'Image Generation Studio',
-        videos: 'Video Generation Studio',
+        images: 'Media Studio (Images & Videos)',
+        videos: 'Media Studio (Images & Videos)',
+        'motion-video': 'AI Motion Video Studio',
         library: 'Conversation Library',
         writing: 'AI Writing mode',
-        coding: 'AI Coding mode',
-        file: 'File Assistant',
-        explore: 'Explore Models & Studios',
+        coding: 'Code Studio',
+        connectors: 'Connectors',
         subscription: 'Plans & Pricing',
         settings: 'Settings',
-        usage: 'Usage & Credits',
+        usage: 'Usage & Quotas',
         billing: 'Billing History',
         profile: 'Profile',
       };
@@ -704,14 +891,17 @@ export function UserWorkspace({
             </button>
             <div
               className={`flex items-center gap-0.5 shrink-0 transition-opacity ${
-                isSelected
+                isSelected || deletingConvId === conv.id
                   ? 'opacity-100'
-                  : 'opacity-40 active:opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-within:opacity-100'
+                  : 'opacity-75 active:opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-within:opacity-100'
               }`}
             >
               <button
                 type="button"
-                onClick={() => void handleTogglePin(conv)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handleTogglePin(conv);
+                }}
                 aria-label={conv.isPinned ? `Unpin ${conv.title}` : `Pin ${conv.title}`}
                 className="p-1.5 rounded-lg text-[#737373] hover:text-[#0D0D0D] dark:hover:text-white"
               >
@@ -719,7 +909,8 @@ export function UserWorkspace({
               </button>
               <button
                 type="button"
-                onClick={() => {
+                onClick={(e) => {
+                  e.stopPropagation();
                   setRenamingId(conv.id);
                   setRenameDraft(conv.title);
                 }}
@@ -730,11 +921,19 @@ export function UserWorkspace({
               </button>
               <button
                 type="button"
-                onClick={() => void handleDeleteConversation(conv.id)}
+                disabled={deletingConvId === conv.id}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setConfirmDeleteConv(conv);
+                }}
                 aria-label={`Delete ${conv.title}`}
-                className="p-1.5 rounded-lg text-[#737373] hover:text-red-500"
+                className="p-1.5 rounded-lg text-[#737373] hover:text-red-500 disabled:opacity-50"
               >
-                <Trash2 className="w-3.5 h-3.5" />
+                {deletingConvId === conv.id ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="w-3.5 h-3.5" />
+                )}
               </button>
             </div>
           </>
@@ -959,33 +1158,33 @@ export function UserWorkspace({
       {/* Scrollable Navigation + Projects + Pinned + Chats */}
       <div
         data-testid="sidebar-scroll-container"
-        className="flex-1 overflow-y-auto zelora-no-scrollbar scroll-smooth px-2.5 pb-24"
+        className="flex-1 min-h-0 overflow-y-auto zelora-no-scrollbar scroll-smooth px-2.5 pb-4"
       >
         <nav aria-label="Workspace navigation" className="space-y-0.5 pt-0.5">
-          {canUseImages &&
+          {(canUseImages || canUseVideos) &&
             sidebarNavButton(
-              'images',
-              'Images',
-              ImageIcon,
-              () => handleSelectNav('images'),
-              section === 'images',
+              canUseImages ? 'images' : 'videos',
+              'Media Studio',
+              Sparkles,
+              () => handleSelectNav(canUseImages ? 'images' : 'videos'),
+              section === 'images' || section === 'videos',
               false
             )}
-          {canUseVideos &&
+          {isMotionVideoEnabled &&
             sidebarNavButton(
-              'videos',
-              'Videos',
-              Clapperboard,
-              () => handleSelectNav('videos'),
-              section === 'videos',
-              false
+              'motion-video',
+              'AI Motion Video Studio',
+              Film,
+              () => handleSelectNav('motion-video'),
+              section === 'motion-video',
+              Boolean(user) && !canUseMotionVideo
             )}
           {sidebarNavButton(
-            'library',
-            'Library',
-            Library,
-            () => handleSelectNav('library'),
-            section === 'library',
+            'coding',
+            'Code Studio',
+            Code2,
+            () => handleSelectNav('coding'),
+            section === 'coding',
             false
           )}
           {sidebarNavButton(
@@ -997,22 +1196,21 @@ export function UserWorkspace({
             false
           )}
           {sidebarNavButton(
-            'coding',
-            'AI Coding',
-            Code2,
-            () => handleSelectNav('coding'),
-            section === 'coding',
+            'connectors',
+            'Connectors',
+            Plug,
+            () => handleSelectNav('connectors'),
+            section === 'connectors',
             false
           )}
-          {canUseFiles &&
-            sidebarNavButton(
-              'file',
-              'File Assistant',
-              FileText,
-              () => handleSelectNav('file'),
-              section === 'file',
-              false
-            )}
+          {sidebarNavButton(
+            'library',
+            'Library',
+            Library,
+            () => handleSelectNav('library'),
+            section === 'library',
+            false
+          )}
           {sidebarNavButton(
             'explore',
             'Explore',
@@ -1023,104 +1221,163 @@ export function UserWorkspace({
           )}
         </nav>
 
-        {/* Projects Section */}
+        {/* Responsive Collapsible Projects Section */}
         <div className="mt-4">
-          <div className="px-3 pb-1 flex items-center justify-between">
-            <span className="text-[12.5px] font-medium text-[#6B6B6B] dark:text-[#9A9A9A]">
-              Projects
-            </span>
+          <div className="px-2 pb-1 flex items-center justify-between gap-1">
             <button
               type="button"
-              onClick={() => setCreatingProject((prev) => !prev)}
-              aria-label="New project"
-              className="p-1 rounded-lg text-[#737373] hover:text-[#0D0D0D] dark:hover:text-white transition-colors"
+              onClick={() => setProjectsOpen((prev) => !prev)}
+              aria-expanded={projectsOpen}
+              className="flex-1 min-w-0 inline-flex items-center gap-1.5 px-1.5 py-1 rounded-lg text-[12.5px] font-medium text-[#6B6B6B] dark:text-[#9A9A9A] hover:text-[#0D0D0D] dark:hover:text-white hover:bg-[#EFEFEF]/60 dark:hover:bg-[#262626]/70 transition-colors text-left"
             >
-              <FolderPlus className="w-3.5 h-3.5" />
+              <ChevronDown
+                className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
+                  projectsOpen ? '' : '-rotate-90'
+                }`}
+              />
+              <span className="truncate">Projects</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setProjectsOpen(true);
+                setCreatingProject((prev) => {
+                  if (prev) setNewProjectName('');
+                  return !prev;
+                });
+              }}
+              aria-label={creatingProject ? 'Close new project form' : 'New project'}
+              aria-expanded={creatingProject}
+              className="p-1.5 rounded-lg text-[#737373] hover:text-[#0D0D0D] dark:hover:text-white hover:bg-[#EFEFEF] dark:hover:bg-[#262626] transition-colors shrink-0"
+            >
+              {creatingProject ? (
+                <X className="w-3.5 h-3.5" />
+              ) : (
+                <FolderPlus className="w-3.5 h-3.5" />
+              )}
             </button>
           </div>
 
           <AnimatePresence initial={false}>
-            {creatingProject && (
-              <motion.form
-                key="sidebar-create-project"
+            {projectsOpen && (
+              <motion.div
+                key="sidebar-projects-body"
                 variants={expandCollapseVariants}
                 initial="initial"
                 animate="animate"
                 exit="exit"
-                onSubmit={handleCreateProject}
-                className="px-2 pb-2"
               >
-                <input
-                  type="text"
-                  autoFocus
-                  value={newProjectName}
-                  onChange={(e) => setNewProjectName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape') {
-                      setCreatingProject(false);
-                      setNewProjectName('');
-                    }
-                  }}
-                  placeholder="Project name..."
-                  aria-label="New project name"
-                  className="w-full px-3 py-1.5 rounded-xl text-[16px] sm:text-xs bg-[#F7F7F7] dark:bg-[#212121] border border-[#D4D4D8] dark:border-[#3A3A3A] text-[#0D0D0D] dark:text-[#ECECEC] focus:outline-none focus:border-[#0D0D0D] dark:focus:border-white transition-colors"
-                />
-              </motion.form>
+                <AnimatePresence initial={false}>
+                  {creatingProject && (
+                    <motion.form
+                      key="sidebar-create-project"
+                      variants={expandCollapseVariants}
+                      initial="initial"
+                      animate="animate"
+                      exit="exit"
+                      onSubmit={handleCreateProject}
+                      className="px-2 pb-2"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          autoFocus
+                          value={newProjectName}
+                          onChange={(e) => setNewProjectName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              setCreatingProject(false);
+                              setNewProjectName('');
+                            }
+                          }}
+                          placeholder="Project name..."
+                          aria-label="New project name"
+                          className="min-w-0 flex-1 px-3 py-1.5 rounded-xl text-[14px] sm:text-xs bg-[#F7F7F7] dark:bg-[#212121] border border-[#D4D4D8] dark:border-[#3A3A3A] text-[#0D0D0D] dark:text-[#ECECEC] focus:outline-none focus:border-[#0D0D0D] dark:focus:border-white transition-colors"
+                        />
+                        <button
+                          type="submit"
+                          aria-label="Save project"
+                          disabled={!newProjectName.trim()}
+                          className="w-7 h-7 rounded-lg inline-flex items-center justify-center bg-[#0D0D0D] text-white dark:bg-white dark:text-[#0D0D0D] disabled:opacity-40 shrink-0"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCreatingProject(false);
+                            setNewProjectName('');
+                          }}
+                          aria-label="Cancel new project"
+                          className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-[#737373] hover:text-[#0D0D0D] dark:hover:text-white hover:bg-[#EFEFEF] dark:hover:bg-[#262626] shrink-0"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </motion.form>
+                  )}
+                </AnimatePresence>
+
+                {projects.length > 0 ? (
+                  <div className="space-y-0.5">
+                    {projects.map((proj) => {
+                      const isSelected = activeProjectId === proj.id;
+                      return (
+                        <div
+                          key={proj.id}
+                          className={`group flex items-center gap-1 rounded-xl px-3 min-h-[38px] lg:min-h-[36px] py-1.5 text-[14px] lg:text-[13.5px] transition-colors ${
+                            isSelected
+                              ? 'bg-[#EFEFEF] dark:bg-[#2A2A2A] text-[#0D0D0D] dark:text-white font-medium'
+                              : 'text-[#1F1F1F] dark:text-[#E5E5E5] hover:bg-[#EFEFEF] dark:hover:bg-[#262626]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextId = isSelected ? null : proj.id;
+                              setActiveProjectId(nextId);
+                              if (nextId) {
+                                setActiveConversation(null);
+                                setMessages([]);
+                                setSection('chat');
+                              }
+                              setMobileMenuOpen(false);
+                            }}
+                            className="flex-1 min-w-0 flex items-center gap-3 text-left"
+                          >
+                            <Folder className="w-[17px] h-[17px] shrink-0 text-[#404040] dark:text-[#A1A1AA] stroke-[1.75]" />
+                            <span className="truncate">{proj.name}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteProject(proj.id)}
+                            aria-label={`Delete project ${proj.name}`}
+                            className="opacity-70 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100 p-1.5 text-[#737373] hover:text-red-500 shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreatingProject((prev) => {
+                        if (prev) setNewProjectName('');
+                        return !prev;
+                      });
+                    }}
+                    className="w-full min-h-[38px] lg:min-h-[36px] flex items-center gap-3 px-3 py-1.5 rounded-xl text-[14px] lg:text-[13.5px] text-[#404040] dark:text-[#B4B4B8] hover:bg-[#EFEFEF] dark:hover:bg-[#262626] transition-colors"
+                  >
+                    <Folder className="w-[17px] h-[17px] shrink-0 stroke-[1.75]" />
+                    <span>{creatingProject ? 'Close project input' : 'New project'}</span>
+                  </button>
+                )}
+              </motion.div>
             )}
           </AnimatePresence>
-
-          {projects.length > 0 ? (
-            <div className="space-y-0.5">
-              {projects.map((proj) => {
-                const isSelected = activeProjectId === proj.id;
-                return (
-                  <div
-                    key={proj.id}
-                    className={`group flex items-center gap-1 rounded-xl px-3 min-h-[38px] lg:min-h-[36px] py-1.5 text-[14px] lg:text-[13.5px] transition-colors ${
-                      isSelected
-                        ? 'bg-[#EFEFEF] dark:bg-[#2A2A2A] text-[#0D0D0D] dark:text-white font-medium'
-                        : 'text-[#1F1F1F] dark:text-[#E5E5E5] hover:bg-[#EFEFEF] dark:hover:bg-[#262626]'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const nextId = isSelected ? null : proj.id;
-                        setActiveProjectId(nextId);
-                        if (nextId) {
-                          setActiveConversation(null);
-                          setMessages([]);
-                          setSection('chat');
-                        }
-                        setMobileMenuOpen(false);
-                      }}
-                      className="flex-1 min-w-0 flex items-center gap-3 text-left"
-                    >
-                      <Folder className="w-[17px] h-[17px] shrink-0 text-[#404040] dark:text-[#A1A1AA] stroke-[1.75]" />
-                      <span className="truncate">{proj.name}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleDeleteProject(proj.id)}
-                      aria-label={`Delete project ${proj.name}`}
-                      className="opacity-70 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100 p-1.5 text-[#737373] hover:text-red-500 shrink-0"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setCreatingProject(true)}
-              className="w-full min-h-[38px] lg:min-h-[36px] flex items-center gap-3 px-3 py-1.5 rounded-xl text-[14px] lg:text-[13.5px] text-[#404040] dark:text-[#B4B4B8] hover:bg-[#EFEFEF] dark:hover:bg-[#262626] transition-colors"
-            >
-              <Folder className="w-[17px] h-[17px] shrink-0 stroke-[1.75]" />
-              <span>New project</span>
-            </button>
-          )}
         </div>
 
         {/* Pinned Section with chat-bubble icons matching reference */}
@@ -1152,6 +1409,23 @@ export function UserWorkspace({
             )}
           </div>
 
+          {historyError && (
+            <div
+              role="alert"
+              className="mx-2 mb-2 px-2.5 py-2 rounded-xl border border-red-200 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 text-[11.5px] text-red-700 dark:text-red-300 flex items-center justify-between gap-2"
+            >
+              <span className="leading-snug">{historyError}</span>
+              <button
+                type="button"
+                onClick={() => setHistoryError(null)}
+                aria-label="Dismiss error"
+                className="p-0.5 rounded hover:bg-red-100 dark:hover:bg-red-500/20 shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {recentConversations.length > 0 ? (
             <div className="space-y-0.5">
               {recentConversations.map((conv) => renderConversationRow(conv, false))}
@@ -1162,9 +1436,9 @@ export function UserWorkspace({
         </div>
       </div>
 
-      {/* Bottom Floating Bar: soft bottom fade + matched-height compact Royal-Blue Chat Pill & Circular Avatar */}
-      <div className="pointer-events-none absolute bottom-0 left-0 right-0 px-4 pt-10 pb-[max(0.875rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-white via-white/95 via-60% to-transparent lg:from-[#F9F9F9] lg:via-[#F9F9F9]/95 dark:from-[#171717] dark:via-[#171717]/95">
-        <div className="pointer-events-auto relative flex items-center justify-between gap-2.5">
+      {/* Bottom Sticky Footer Bar: compact Royal-Blue Chat Pill & Circular Avatar without occluding scroll items */}
+      <div className="relative shrink-0 px-4 pt-2.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] border-t border-[#EBEBEB]/80 dark:border-[#242424] bg-white lg:bg-[#F9F9F9] dark:bg-[#171717]">
+        <div className="relative flex items-center justify-between gap-2.5">
           {/* Upward Account Popover Menu */}
           <AnimatePresence>
             {accountMenuOpen && (
@@ -1180,8 +1454,10 @@ export function UserWorkspace({
                   <p className="text-[13px] font-semibold text-[#0D0D0D] dark:text-white truncate">
                     {user.name}
                   </p>
-                  <p className="text-[11.5px] text-[#6B6B6B] dark:text-[#A1A1AA] truncate">
-                    {user.planName} · {user.creditsBalance.toLocaleString()} credits
+                  <p className="text-[11.5px] text-[#6B6B6B] dark:text-[#A1A1AA] truncate tabular-nums">
+                    {user.quotaStatus
+                      ? `${user.planName} · ${user.quotaStatus.dailyChatRemaining}/${user.quotaStatus.dailyChatLimit} chats today`
+                      : user.planName}
                   </p>
                 </div>
                 {!isPremiumUser && (
@@ -1200,7 +1476,7 @@ export function UserWorkspace({
                   className="w-full min-h-[40px] flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs text-[#1F1F1F] dark:text-[#ECECEC] hover:bg-[#F2F2F2] dark:hover:bg-[#333333] transition-colors"
                 >
                   <BarChart3 className="w-4 h-4 text-[#5C5C5C] dark:text-[#A1A1AA]" />
-                  <span>Usage &amp; Credits</span>
+                  <span>Usage &amp; Quotas</span>
                 </button>
                 <button
                   type="button"
@@ -1504,23 +1780,34 @@ export function UserWorkspace({
                   fileUploadEnabled={canUseFiles}
                   imageStudioEnabled={canUseImages}
                   videoStudioEnabled={canUseVideos}
+                  motionVideoEnabled={isGuest || canUseMotionVideo}
                   guestChatEnabled={canUseGuestChat}
                   providerFamilyVisibility={runtimeConfig?.providerFamilyVisibility}
+                  providerFamilyBranding={runtimeConfig?.providerFamilyBranding}
                   initialDraft={sharedDraft}
                   onInitialDraftConsumed={() => setSharedDraft(null)}
                 />
               )}
 
-          {section === 'images' && (
+          {(section === 'images' || section === 'videos') && (
             <div className="flex-1 min-h-0 flex flex-col">
-              {secondaryHeader('Images')}
+              {secondaryHeader('Media Studio')}
               <div className="flex-1 min-h-0">
                 <Suspense fallback={LazyViewFallback}>
-                  <ImageStudio
+                  <FlowStudio
+                    activeTab={section === 'videos' ? 'videos' : 'images'}
+                    onTabChange={(tab) => setSection(tab)}
+                    imageEnabled={canUseImages}
+                    videoEnabled={canUseVideos}
                     user={user}
                     models={models}
-                    onCreditsUpdated={(bal) =>
-                      user && onUserUpdated({ ...user, creditsBalance: bal })
+                    onCreditsUpdated={(bal, qs) =>
+                      user &&
+                      onUserUpdated({
+                        ...user,
+                        creditsBalance: bal,
+                        ...(qs ? { quotaStatus: qs } : {}),
+                      })
                     }
                     onOpenUpgrade={() => setSection('subscription')}
                     onOpenAuth={onOpenAuth}
@@ -1530,22 +1817,30 @@ export function UserWorkspace({
             </div>
           )}
 
-          {section === 'videos' && (
+          {section === 'motion-video' && user && (
             <div className="flex-1 min-h-0 flex flex-col">
-              {secondaryHeader('Videos')}
+              {secondaryHeader('AI Motion Video Studio')}
               <div className="flex-1 min-h-0">
                 <Suspense fallback={LazyViewFallback}>
-                  <VideoStudio
-                    user={user}
-                    models={models}
-                    onCreditsUpdated={(bal) =>
-                      user && onUserUpdated({ ...user, creditsBalance: bal })
-                    }
+                  <MotionVideoStudio
+                    initialAllowed={canUseMotionVideo}
                     onOpenUpgrade={() => setSection('subscription')}
-                    onOpenAuth={onOpenAuth}
+                    onBack={() => setSection('chat')}
                   />
                 </Suspense>
               </div>
+            </div>
+          )}
+
+          {section === 'connectors' && user && (
+            <div className="flex-1 min-h-0 flex flex-col">
+              <Suspense fallback={LazyViewFallback}>
+                <ConnectorsDirectoryView
+                  user={user}
+                  onBack={() => setSection('chat')}
+                  onOpenUpgrade={() => setSection('subscription')}
+                />
+              </Suspense>
             </div>
           )}
 
@@ -1621,7 +1916,8 @@ export function UserWorkspace({
                               {c.title}
                             </p>
                             <p className="mt-1 text-xs text-[#6B6B6B] dark:text-[#A1A1AA] font-mono tabular-nums">
-                              {c.mode} · {c.messageCount ?? 0} messages · Updated{' '}
+                              {c.mode} · {c.messageCount ?? 0}{' '}
+                              {(c.messageCount ?? 0) === 1 ? 'message' : 'messages'} · Updated{' '}
                               {new Date(c.updatedAt).toLocaleString()}
                             </p>
                           </button>
@@ -1652,11 +1948,19 @@ export function UserWorkspace({
                             </button>
                             <button
                               type="button"
-                              onClick={() => void handleDeleteConversation(c.id)}
+                              disabled={deletingConvId === c.id}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setConfirmDeleteConv(c);
+                              }}
                               aria-label={`Delete ${c.title}`}
-                              className="p-2 rounded-lg border border-[#E5E5E5] dark:border-[#383838] text-[#737373] hover:text-red-500 transition-colors"
+                              className="p-2 rounded-lg border border-[#E5E5E5] dark:border-[#383838] text-[#737373] hover:text-red-500 transition-colors disabled:opacity-50"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              {deletingConvId === c.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Trash2 className="w-3.5 h-3.5" />
+                              )}
                             </button>
                           </div>
                         </div>
@@ -1694,41 +1998,61 @@ export function UserWorkspace({
                   </div>
 
                   {/* Quick Studio Launchers */}
-                  {(canUseImages || canUseVideos) && (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      {canUseImages && (
-                        <button
-                          type="button"
-                          onClick={() => setSection('images')}
-                          className="zelora-interactive-card text-left rounded-3xl border border-[#E5E5E5] dark:border-[#323232] bg-[#FAFAFA] dark:bg-[#1B1B1B] hover:border-[#0D0D0D] dark:hover:border-white hover:shadow-md p-6"
-                        >
-                          <ImageIcon className="w-6 h-6 text-[#0D0D0D] dark:text-white" />
-                          <h2 className="mt-3 font-display text-lg font-semibold text-[#0D0D0D] dark:text-white">
-                            Image Generation Studio
-                          </h2>
-                          <p className="mt-1 text-xs text-[#6B6B6B] dark:text-[#A1A1AA] leading-relaxed">
-                            Generate illustrations, editorial shots, and product visuals across 5 aspect ratios.
-                          </p>
-                        </button>
-                      )}
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {(canUseImages || canUseVideos) && (
+                      <button
+                        type="button"
+                        onClick={() => setSection(canUseImages ? 'images' : 'videos')}
+                        className="zelora-interactive-card text-left rounded-3xl border border-[#E5E5E5] dark:border-[#323232] bg-[#FAFAFA] dark:bg-[#1B1B1B] hover:border-[#0D0D0D] dark:hover:border-white hover:shadow-md p-6"
+                      >
+                        <Sparkles className="w-6 h-6 text-[#4F6BFF]" />
+                        <h2 className="mt-3 font-display text-lg font-semibold text-[#0D0D0D] dark:text-white">
+                          Media Studio (Images &amp; Videos)
+                        </h2>
+                        <p className="mt-1 text-xs text-[#6B6B6B] dark:text-[#A1A1AA] leading-relaxed">
+                          Generate high-res artwork, animate images into cinematic clips, and manage visuals in one unified Media Studio.
+                        </p>
+                      </button>
+                    )}
 
-                      {canUseVideos && (
-                        <button
-                          type="button"
-                          onClick={() => setSection('videos')}
-                          className="zelora-interactive-card text-left rounded-3xl border border-[#E5E5E5] dark:border-[#323232] bg-[#FAFAFA] dark:bg-[#1B1B1B] hover:border-[#0D0D0D] dark:hover:border-white hover:shadow-md p-6"
-                        >
-                          <Clapperboard className="w-6 h-6 text-[#0D0D0D] dark:text-white" />
-                          <h2 className="mt-3 font-display text-lg font-semibold text-[#0D0D0D] dark:text-white">
-                            Video Generation Studio
-                          </h2>
-                          <p className="mt-1 text-xs text-[#6B6B6B] dark:text-[#A1A1AA] leading-relaxed">
-                            Render text-to-video scenes, animate reference images, and extend generated clips up to 15s.
-                          </p>
-                        </button>
-                      )}
-                    </div>
-                  )}
+                    {isMotionVideoEnabled && (
+                      <button
+                        type="button"
+                        onClick={() => handleSelectNav('motion-video')}
+                        className="zelora-interactive-card text-left rounded-3xl border border-[#E5E5E5] dark:border-[#323232] bg-[#FAFAFA] dark:bg-[#1B1B1B] hover:border-[#0D0D0D] dark:hover:border-white hover:shadow-md p-6"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <Film className="w-6 h-6 text-[#0D0D0D] dark:text-white" />
+                          {Boolean(user) && !canUseMotionVideo && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#6B6B6B] dark:text-[#A1A1AA]">
+                              <Lock className="w-3.5 h-3.5" />
+                              <span>Pro+</span>
+                            </span>
+                          )}
+                        </div>
+                        <h2 className="mt-3 font-display text-lg font-semibold text-[#0D0D0D] dark:text-white">
+                          AI Motion Video Studio
+                        </h2>
+                        <p className="mt-1 text-xs text-[#6B6B6B] dark:text-[#A1A1AA] leading-relaxed">
+                          Generate scene-by-scene storyboards, revise scenes interactively, preview smooth HTML5 motion graphics, and export MP4.
+                        </p>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => handleSelectNav('coding')}
+                      className="zelora-interactive-card text-left rounded-3xl border border-[#E5E5E5] dark:border-[#323232] bg-[#FAFAFA] dark:bg-[#1B1B1B] hover:border-[#0D0D0D] dark:hover:border-white hover:shadow-md p-6"
+                    >
+                      <Code2 className="w-6 h-6 text-[#0D0D0D] dark:text-white" />
+                      <h2 className="mt-3 font-display text-lg font-semibold text-[#0D0D0D] dark:text-white">
+                        Code Studio (Autonomous App Builder)
+                      </h2>
+                      <p className="mt-1 text-xs text-[#6B6B6B] dark:text-[#A1A1AA] leading-relaxed">
+                        Build full interactive React &amp; Next.js apps with Trio Agent, auto-verified localhost previews, and one-click code export.
+                      </p>
+                    </button>
+                  </div>
 
                   {/* Model Directory */}
                   <div>
@@ -1764,8 +2088,16 @@ export function UserWorkspace({
                             type="button"
                             onClick={() => {
                               if (m.capabilities.includes('video')) {
+                                if (!canUseVideos) {
+                                  setSection('subscription');
+                                  return;
+                                }
                                 setSection('videos');
                               } else if (m.capabilities.includes('image')) {
+                                if (!canUseImages) {
+                                  setSection('subscription');
+                                  return;
+                                }
                                 setSection('images');
                               } else {
                                 setSelectedModelId(m.id);
@@ -1775,9 +2107,13 @@ export function UserWorkspace({
                             className="w-full py-2 px-3 rounded-full border border-[#DCDCDC] dark:border-[#3A3A3A] text-xs font-medium text-[#0D0D0D] dark:text-white hover:bg-[#F3F3F3] dark:hover:bg-[#2A2A2A] transition-colors"
                           >
                             {m.capabilities.includes('video')
-                              ? 'Open Video Studio'
+                              ? canUseVideos
+                                ? 'Open Video Studio'
+                                : 'Upgrade for Media Studio'
                               : m.capabilities.includes('image')
-                              ? 'Open Image Studio'
+                              ? canUseImages
+                                ? 'Open Image Studio'
+                                : 'Upgrade for Media Studio'
                               : 'Start chat'}
                           </button>
                         </motion.div>
@@ -1791,7 +2127,7 @@ export function UserWorkspace({
 
           {section === 'usage' && user && (
             <div className="flex-1 min-h-0 flex flex-col">
-              {secondaryHeader('Usage & Credits')}
+              {secondaryHeader('Usage & Quotas')}
               <div className="flex-1 min-h-0">
                 <Suspense fallback={LazyViewFallback}>
                   <UsageCreditsView user={user} onUserUpdated={onUserUpdated} />
@@ -1850,7 +2186,7 @@ export function UserWorkspace({
                               : 'text-[#6B6B6B] dark:text-[#A1A1AA]'
                           }`}
                         >
-                          Yearly (Save 20%)
+                          Yearly (20% Off)
                         </button>
                       </div>
                     </div>
@@ -1874,13 +2210,12 @@ export function UserWorkspace({
                       </div>
                     )}
 
-                    <motion.div
-                      variants={staggerContainerVariants}
-                      initial="initial"
-                      animate="animate"
-                      className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5"
-                    >
-                      {publicPlans.map((plan) => {
+                    {(() => {
+                      const guestStudentPlans = publicPlans.filter((p) => p.tierLevel <= 2);
+                      const guestProPlans = publicPlans.filter((p) => p.tierLevel >= 3);
+                      const splitPublic = guestStudentPlans.length > 0 && guestProPlans.length > 0;
+
+                      const renderPublicCard = (plan: SubscriptionPlanRecord) => {
                         const pricing = calculatePlanEffectivePricing(plan, activePromo);
                         const effectiveCycleUsd =
                           publicBillingCycle === 'yearly'
@@ -1894,90 +2229,176 @@ export function UserWorkspace({
                           publicBillingCycle === 'yearly'
                             ? pricing.yearlyEffectiveUsd / 12
                             : pricing.monthlyEffectiveUsd;
-                        const originalMonthlyEquivalent =
-                          publicBillingCycle === 'yearly'
-                            ? pricing.yearlyOriginalUsd / 12
-                            : pricing.monthlyOriginalUsd;
                         const bdtTotal =
                           effectiveCycleUsd > 0
                             ? calculateManualBdtAmount(effectiveCycleUsd, publicBdtRate)
                             : 0;
+                        const bdtMonthly =
+                          effectiveMonthlyEquivalent > 0
+                            ? calculateManualBdtAmount(effectiveMonthlyEquivalent, publicBdtRate)
+                            : 0;
+                        const isPopular =
+                          plan.slug === 'student-pro' || plan.slug === 'pro' || plan.tierLevel === 2;
+                        const categoryLabel =
+                          plan.tierLevel === 0
+                            ? 'Free Tier'
+                            : plan.tierLevel === 1
+                              ? 'Starter · Everyday AI'
+                              : plan.tierLevel === 2
+                                ? 'Pro · Most Popular'
+                                : plan.tierLevel === 3
+                                  ? 'Business · Pro Trio AI'
+                                  : 'Agency · Flagship Trio';
 
                         return (
-                        <motion.div
-                          key={plan.id}
-                          variants={staggerItemVariants}
-                          className={`zelora-interactive-card rounded-3xl border p-6 flex flex-col justify-between ${
-                            plan.slug === 'pro'
-                              ? 'border-[#0D0D0D] dark:border-white bg-[#FAFAFA] dark:bg-[#1A1A1A] hover:shadow-md'
-                              : 'border-[#E5E5E5] dark:border-[#323232] bg-white dark:bg-[#212121] hover:shadow-sm'
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-start justify-between gap-2">
-                              <h2 className="font-display text-lg font-bold text-[#0D0D0D] dark:text-white">
-                                {plan.name}
-                              </h2>
-                              {activeDiscountPct > 0 && pricing.badgeText && (
-                                <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-mono font-semibold shrink-0">
-                                  {pricing.badgeText}
-                                </span>
-                              )}
-                            </div>
-                            <p className="mt-1 text-xs text-[#6B6B6B] dark:text-[#A1A1AA]">
-                              {plan.targetAudience}
-                            </p>
-                            <div className="mt-5 flex items-baseline gap-1.5 flex-wrap">
-                              <span className="font-display text-3xl font-bold tabular-nums text-[#0D0D0D] dark:text-white">
-                                ${formatUsdPrice(effectiveMonthlyEquivalent)}
-                              </span>
-                              <span className="text-xs text-[#6B6B6B] dark:text-[#A1A1AA]">/mo</span>
-                              {activeDiscountPct > 0 && (
-                                <span className="font-mono text-xs line-through text-[#8E8E93] tabular-nums">
-                                  ${formatUsdPrice(originalMonthlyEquivalent)}/mo
-                                </span>
-                              )}
-                            </div>
-                            {bdtTotal > 0 && (
-                              <p className="mt-0.5 text-[11px] font-mono text-[#E2136E] dark:text-[#FF5C9E] tabular-nums">
-                                ≈ ৳{bdtTotal.toLocaleString()} BDT/
-                                {publicBillingCycle === 'yearly' ? 'yr' : 'mo'}
-                              </p>
-                            )}
-                            <p className="mt-1 text-xs font-mono tabular-nums text-[#5C5C5C] dark:text-[#B4B4B4]">
-                              {plan.monthlyCredits.toLocaleString()} credits/mo ·{' '}
-                              {plan.dailyRequestLimit} req/day
-                            </p>
-                            <ul className="mt-5 space-y-2.5 text-xs text-[#3D3D3D] dark:text-[#D4D4D8]">
-                              {plan.features.map((feat, i) => (
-                                <li key={i} className="flex items-start gap-2">
-                                  <Check className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#0D0D0D] dark:text-white" />
-                                  <span>{feat}</span>
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onOpenAuth(
-                                'register',
-                                `Create a free account to get started with the ${plan.name} plan.`
-                              )
-                            }
-                            className={`mt-6 w-full py-2.5 px-4 rounded-full text-xs font-semibold transition-colors ${
-                              plan.slug === 'pro'
-                                ? 'bg-[#0D0D0D] text-white hover:bg-[#262626] dark:bg-white dark:text-[#0D0D0D]'
-                                : 'border border-[#D9D9D9] dark:border-[#424242] text-[#0D0D0D] dark:text-white hover:bg-[#F5F5F5] dark:hover:bg-[#2F2F2F]'
+                          <motion.div
+                            key={plan.id}
+                            variants={staggerItemVariants}
+                            className={`zelora-interactive-card rounded-2xl border p-6 flex flex-col justify-between ${
+                              isPopular
+                                ? 'border-[#4F6BFF] bg-[#4F6BFF]/[0.03] dark:bg-[#4F6BFF]/[0.08] ring-1 ring-[#4F6BFF]/25 shadow-md'
+                                : 'border-[#E5E5E5] dark:border-[#323232] bg-white dark:bg-[#212121] hover:shadow-sm'
                             }`}
                           >
-                            {plan.monthlyPriceUsd === 0 ? 'Start for free' : `Choose ${plan.name}`}
-                          </button>
-                        </motion.div>
+                            <div>
+                              <div className="flex items-start justify-between gap-2">
+                                <div>
+                                  <p className="text-[11px] font-semibold uppercase tracking-wide text-[#4F6BFF] dark:text-[#8BA1FF]">
+                                    {categoryLabel}
+                                  </p>
+                                  <h2 className="mt-0.5 font-display text-lg font-bold text-[#0D0D0D] dark:text-white">
+                                    {plan.name}
+                                  </h2>
+                                </div>
+                                {activeDiscountPct > 0 && pricing.badgeText && (
+                                  <span className="text-[10.5px] font-mono font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
+                                    {pricing.badgeText}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="mt-1 text-xs text-[#6B6B6B] dark:text-[#A1A1AA]">
+                                {plan.targetAudience}
+                              </p>
+                              <div className="mt-4 pt-4 border-t border-[#EFEFEF] dark:border-[#2F2F2F]">
+                                {effectiveCycleUsd <= 0 ? (
+                                  <div className="flex items-baseline gap-1.5">
+                                    <span className="font-display text-3xl font-bold tabular-nums text-[#0D0D0D] dark:text-white">
+                                      ৳0
+                                    </span>
+                                    <span className="text-xs text-[#6B6B6B] dark:text-[#A1A1AA]">
+                                      Free forever
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <>
+                                    <div className="flex items-baseline gap-1.5 flex-wrap">
+                                      <span className="font-display text-3xl font-bold tabular-nums text-[#0D0D0D] dark:text-white">
+                                        ৳
+                                        {(publicBillingCycle === 'yearly'
+                                          ? bdtMonthly
+                                          : bdtTotal
+                                        ).toLocaleString()}
+                                      </span>
+                                      <span className="text-xs text-[#6B6B6B] dark:text-[#A1A1AA]">
+                                        /mo
+                                      </span>
+                                    </div>
+                                    <p className="mt-0.5 text-[11px] font-mono text-[#6B6B6B] dark:text-[#A1A1AA] tabular-nums">
+                                      ${formatUsdPrice(effectiveMonthlyEquivalent)} USD/mo
+                                      {publicBillingCycle === 'yearly' &&
+                                        ` · ৳${bdtTotal.toLocaleString()}/yr`}
+                                    </p>
+                                  </>
+                                )}
+                              </div>
+                              {(() => {
+                                const q = parsePlanQuotaLimits(
+                                  plan.quotaLimits,
+                                  plan.slug,
+                                  plan.tierLevel
+                                );
+                                return (
+                                  <p className="mt-2.5 text-xs font-mono tabular-nums text-[#5C5C5C] dark:text-[#B4B4B4]">
+                                    {getPlanTotalDailyChat(q).toLocaleString()} chats/day ·{' '}
+                                    {getPlanTotalWeeklyChat(q).toLocaleString()}/wk reset ·{' '}
+                                    {q.monthlyImages.toLocaleString()} images/mo
+                                    {q.monthlyVideos > 0 ? ` · ${q.monthlyVideos.toLocaleString()} videos/mo` : ''}
+                                  </p>
+                                );
+                              })()}
+                              <ul className="mt-4 space-y-2.5 text-xs text-[#3D3D3D] dark:text-[#D4D4D8]">
+                                {plan.features.map((feat, i) => (
+                                  <li key={i} className="flex items-start gap-2">
+                                    <Check className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#4F6BFF]" />
+                                    <span>{feat}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenAuth(
+                                  'register',
+                                  `Sign in or create an account to purchase ${plan.name}.`
+                                )
+                              }
+                              className={`mt-6 w-full min-h-[44px] py-2.5 px-4 rounded-xl text-xs font-semibold transition-colors ${
+                                isPopular
+                                  ? 'bg-[#4F6BFF] text-white hover:bg-[#3E58E8]'
+                                  : plan.monthlyPriceUsd === 0
+                                    ? 'border border-[#D9D9D9] dark:border-[#424242] text-[#0D0D0D] dark:text-white hover:bg-[#F5F5F5] dark:hover:bg-[#2F2F2F]'
+                                    : 'bg-[#0D0D0D] text-white hover:bg-[#262626] dark:bg-white dark:text-[#0D0D0D] dark:hover:bg-slate-200'
+                              }`}
+                            >
+                              {plan.monthlyPriceUsd === 0
+                                ? 'Start for Free'
+                                : `Purchase ${plan.name} · ৳${bdtTotal.toLocaleString()}`}
+                            </button>
+                          </motion.div>
                         );
-                      })}
-                    </motion.div>
+                      };
+
+                      if (!splitPublic) {
+                        return (
+                          <motion.div
+                            variants={staggerContainerVariants}
+                            initial="initial"
+                            animate="animate"
+                            className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5"
+                          >
+                            {publicPlans.map(renderPublicCard)}
+                          </motion.div>
+                        );
+                      }
+
+                      return (
+                        <div className="space-y-8">
+                          <motion.div
+                            variants={staggerContainerVariants}
+                            initial="initial"
+                            animate="animate"
+                            className="grid grid-cols-1 md:grid-cols-3 gap-5"
+                          >
+                            {guestStudentPlans.map(renderPublicCard)}
+                          </motion.div>
+                          <div className="space-y-3">
+                            <p className="text-xs font-semibold uppercase tracking-wide text-[#6B6B6B] dark:text-[#A1A1AA]">
+                              Business &amp; Agency Plans · Full 3-AI Trio Agent
+                            </p>
+                            <motion.div
+                              variants={staggerContainerVariants}
+                              initial="initial"
+                              animate="animate"
+                              className="grid grid-cols-1 md:grid-cols-2 gap-5"
+                            >
+                              {guestProPlans.map(renderPublicCard)}
+                            </motion.div>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               </div>
@@ -2133,6 +2554,75 @@ export function UserWorkspace({
           </AnimatePresence>
         </main>
       </div>
+
+      {/* Chat History Delete Confirmation Modal */}
+      <AnimatePresence>
+        {confirmDeleteConv && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            onClick={() => {
+              if (!deletingConvId) setConfirmDeleteConv(null);
+            }}
+            className="fixed inset-0 z-[90] flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4"
+          >
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="delete-chat-dialog-title"
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-2xl border border-[#E5E5E5] dark:border-[#2E2E32] bg-white dark:bg-[#1B1B1E] p-5 shadow-xl space-y-4"
+            >
+              <div className="space-y-1.5">
+                <h2
+                  id="delete-chat-dialog-title"
+                  className="font-display text-base font-semibold text-[#0D0D0D] dark:text-white"
+                >
+                  Delete chat?
+                </h2>
+                <p className="text-xs leading-relaxed text-[#5C5C5C] dark:text-[#A1A1AA]">
+                  This will permanently delete{' '}
+                  <span className="font-medium text-[#0D0D0D] dark:text-white break-words">
+                    &ldquo;{confirmDeleteConv.title}&rdquo;
+                  </span>{' '}
+                  from your chat history. This action cannot be undone.
+                </p>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={Boolean(deletingConvId)}
+                  onClick={() => setConfirmDeleteConv(null)}
+                  className="min-h-[40px] px-4 py-2 rounded-xl border border-[#E5E5E5] dark:border-[#343438] text-xs font-medium text-[#0D0D0D] dark:text-white hover:bg-[#F5F5F5] dark:hover:bg-[#27272B] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  data-testid="confirm-delete-chat-btn"
+                  disabled={Boolean(deletingConvId)}
+                  onClick={async () => {
+                    const targetId = confirmDeleteConv.id;
+                    setConfirmDeleteConv(null);
+                    await handleDeleteConversation(targetId);
+                  }}
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+                >
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Delete</span>
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

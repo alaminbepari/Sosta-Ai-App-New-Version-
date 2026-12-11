@@ -371,7 +371,7 @@ test('getImageModelCapabilities & normalizeImageGenerationParams match Gemini im
   });
 });
 
-test('parseFriendlyProviderError converts raw Gemini free-tier quota JSON into clear human guidance', () => {
+test('parseFriendlyProviderError converts raw Gemini free-tier quota JSON into brand-safe guidance without leaking provider keys', () => {
   const raw429 = JSON.stringify({
     error: {
       code: 429,
@@ -381,8 +381,9 @@ test('parseFriendlyProviderError converts raw Gemini free-tier quota JSON into c
     },
   });
   const friendly = parseFriendlyProviderError(raw429, 'image');
-  assert.equal(friendly.includes('billing-enabled'), true);
   assert.equal(friendly.startsWith('{'), false);
+  assert.equal(/openrouter|api key|google ai studio|gemini/i.test(friendly), false);
+  assert.equal(/temporarily unavailable|try again/i.test(friendly), true);
 });
 
 test('extractOpenRouterImageUrl handles OpenRouter message.images, multipart content, and data arrays', () => {
@@ -444,7 +445,7 @@ test('parseOpenRouterAffordableTokens extracts safe retry token budget from Open
   assert.equal(parseOpenRouterAffordableTokens('unrelated error'), null);
 });
 
-test('parseFriendlyProviderError hides private OpenRouter key URLs on 402 credit limit errors', () => {
+test('parseFriendlyProviderError hides OpenRouter, key URLs, and credit limit details on 402 errors', () => {
   const err402 = JSON.stringify({
     error: {
       code: 402,
@@ -454,11 +455,12 @@ test('parseFriendlyProviderError hides private OpenRouter key URLs on 402 credit
   });
   const friendly = parseFriendlyProviderError(err402, 'chat');
   assert.equal(friendly.includes('secretkeyhash123'), false);
-  assert.equal(friendly.includes('openrouter.ai/workspaces'), false);
-  assert.equal(friendly.toLowerCase().includes('openrouter'), true);
+  assert.equal(friendly.includes('openrouter.ai'), false);
+  assert.equal(/openrouter|spending limit|top up|api key/i.test(friendly), false);
+  assert.equal(/temporarily|try again/i.test(friendly), true);
 });
 
-test('parseFriendlyProviderError translates OpenRouter 401 User not found into clear API key guidance', () => {
+test('parseFriendlyProviderError translates OpenRouter 401 User not found into a professional system message', () => {
   const err401 = JSON.stringify({
     error: {
       message: 'User not found.',
@@ -466,7 +468,8 @@ test('parseFriendlyProviderError translates OpenRouter 401 User not found into c
     },
   });
   const friendly = parseFriendlyProviderError(err401, 'chat');
-  assert.equal(friendly, 'OpenRouter API key is invalid, revoked, or expired (401). Please update OPENROUTER_API_KEY in Settings → Secrets with an active key from openrouter.ai/keys, or switch to a Gemini model.');
+  assert.equal(/openrouter|api key|settings|secrets/i.test(friendly), false);
+  assert.equal(/temporarily|try again/i.test(friendly), true);
 });
 
 test('isPremiumSubscription identifies paid plans and excludes guests and free plans', () => {

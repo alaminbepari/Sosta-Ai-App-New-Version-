@@ -1,10 +1,20 @@
-import { useId } from 'react';
-import { getProviderFamilyMeta, type AIProviderFamilyId } from '../lib/providerFamilyUtils';
+import { useEffect, useId, useState } from 'react';
+import {
+  getProviderFamilyMeta,
+  isSafeBrandHexColor,
+  isSafeBrandLogoUrl,
+  type AIProviderFamilyId,
+  type ProviderFamilyBrandOverride,
+} from '../lib/providerFamilyUtils';
 
 interface ProviderBrandLogoProps {
   family: AIProviderFamilyId;
-  size?: 'sm' | 'md';
+  size?: 'sm' | 'md' | 'lg';
   className?: string;
+  /** Optional model-level or preview-level custom logo URL override */
+  logoUrl?: string | null;
+  /** Optional live preview override (used inside the Admin brand editor before saving) */
+  brandingOverride?: ProviderFamilyBrandOverride | null;
 }
 
 const DYNAMIC_BRAND_COLORS: Record<string, string> = {
@@ -40,18 +50,99 @@ function getBrandAccentClass(family: string): string {
   return palette[hash % palette.length];
 }
 
+function getContrastingTextColor(hex: string): string {
+  const clean = hex.replace('#', '');
+  const r = Number.parseInt(clean.slice(0, 2), 16);
+  const g = Number.parseInt(clean.slice(2, 4), 16);
+  const b = Number.parseInt(clean.slice(4, 6), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.65 ? '#111827' : '#FFFFFF';
+}
+
 /**
- * Renders official brand marks for ChatGPT (OpenAI), Gemini (Google),
- * Claude (Anthropic), and Grok (xAI), plus crisp monogram badges for any
- * dynamically auto-added OpenRouter vendor family (DeepSeek, Meta Llama, Qwen, Mistral, etc.).
+ * Renders custom uploaded/HTTPS provider or model logos when configured by Admin,
+ * custom monogram badges when customized, official brand marks for ChatGPT, Gemini,
+ * Claude, and Grok, or crisp default monograms for dynamically added providers.
  */
 export function ProviderBrandLogo({
   family,
   size = 'md',
   className = '',
+  logoUrl,
+  brandingOverride,
 }: ProviderBrandLogoProps) {
   const gradId = useId();
-  const dim = size === 'sm' ? 'w-4 h-4' : 'w-[18px] h-[18px]';
+  const dim =
+    size === 'sm' ? 'w-4 h-4' : size === 'lg' ? 'w-7 h-7' : 'w-[18px] h-[18px]';
+  const textSize =
+    size === 'sm' ? 'text-[8.5px]' : size === 'lg' ? 'text-[12px]' : 'text-[9.5px]';
+
+  const meta = getProviderFamilyMeta(
+    family,
+    brandingOverride ? { [family]: brandingOverride } : undefined
+  );
+
+  const explicitLogo = logoUrl && isSafeBrandLogoUrl(logoUrl) ? logoUrl : null;
+  const overrideLogo =
+    brandingOverride?.logoUrl && isSafeBrandLogoUrl(brandingOverride.logoUrl)
+      ? brandingOverride.logoUrl
+      : null;
+  const familyLogo = meta.logoUrl && isSafeBrandLogoUrl(meta.logoUrl) ? meta.logoUrl : null;
+  const resolvedLogoUrl = explicitLogo || overrideLogo || familyLogo;
+
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [resolvedLogoUrl]);
+
+  if (resolvedLogoUrl && !imgFailed) {
+    return (
+      <img
+        src={resolvedLogoUrl}
+        alt=""
+        aria-hidden="true"
+        referrerPolicy="no-referrer"
+        onError={() => setImgFailed(true)}
+        className={`${dim} rounded-[5px] object-cover shrink-0 select-none ${className}`}
+      />
+    );
+  }
+
+  const customBadgeText = (brandingOverride?.badgeText ?? meta.badgeText)?.trim() || null;
+  const customBadgeColor =
+    (brandingOverride?.badgeColor && isSafeBrandHexColor(brandingOverride.badgeColor)
+      ? brandingOverride.badgeColor
+      : null) ||
+    (meta.badgeColor && isSafeBrandHexColor(meta.badgeColor) ? meta.badgeColor : null);
+
+  if (customBadgeText || customBadgeColor) {
+    const words = meta.shortLabel.split(/\s+/).filter(Boolean);
+    const fallbackInitials =
+      words.length >= 2
+        ? `${words[0][0]}${words[1][0]}`.toUpperCase()
+        : meta.shortLabel.slice(0, 2).toUpperCase();
+    const badgeChars = (customBadgeText || fallbackInitials).slice(0, 3).toUpperCase();
+
+    return (
+      <span
+        aria-hidden="true"
+        style={
+          customBadgeColor
+            ? {
+                backgroundColor: customBadgeColor,
+                color: getContrastingTextColor(customBadgeColor),
+              }
+            : undefined
+        }
+        className={`${dim} rounded-[5px] inline-flex items-center justify-center font-display font-bold leading-none select-none shrink-0 ${textSize} ${
+          customBadgeColor ? '' : getBrandAccentClass(family)
+        } ${className}`}
+      >
+        {badgeChars}
+      </span>
+    );
+  }
 
   if (family === 'chatgpt') {
     return (
@@ -133,7 +224,6 @@ export function ProviderBrandLogo({
   }
 
   // Dynamic brand monogram for auto-added AI providers (DeepSeek, Meta Llama, Qwen, Mistral, etc.)
-  const meta = getProviderFamilyMeta(family);
   const words = meta.shortLabel.split(/\s+/).filter(Boolean);
   const initials =
     words.length >= 2
@@ -143,9 +233,9 @@ export function ProviderBrandLogo({
   return (
     <span
       aria-hidden="true"
-      className={`${dim} rounded-[5px] inline-flex items-center justify-center font-display font-bold leading-none select-none shrink-0 ${
-        size === 'sm' ? 'text-[8.5px]' : 'text-[9.5px]'
-      } ${getBrandAccentClass(family)} ${className}`}
+      className={`${dim} rounded-[5px] inline-flex items-center justify-center font-display font-bold leading-none select-none shrink-0 ${textSize} ${getBrandAccentClass(
+        family
+      )} ${className}`}
     >
       {initials}
     </span>

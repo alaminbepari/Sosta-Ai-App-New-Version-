@@ -25,19 +25,29 @@ export const microTransition: Transition = {
   ease: SMOOTH_EASE,
 };
 
+export const NATIVE_SPRING: Transition = {
+  type: 'spring',
+  stiffness: 420,
+  damping: 34,
+  mass: 0.78,
+};
+
 export const pageRouteVariants: Variants = {
   initial: {
     opacity: 0,
-    y: 10,
+    y: 8,
+    scale: 0.992,
   },
   animate: {
     opacity: 1,
     y: 0,
+    scale: 1,
     transition: pageTransition,
   },
   exit: {
     opacity: 0,
-    y: -8,
+    y: -6,
+    scale: 0.996,
     transition: pageTransition,
   },
 };
@@ -79,8 +89,24 @@ export const authStepVariants: Variants = {
 };
 
 export const messageItemVariants: Variants = {
-  initial: { opacity: 0, y: 8 },
-  animate: { opacity: 1, y: 0, transition: { duration: 0.24, ease: SMOOTH_EASE } },
+  initial: { opacity: 0, y: 8, scale: 0.988 },
+  animate: { opacity: 1, y: 0, scale: 1, transition: { duration: 0.24, ease: SMOOTH_EASE } },
+};
+
+export const nativeTabPanelVariants: Variants = {
+  initial: { opacity: 0, y: 6, scale: 0.994 },
+  animate: {
+    opacity: 1,
+    y: 0,
+    scale: 1,
+    transition: { duration: 0.22, ease: SMOOTH_EASE },
+  },
+  exit: {
+    opacity: 0,
+    y: -4,
+    scale: 0.996,
+    transition: { duration: 0.16, ease: SMOOTH_EASE },
+  },
 };
 
 export const dropdownMenuVariants: Variants = {
@@ -100,16 +126,18 @@ export const dropdownMenuVariants: Variants = {
 };
 
 export const bottomSheetVariants: Variants = {
-  initial: { opacity: 0, y: 36 },
+  initial: { opacity: 0, y: 40, scale: 0.98 },
   animate: {
     opacity: 1,
     y: 0,
-    transition: overlayTransition,
+    scale: 1,
+    transition: NATIVE_SPRING,
   },
   exit: {
     opacity: 0,
     y: 36,
-    transition: { duration: 0.24, ease: SMOOTH_EASE },
+    scale: 0.985,
+    transition: { duration: 0.22, ease: SMOOTH_EASE },
   },
 };
 
@@ -118,17 +146,18 @@ export const staggerContainerVariants: Variants = {
   animate: {
     opacity: 1,
     transition: {
-      staggerChildren: 0.04,
-      delayChildren: 0.03,
+      staggerChildren: 0.032,
+      delayChildren: 0.02,
     },
   },
 };
 
 export const staggerItemVariants: Variants = {
-  initial: { opacity: 0, y: 8 },
+  initial: { opacity: 0, y: 10, scale: 0.986 },
   animate: {
     opacity: 1,
     y: 0,
+    scale: 1,
     transition: { duration: 0.24, ease: SMOOTH_EASE },
   },
 };

@@ -15,6 +15,9 @@ import type {
   ImageResolution,
   ManualPaymentConfig,
   ManualPaymentMethod,
+  McpGlobalConfig,
+  McpServerRecord,
+  McpWorkspaceStatus,
   MediaGalleryItem,
   PaymentRecord,
   ProjectRecord,
@@ -27,12 +30,24 @@ import type {
   UserProfile,
   WorkspaceMode,
 } from '../../shared/types';
+import type { UserQuotaStatus } from '../../shared/quotaPolicy';
 import type {
   AgentStageEvent,
   AgentStepEvent,
   CodingAgentMode,
+  TrioAgentConfig,
+  VisualBrowserConfig,
 } from '../../shared/agentPipeline';
 import type { UnifiedCapabilityMode } from '../../shared/unifiedChatIntent';
+import type { ProviderFamilyBrandingMap } from '../../shared/providerFamilies';
+import type {
+  MotionAspectRatio,
+  MotionDurationSec,
+  MotionRenderResult,
+  MotionStoryboard,
+  MotionVideoAdminConfig,
+  MotionVisualStyle,
+} from '../../shared/motionVideo';
 import {
   formatProxyRecoveryError,
   shouldRetryRedirectedMutation,
@@ -495,6 +510,15 @@ export const api = {
       method: 'DELETE',
     }),
 
+  submitMessageFeedback: (messageId: string, feedback: 'like' | 'dislike' | null) =>
+    requestJson<{ ok: boolean; feedback: 'like' | 'dislike' | null }>(
+      `/api/messages/${encodeURIComponent(messageId)}/feedback`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ feedback }),
+      }
+    ),
+
   generateImage: (
     payload: {
       prompt: string;
@@ -516,6 +540,7 @@ export const api = {
       creditsUsed: number;
       creditsBalance: number;
       latencyMs: number;
+      quotaStatus?: UserQuotaStatus;
     }>('/api/images/generate', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -559,6 +584,7 @@ export const api = {
       creditsUsed: number;
       creditsBalance: number;
       latencyMs: number;
+      quotaStatus?: UserQuotaStatus;
     }>('/api/videos/generate', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -858,6 +884,17 @@ export const api = {
     requestJson<{
       models: AIModelRecord[];
       providerFamilyVisibility?: Record<string, boolean>;
+      providerFamilyBranding?: Record<
+        string,
+        {
+          label?: string;
+          shortLabel?: string;
+          subtitle?: string;
+          logoUrl?: string | null;
+          badgeText?: string | null;
+          badgeColor?: string | null;
+        }
+      >;
     }>('/api/admin/models'),
 
   adminLiveModelCatalog: (params?: { q?: string; limit?: number; refresh?: boolean }) => {
@@ -899,6 +936,36 @@ export const api = {
     }>(`/api/admin/provider-families/${encodeURIComponent(familyId)}`, {
       method: 'PATCH',
       body: JSON.stringify({ enabled }),
+    }),
+
+  adminUpdateProviderFamilyBranding: (
+    familyId: string,
+    payload: {
+      reset?: boolean;
+      label?: string;
+      shortLabel?: string;
+      subtitle?: string;
+      logoUrl?: string | null;
+      badgeText?: string | null;
+      badgeColor?: string | null;
+    }
+  ) =>
+    requestJson<{
+      ok: boolean;
+      providerFamilyBranding: Record<
+        string,
+        {
+          label?: string;
+          shortLabel?: string;
+          subtitle?: string;
+          logoUrl?: string | null;
+          badgeText?: string | null;
+          badgeColor?: string | null;
+        }
+      >;
+    }>(`/api/admin/provider-families/${encodeURIComponent(familyId)}/branding`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
     }),
 
   adminBulkToggleFamilyModels: (familyId: string, isActive: boolean) =>
@@ -1061,6 +1128,246 @@ export const api = {
     requestJson<{ ok: boolean; revokedCount: number }>('/api/admin/security/revoke-sessions', {
       method: 'POST',
     }),
+
+  adminGetTrioAgent: () =>
+    requestJson<{
+      config: TrioAgentConfig;
+      visualBrowserConfig?: VisualBrowserConfig;
+      models: AIModelRecord[];
+      plans: SubscriptionPlanRecord[];
+      providerFamilyBranding?: ProviderFamilyBrandingMap;
+    }>('/api/admin/trio-agent'),
+
+  adminSaveTrioAgent: (config: TrioAgentConfig & { visualBrowserConfig?: VisualBrowserConfig }) =>
+    requestJson<{
+      ok: boolean;
+      config: TrioAgentConfig;
+      visualBrowserConfig?: VisualBrowserConfig;
+    }>('/api/admin/trio-agent', {
+      method: 'PUT',
+      body: JSON.stringify(config),
+    }),
+
+  // User MCP (Model Context Protocol) Connectors
+  getMcpServers: () => requestJson<McpWorkspaceStatus>('/api/mcp/servers'),
+
+  createMcpServer: (payload: {
+    name: string;
+    description?: string;
+    endpointUrl: string;
+    authHeaderName?: string | null;
+    authHeaderValue?: string | null;
+  }) =>
+    requestJson<{
+      ok: boolean;
+      server: McpServerRecord;
+      discoveryOk: boolean;
+      discoveryError: string | null;
+    }>('/api/mcp/servers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  startMcpOAuthConnect: (payload: {
+    presetId?: string;
+    name: string;
+    description?: string;
+    endpointUrl: string;
+  }) =>
+    requestJson<
+      | { mode: 'connected'; server: McpServerRecord; redirectUri: string }
+      | { mode: 'oauth'; authorizeUrl: string; redirectUri: string }
+      | { mode: 'manual_required'; reason: string; redirectUri: string }
+    >('/api/mcp/oauth/start', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getMotionVideoConfig: () =>
+    requestJson<{
+      enabled: boolean;
+      planAllowed: boolean;
+      planSlug?: string;
+      allowedPlanSlugs?: string[];
+      maxDurationSec: MotionDurationSec;
+      storyboardModelName: string;
+      renderCodeModelName: string;
+    }>('/api/motion-video/config'),
+
+  generateMotionStoryboard: (payload: {
+    topic: string;
+    visualStyle: MotionVisualStyle;
+    aspectRatio: MotionAspectRatio;
+    durationSec: MotionDurationSec;
+  }) =>
+    requestJson<{ storyboard: MotionStoryboard; modelDisplayName: string }>(
+      '/api/motion-video/storyboard',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  reviseMotionStoryboard: (payload: {
+    storyboard: MotionStoryboard;
+    revisionPrompt: string;
+  }) =>
+    requestJson<{ storyboard: MotionStoryboard; modelDisplayName: string }>(
+      '/api/motion-video/revise',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  renderMotionVideoCode: (payload: { storyboard: MotionStoryboard }) =>
+    requestJson<MotionRenderResult>('/api/motion-video/render-code', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adminGetMotionVideo: () =>
+    requestJson<{
+      config: MotionVideoAdminConfig;
+      models: AIModelRecord[];
+      plans: Array<{
+        id: string;
+        slug: string;
+        name: string;
+        tierLevel: number;
+        isActive: boolean;
+      }>;
+      resolved: {
+        storyboard: { id: string; displayName: string; modelKey: string; providerSlug: string } | null;
+        renderCode: { id: string; displayName: string; modelKey: string; providerSlug: string } | null;
+      };
+    }>('/api/admin/motion-video'),
+
+  adminUpdateMotionVideo: (config: MotionVideoAdminConfig) =>
+    requestJson<{
+      ok: boolean;
+      config: MotionVideoAdminConfig;
+      resolved: {
+        storyboard: { id: string; displayName: string; modelKey: string; providerSlug: string } | null;
+        renderCode: { id: string; displayName: string; modelKey: string; providerSlug: string } | null;
+      };
+    }>('/api/admin/motion-video', {
+      method: 'PUT',
+      body: JSON.stringify(config),
+    }),
+
+  updateMcpServer: (
+    id: string,
+    payload: {
+      name?: string;
+      description?: string;
+      endpointUrl?: string;
+      authHeaderName?: string | null;
+      authHeaderValue?: string | null;
+      clearAuthHeader?: boolean;
+      isEnabled?: boolean;
+    }
+  ) =>
+    requestJson<{ ok: boolean; server: McpServerRecord }>(
+      `/api/mcp/servers/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  testMcpServer: (id: string) =>
+    requestJson<{
+      ok: boolean;
+      detail: string;
+      error: string | null;
+      server: McpServerRecord;
+    }>(`/api/mcp/servers/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+    }),
+
+  deleteMcpServer: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/mcp/servers/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  // Admin MCP Control Center
+  adminGetMcp: () =>
+    requestJson<{
+      config: McpGlobalConfig;
+      servers: McpServerRecord[];
+      customUserServerCount: number;
+      plans: Array<{
+        id: string;
+        slug: string;
+        name: string;
+        tierLevel: number;
+        isActive: boolean;
+      }>;
+    }>('/api/admin/mcp'),
+
+  adminSaveMcpConfig: (config: McpGlobalConfig) =>
+    requestJson<{ ok: boolean; config: McpGlobalConfig }>('/api/admin/mcp/config', {
+      method: 'PUT',
+      body: JSON.stringify(config),
+    }),
+
+  adminCreateMcpServer: (payload: {
+    name: string;
+    description?: string;
+    endpointUrl: string;
+    authHeaderName?: string | null;
+    authHeaderValue?: string | null;
+    isEnabled?: boolean;
+    isVerified?: boolean;
+    allowedPlanSlugs?: string[];
+  }) =>
+    requestJson<{
+      ok: boolean;
+      server: McpServerRecord;
+      discoveryOk: boolean;
+      discoveryError: string | null;
+    }>('/api/admin/mcp/servers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adminUpdateMcpServer: (
+    id: string,
+    payload: {
+      name?: string;
+      description?: string;
+      endpointUrl?: string;
+      authHeaderName?: string | null;
+      authHeaderValue?: string | null;
+      clearAuthHeader?: boolean;
+      isEnabled?: boolean;
+      isVerified?: boolean;
+      allowedPlanSlugs?: string[];
+    }
+  ) =>
+    requestJson<{ ok: boolean; server: McpServerRecord }>(
+      `/api/admin/mcp/servers/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  adminTestMcpServer: (id: string) =>
+    requestJson<{
+      ok: boolean;
+      detail: string;
+      error: string | null;
+      server: McpServerRecord;
+    }>(`/api/admin/mcp/servers/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+    }),
+
+  adminDeleteMcpServer: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/admin/mcp/servers/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
 };
 
 export interface StreamChatCallbacks {
@@ -1084,6 +1391,7 @@ export interface StreamChatCallbacks {
     latencyMs: number;
     agentSteps?: AgentStepEvent[];
     generatedMedia?: GeneratedMediaItem[];
+    quotaStatus?: UserQuotaStatus;
   }) => void;
   onError: (message: string) => void;
 }
@@ -1098,6 +1406,7 @@ export async function streamChatRequest(
     capability?: UnifiedCapabilityMode;
     agentEnabled?: boolean;
     webSearchEnabled?: boolean;
+    mcpServerIds?: string[];
     content: string;
     autoMode?: boolean;
     modeOptions?: Record<string, string>;

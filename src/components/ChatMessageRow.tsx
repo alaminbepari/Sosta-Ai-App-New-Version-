@@ -1,6 +1,16 @@
 import { memo } from 'react';
 import { motion } from 'motion/react';
-import { Check, Copy, Download, FileText, Image as ImageIcon, Pencil, RefreshCw } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  Download,
+  FileText,
+  Image as ImageIcon,
+  Pencil,
+  RefreshCw,
+  ThumbsDown,
+  ThumbsUp,
+} from 'lucide-react';
 import { formatPostOutputUsageLabel } from '../../shared/billingLogic';
 import type { ChatMessage } from '../../shared/types';
 import { messageItemVariants } from '../lib/motionConfig';
@@ -24,6 +34,7 @@ interface ChatMessageRowProps {
   onSaveEdit: (msg: ChatMessage) => void;
   onCopy: (msg: ChatMessage) => void;
   onRegenerate: () => void;
+  onFeedback?: (msg: ChatMessage, rating: 'like' | 'dislike') => void;
 }
 
 export const ChatMessageRow = memo(function ChatMessageRow({
@@ -43,15 +54,23 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   onSaveEdit,
   onCopy,
   onRegenerate,
+  onFeedback,
 }: ChatMessageRowProps) {
   const isUser = msg.role === 'user';
-  const usageSummary = isUser
+  const computedUsage = isUser
     ? null
     : formatPostOutputUsageLabel({
         creditsUsed: msg.creditsCharged,
         inputTokens: msg.inputTokens,
         outputTokens: msg.outputTokens,
       });
+  const usageSummary =
+    isUser || isStreaming
+      ? null
+      : computedUsage ?? {
+          compact: '0 tok',
+          tooltip: '0 tokens used (Instant Smart Reply)',
+        };
 
   return (
     <motion.article
@@ -213,6 +232,39 @@ export const ChatMessageRow = memo(function ChatMessageRow({
               )}
             </button>
 
+            {!isStreaming && onFeedback && (
+              <>
+                <button
+                  type="button"
+                  data-testid="msg-like-btn"
+                  onClick={() => onFeedback(msg, 'like')}
+                  aria-label="Like response"
+                  aria-pressed={msg.feedback === 'like'}
+                  className={`p-1.5 rounded-lg active:scale-95 transition-all duration-150 ${
+                    msg.feedback === 'like'
+                      ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10'
+                      : 'hover:text-[#0D0D0D] dark:hover:text-white hover:bg-[#F2F2F2] dark:hover:bg-[#2F2F2F]'
+                  }`}
+                >
+                  <ThumbsUp className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  data-testid="msg-dislike-btn"
+                  onClick={() => onFeedback(msg, 'dislike')}
+                  aria-label="Dislike response"
+                  aria-pressed={msg.feedback === 'dislike'}
+                  className={`p-1.5 rounded-lg active:scale-95 transition-all duration-150 ${
+                    msg.feedback === 'dislike'
+                      ? 'text-rose-600 dark:text-rose-400 bg-rose-500/10'
+                      : 'hover:text-[#0D0D0D] dark:hover:text-white hover:bg-[#F2F2F2] dark:hover:bg-[#2F2F2F]'
+                  }`}
+                >
+                  <ThumbsDown className="w-4 h-4" />
+                </button>
+              </>
+            )}
+
             {isLastAssistant && !isStreaming && (
               <button
                 type="button"
@@ -228,7 +280,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
               <span
                 data-testid="message-usage-meta"
                 title={usageSummary.tooltip}
-                className="ml-1.5 inline-flex items-center text-[11.5px] font-mono tabular-nums text-[#8E8E93] dark:text-[#8E8E93] select-none"
+                className="ml-1.5 inline-flex items-center px-2 py-0.5 rounded-full bg-[#F3F4F6] dark:bg-[#2A2A2E] text-[11px] font-mono tabular-nums text-[#6B7280] dark:text-[#A1A1AA] select-none"
               >
                 {usageSummary.compact}
               </span>

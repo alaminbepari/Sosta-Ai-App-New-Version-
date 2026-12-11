@@ -5,9 +5,10 @@ import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import { hydratePaymentConfigFromFirestore, initDatabase } from './server/db';
 import { authRouter } from './server/routes/authRoutes';
-import { workspaceRouter } from './server/routes/workspaceRoutes';
+import { handleMcpOAuthCallback, workspaceRouter } from './server/routes/workspaceRoutes';
 import { adminRouter } from './server/routes/adminRoutes';
 import { verifySameOriginMutation } from './server/security';
+import { httpCompressionMiddleware } from './server/httpCompression';
 import { SOSTAAI_WEB_MANIFEST } from './shared/pwaManifest';
 import { buildAssetLinksPayload } from './shared/twaUtils';
 import { isMethodDowngradedApiPath } from './src/lib/apiRetryUtils';
@@ -22,7 +23,8 @@ void hydratePaymentConfigFromFirestore();
 async function startServer() {
   const app = express();
   app.set('trust proxy', true);
-  const port = Number(process.env.PORT || 3000);
+  const isProd = process.env.NODE_ENV === 'production';
+  const port = isProd ? Number(process.env.PORT || 3000) : Number(process.env.DEV_PORT || 3000);
 
   // Capture raw body for cryptographic Stripe webhook verification
   app.use(
@@ -43,6 +45,9 @@ async function startServer() {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     next();
   });
+
+  // Zero-dependency Brotli/Gzip compression for compressible GET responses
+  app.use(httpCompressionMiddleware);
 
   // Android Trusted Web Activity (TWA) Digital Asset Links verification
   app.get('/.well-known/assetlinks.json', (_req, res) => {
@@ -121,6 +126,11 @@ async function startServer() {
     res.sendFile(logoPath);
   });
 
+  // MCP OAuth 2.1 callback (register both with and without trailing slash)
+  app.get(['/auth/mcp/callback', '/auth/mcp/callback/'], (req, res) => {
+    void handleMcpOAuthCallback(req, res);
+  });
+
   app.use('/api/auth', verifySameOriginMutation, authRouter);
   app.use(
     '/api',
@@ -155,12 +165,34 @@ async function startServer() {
     res.status(404).json({ error: 'API endpoint not found.' });
   });
 
-  const isProd = process.env.NODE_ENV === 'production';
   const distDir = path.resolve(process.cwd(), 'dist');
 
   if (isProd && fs.existsSync(distDir)) {
-    app.use(express.static(distDir));
+    const assetsDir = path.join(distDir, 'assets') + path.sep;
+    app.use(
+      express.static(distDir, {
+        etag: true,
+        lastModified: true,
+        setHeaders: (res, filePath) => {
+          const normalized = path.resolve(filePath);
+          const baseName = path.basename(normalized).toLowerCase();
+          if (normalized.startsWith(assetsDir)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (
+            baseName === 'index.html' ||
+            baseName === 'sw.js' ||
+            baseName === 'registersw.js' ||
+            baseName === 'manifest.webmanifest'
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=604800');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
@@ -213,7 +245,7 @@ export function injectQuery(url) {
 `);
       });
     }
-    const vite = await createViteServer({
+    const viteServerPromise = createViteServer({
       server: {
         middlewareMode: true,
         hmr: false,
@@ -221,21 +253,37 @@ export function injectQuery(url) {
       },
       appType: 'spa',
     });
-    app.use(vite.middlewares);
+    viteServerPromise.catch((err) => {
+      console.error('Failed to initialize Vite middleware:', err);
+    });
+    app.use((req, res, next) => {
+      viteServerPromise
+        .then((vite) => vite.middlewares(req, res, next))
+        .catch(next);
+    });
   }
 
-  try {
-    const previewPort = await startLocalPreviewRuntimeServer(
-      Number(process.env.PREVIEW_PORT || 3100)
-    );
-    console.log(`SostaAI preview runtime listening on http://localhost:${previewPort}`);
-  } catch (err) {
-    console.warn('Preview runtime port binding skipped:', err instanceof Error ? err.message : err);
-  }
-
-  app.listen(port, '0.0.0.0', () => {
+  const httpServer = app.listen(port, '0.0.0.0', () => {
     console.log(`SostaAI server listening on http://localhost:${port}`);
   });
+  httpServer.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE' && port !== 3000) {
+      console.warn(`Port ${port} is already in use; falling back to port 3000.`);
+      app.listen(3000, '0.0.0.0', () => {
+        console.log('SostaAI server listening on http://localhost:3000');
+      });
+      return;
+    }
+    throw err;
+  });
+
+  startLocalPreviewRuntimeServer(Number(process.env.PREVIEW_PORT || 3100))
+    .then((previewPort) => {
+      console.log(`SostaAI preview runtime listening on http://localhost:${previewPort}`);
+    })
+    .catch((err) => {
+      console.warn('Preview runtime port binding skipped:', err instanceof Error ? err.message : err);
+    });
 }
 
 startServer().catch((err) => {

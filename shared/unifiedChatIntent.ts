@@ -11,10 +11,10 @@ export interface UnifiedTurnIntent {
 }
 
 const CODE_BUILD_NOUN_RE =
-  /(?:\b(?:app|web\s*app|webapp|website|site|webpage|landing\s*page|dashboard|widget|component|calculator|tracker|portfolio|game|navbar|sidebar|modal|form|login\s*page|admin\s*panel|kanban|todo|timer|pomodoro|chart|table|card|button|layout|next\.?js|react|typescript|javascript|html|css|tailwind|script|api|code|ui)\b|অ্যাপ|ওয়েবসাইট|ওয়েবসাইট|কোড|ড্যাশবোর্ড)/i;
+  /(?:\b(?:app|web\s*app|webapp|website|site|webpage|landing\s*page|dashboard|widget|component|calculator|tracker|portfolio|game|navbar|sidebar|modal|form|login\s*page|admin\s*panel|kanban|todo|timer|pomodoro|chart|table|card|button|layout|software|platform|portal|next\.?js|react|typescript|javascript|html|css|tailwind|script|api|ui)\b|অ্যাপ|ওয়েবসাইট|ওয়েবসাইট|সফটওয়্যার|সফটওয়্যার|ড্যাশবোর্ড)/i;
 
 const CODE_ACTION_RE =
-  /(?:\b(?:build|create|make|design|develop|code|write|fix|edit|update|change|add|refactor|improve|convert|implement|banau|banao|baniye|likho|kore\s*dau|koro)\b|বানাও|বানিয়ে|বানিয়ে|তৈরি|লিখে\s*দাও|ঠিক\s*কর)/i;
+  /(?:\b(?:build|create|make|design|develop|generate|write|fix|edit|update|change|add|refactor|improve|convert|implement|banau|banao|baniye\s*(?:dao|dau|de|den)|likhe\s*(?:dao|dau|de|den)|kore\s*(?:dao|dau|de|den)|toiri\s*kor|tairi\s*kor)\b|বানাও|বানিয়ে\s*দাও|বানিয়ে\s*দাও|তৈরি\s*কর|লিখে\s*দাও|ঠিক\s*কর)/i;
 
 const VIDEO_TARGET_RE =
   /(?:\b(?:video|videos|clip|reel|animation|animated\s+video|short\s+film|motion\s+video|cinematic\s+video|text[\s-]to[\s-]video)\b|ভিডিও)/i;
@@ -23,10 +23,23 @@ const IMAGE_TARGET_RE =
   /(?:\b(?:image|images|picture|pic|photo|photograph|illustration|artwork|painting|drawing|sketch|poster|thumbnail|banner|wallpaper|avatar|portrait|logo|icon|chobi)\b|ছবি|ইমেজ|লোগো|পোস্টার)/i;
 
 const MEDIA_ACTION_RE =
-  /(?:\b(?:generate|create|make|draw|paint|render|sketch|design|produce|show\s+me|turn\s+into|banau|banao|baniye|ako|kore\s*dau)\b|বানাও|বানিয়ে|বানিয়ে|আঁকো|আঁক|এঁকে|তৈরি|দাও)/i;
+  /(?:\b(?:generate|create|make|draw|paint|render|sketch|design|produce|show\s+me|turn\s+into|banau|banao|baniye|ako|kore\s*dau|kore\s*dao)\b|বানাও|বানিয়ে|বানিয়ে|আঁকো|আঁক|এঁকে|তৈরি|দাও)/i;
 
 const NON_GENERATION_QUESTION_RE =
-  /^\s*(what\s+is|what\s+are|explain|how\s+does|how\s+to|why\s+|tell\s+me\s+about|compare|difference\s+between|search\s+)/i;
+  /^\s*(?:what\s+is|what\s+are|what\s+does|explain|how\s+does|how\s+do|how\s+to|why\s+|tell\s+me\s+about|compare|difference\s+between|search\s+|define\s+|who\s+is|when\s+did|kivabe|ki\s+vabe|কিভাবে|কীভাবে|কেন\s+)/i;
+
+// Detects capability / conversational questions like "Tmi ki code korte pari?", "Can you code?",
+// "তুমি কি কোড করতে পারো?", "Kya tum website bana sakte ho?" so they stay in regular chat.
+const CAPABILITY_QUESTION_RE =
+  /(?:^\s*(?:tmi|tumi|apni|tui|vai|bhai|bro|ai|sosta\s*ai)?\s*(?:ki|kya)\b.*\b(?:paro|pari|paren|parbe|parba|parben|jano|janen|sakte\s*ho|sakti\s*ho|sakta\s*hai)\b|^\s*(?:তুমি|আপনি|তুই)\s+কি(?:\s|$).*(?:পারো|পারেন|পারি|জানো|জানেন|করতে\s*পার)|^\s*(?:can|could|do|are)\s+(?:you|u)\s+(?:actually\s+|really\s+)?(?:able\s+to\s+)?(?:code|program|write\s+code|do\s+coding|build\s+(?:apps?|websites?|software|code|projects?)|make\s+(?:apps?|websites?|software|code|projects?)|create\s+(?:apps?|websites?|software|code|projects?)|generate\s+(?:images?|videos?|code)|help\s+(?:me\s+)?with\s+coding|debug|develop)\s*\??\s*$)/i;
+
+// Heavy / complex project indicators that genuinely benefit from the 3-AI Trio pipeline.
+const HEAVY_PROJECT_NOUN_RE =
+  /(?:\b(?:full[\s-]?(?:stack|featured|scale|working|blown)?\s*(?:app|web\s*app|webapp|website|software|platform|system|project|site)|software|saas|e-?commerce|online\s+store|marketplace|dashboard|admin\s+panel|crm|erp|pos|lms|cms|hms|booking\s+(?:app|system|platform|website)|management\s+system|social\s+(?:media|network)|chat\s+app|streaming\s+(?:app|platform)|banking\s+app|fintech|analytics\s+(?:platform|dashboard)|project\s+management|multi[\s-]?page|complete\s+(?:app|website|system|platform|game|software)|enterprise|portal|clone|inventory|hospital|school|restaurant|hotel|real\s+estate|delivery|ride[\s-]?sharing|learning\s+platform|expense\s+tracker\s+app|portfolio\s+website|landing\s+page)\b|সফটওয়্যার|সফটওয়্যার|ই-কমার্স|ম্যানেজমেন্ট\s*সিস্টেম|পূর্ণাঙ্গ|বড়\s*(?:অ্যাপ|ওয়েবসাইট|সফটওয়্যার|প্রজেক্ট)|ড্যাশবোর্ড|\bboro\s*(?:app|website|software|project)\b|\bfull\s*(?:website|app|software|project)\b)/i;
+
+// Lightweight single-snippet or quick-fix prompts that should stay on the fast single built-in agent.
+const SMALL_CODING_TASK_RE =
+  /(?:\b(?:function|snippet|regex|regular\s+expression|one[\s-]?liner|example\s+of|syntax\s+error|typo|console\.log|sort\s+(?:an?\s+)?array|fibonacci|palindrome|factorial|sql\s+query|css\s+(?:snippet|trick|class)|change\s+(?:the\s+)?(?:color|text|title|font|padding|margin|size)|rename\s+|fix\s+(?:this|the)\s+(?:bug|error|typo|padding|margin|alignment))\b)/i;
 
 function extractVideoDuration(prompt: string): '5s' | '8s' | '10s' | '15s' {
   if (/\b15\s*(?:s|sec|secs|second|seconds)\b/i.test(prompt)) return '15s';
@@ -45,6 +58,57 @@ function extractImageAspectRatio(prompt: string): ImageAspectRatio {
   if (/\b4\s*:\s*3\b/i.test(prompt)) return '4:3';
   if (/\b3\s*:\s*4\b|\bportrait\b/i.test(prompt)) return '3:4';
   return '1:1';
+}
+
+export function isCapabilityOrInfoQuestion(prompt: string): boolean {
+  const trimmed = (prompt || '').trim();
+  if (!trimmed) return false;
+  return CAPABILITY_QUESTION_RE.test(trimmed) || NON_GENERATION_QUESTION_RE.test(trimmed);
+}
+
+/**
+ * Determines whether a coding prompt represents a heavy, multi-part software/website/full-app
+ * build that warrants activating the 3-AI Trio Agent instead of the lightweight built-in single agent.
+ */
+export function isHeavyProjectBuildPrompt(params: {
+  prompt: string;
+  mode: WorkspaceMode;
+  hasExistingCodingArtifacts?: boolean;
+}): boolean {
+  const prompt = (params.prompt || '').trim();
+  if (!prompt) return false;
+
+  // Never trigger Trio on capability or informational questions
+  if (isCapabilityOrInfoQuestion(prompt)) {
+    return false;
+  }
+
+  const hasHeavyNoun = HEAVY_PROJECT_NOUN_RE.test(prompt);
+  const hasSmallTaskOnly = SMALL_CODING_TASK_RE.test(prompt) && !hasHeavyNoun;
+  if (hasSmallTaskOnly) {
+    return false;
+  }
+
+  // Short incremental edits on an already-generated app should stay fast on the built-in single agent
+  if (params.hasExistingCodingArtifacts && prompt.length < 150 && !hasHeavyNoun) {
+    return false;
+  }
+
+  const hasBuildVerb = CODE_ACTION_RE.test(prompt);
+  const hasCodeNoun = CODE_BUILD_NOUN_RE.test(prompt);
+
+  // Explicit heavy software/website/platform/dashboard/full-app build
+  if (hasHeavyNoun && (hasBuildVerb || params.mode === 'coding' || prompt.length >= 45)) {
+    return true;
+  }
+
+  // Detailed multi-requirement project specification (e.g. multiple modules/features requested)
+  const featureSeparators = (prompt.match(/(?:,| and | with | plus |\n|•|- )/gi) || []).length;
+  if (hasBuildVerb && hasCodeNoun && (prompt.length >= 140 || featureSeparators >= 3)) {
+    return true;
+  }
+
+  return false;
 }
 
 /**
@@ -84,15 +148,29 @@ export function detectUnifiedChatIntent(params: {
     };
   }
 
+  // Capability questions ("Tmi ki code korte paro?", "Can you code?") and factual questions
+  // ("What is React?", "Explain closures") ALWAYS stay in standard chat mode.
+  if (CAPABILITY_QUESTION_RE.test(prompt)) {
+    return { kind: 'chat', imageAspectRatio, videoAspectRatio, videoDuration };
+  }
+
   const hasCodeBuildNoun = CODE_BUILD_NOUN_RE.test(prompt);
   const hasCodeAction = CODE_ACTION_RE.test(prompt);
   const hasVideoTarget = VIDEO_TARGET_RE.test(prompt);
   const hasImageTarget = IMAGE_TARGET_RE.test(prompt);
   const hasMediaAction = MEDIA_ACTION_RE.test(prompt);
-  const isPureInformationalQuestion = NON_GENERATION_QUESTION_RE.test(prompt) && !hasCodeBuildNoun;
+  const isPureInformationalQuestion = NON_GENERATION_QUESTION_RE.test(prompt);
+
+  if (isPureInformationalQuestion && !hasCodeAction) {
+    return { kind: 'chat', imageAspectRatio, videoAspectRatio, videoDuration };
+  }
 
   // Explicit code/app builds win if user asks to build a video player app / image gallery website
-  if (hasCodeBuildNoun && hasCodeAction && !/\b(logo|poster|photo|picture|portrait|thumbnail|video\s+of|clip\s+of)\b/i.test(prompt)) {
+  if (
+    hasCodeBuildNoun &&
+    hasCodeAction &&
+    !/\b(logo|poster|photo|picture|portrait|thumbnail|video\s+of|clip\s+of)\b/i.test(prompt)
+  ) {
     return { kind: 'coding', imageAspectRatio, videoAspectRatio, videoDuration };
   }
 
@@ -106,7 +184,11 @@ export function detectUnifiedChatIntent(params: {
 
   // Follow-ups in an active coding conversation (e.g. "make the button green" / "fix this error") stay in coding
   if (params.hasExistingCodingArtifacts && !hasImageTarget && !hasVideoTarget) {
-    if (hasCodeBuildNoun || hasCodeAction || /\b(color|dark\s*mode|mobile|responsive|footer|header|error|bug|preview)\b/i.test(prompt)) {
+    if (
+      hasCodeBuildNoun ||
+      hasCodeAction ||
+      /\b(color|dark\s*mode|mobile|responsive|footer|header|error|bug|preview)\b/i.test(prompt)
+    ) {
       return { kind: 'coding', imageAspectRatio, videoAspectRatio, videoDuration };
     }
   }
