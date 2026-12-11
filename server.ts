@@ -23,8 +23,14 @@ void hydratePaymentConfigFromFirestore();
 async function startServer() {
   const app = express();
   app.set('trust proxy', true);
-  const isProd = process.env.NODE_ENV === 'production';
-  const port = isProd ? Number(process.env.PORT || 3000) : Number(process.env.DEV_PORT || 3000);
+  const isCloudRun = Boolean(
+    process.env.K_SERVICE || process.env.K_REVISION || process.env.CLOUD_RUN_JOB
+  );
+  const isProd =
+    process.env.NODE_ENV === 'production' ||
+    isCloudRun ||
+    (Boolean(process.env.PORT) && process.env.PORT !== '3000');
+  const port = Number(process.env.PORT || process.env.DEV_PORT || 3000);
 
   // Capture raw body for cryptographic Stripe webhook verification
   app.use(
@@ -182,9 +188,10 @@ async function startServer() {
             baseName === 'index.html' ||
             baseName === 'sw.js' ||
             baseName === 'registersw.js' ||
-            baseName === 'manifest.webmanifest'
+            baseName === 'manifest.webmanifest' ||
+            baseName.startsWith('workbox-')
           ) {
-            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
           } else {
             res.setHeader('Cache-Control', 'public, max-age=604800');
           }
@@ -192,7 +199,7 @@ async function startServer() {
       })
     );
     app.get('*', (_req, res) => {
-      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {

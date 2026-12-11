@@ -32,12 +32,41 @@ export default defineConfig(async ({command}) => {
         manifest: false,
         workbox: {
           maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallbackDenylist: [/^\/api\//, /^\/\.well-known\//, /^\/downloads\//],
+          globPatterns: ['**/*.{ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/index.html', '**/*.js', '**/*.css'],
+          navigateFallback: null,
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
           runtimeCaching: [
             {
               urlPattern: /^\/api\/.*/i,
               handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^\/(auth|preview-site)\/.*/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: ({ request, url }) =>
+                request.mode === 'navigate' &&
+                !url.pathname.startsWith('/api/') &&
+                !url.pathname.startsWith('/auth/') &&
+                !url.pathname.startsWith('/downloads/') &&
+                !url.pathname.startsWith('/.well-known/') &&
+                !url.pathname.startsWith('/preview-site/'),
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'sostaai-html-shell',
+                networkTimeoutSeconds: 3,
+                expiration: {
+                  maxEntries: 5,
+                  maxAgeSeconds: 60 * 60 * 24,
+                },
+                cacheableResponse: {
+                  statuses: [200],
+                },
+              },
             },
             {
               urlPattern: /^https:\/\/(firestore|identitytoolkit|securetoken|www)\.googleapis\.com\/.*/i,

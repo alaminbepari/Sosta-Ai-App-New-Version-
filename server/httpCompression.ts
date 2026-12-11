@@ -77,15 +77,24 @@ export function httpCompressionMiddleware(req: Request, res: Response, next: Nex
               [zlib.constants.BROTLI_PARAM_QUALITY]: 4,
             },
           })
-        : zlib.createGzip({ level: 6 });
+        : zlib.createGzip({
+            level: 6,
+          });
 
     compressor.on('data', (chunk: Buffer) => {
       if (!originalWrite(chunk)) {
         compressor?.pause();
       }
     });
+    compressor.on('drain', () => {
+      if (!res.writableEnded) {
+        res.emit('drain');
+      }
+    });
     compressor.on('end', () => {
-      originalEnd();
+      if (!res.writableEnded) {
+        originalEnd();
+      }
     });
     compressor.on('error', () => {
       if (!res.writableEnded) {
@@ -94,6 +103,9 @@ export function httpCompressionMiddleware(req: Request, res: Response, next: Nex
     });
     originalOn('drain', () => {
       compressor?.resume();
+    });
+    originalOn('close', () => {
+      compressor?.destroy();
     });
 
     return true;

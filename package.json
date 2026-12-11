@@ -20,6 +20,7 @@
     "@vitejs/plugin-react": "^6.1.1",
     "better-sqlite3": "^13.2.0",
     "dotenv": "^17.2.3",
+    "esbuild": "^0.28.0",
     "eslint": "^10.16.0",
     "express": "^4.21.2",
     "firebase": "^13.4.0",
@@ -34,6 +35,7 @@
     "react-markdown": "^10.1.0",
     "recharts": "^3.11.2",
     "remark-gfm": "^4.0.1",
+    "tsx": "^4.21.0",
     "unpdf": "^2.2.3",
     "vite": "^8.3.0",
     "zod": "^4.6.7"
@@ -44,9 +46,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
-    "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
-    "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "vite-plugin-pwa": "^2.0.0"
   }
