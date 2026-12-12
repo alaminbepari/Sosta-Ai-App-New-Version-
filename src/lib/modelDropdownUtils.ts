@@ -53,7 +53,9 @@ export function buildModelOptionMeta(
   model: AIModelRecord,
   isGuest: boolean
 ): ModelDropdownOptionMeta {
-  const requiresUpgrade = !isGuest && model.accessibleOnCurrentPlan === false;
+  const requiresUpgrade = isGuest
+    ? model.minPlanTier > 0 || model.accessibleOnCurrentPlan === false
+    : model.accessibleOnCurrentPlan === false;
   let creditLabel = 'Free';
   if (model.creditCostBase > 0) {
     creditLabel = `${formatCompactCredits(model.creditCostBase)} cr`;

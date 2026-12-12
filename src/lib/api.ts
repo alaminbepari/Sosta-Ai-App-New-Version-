@@ -43,10 +43,13 @@ import type { ProviderFamilyBrandingMap } from '../../shared/providerFamilies';
 import type {
   MotionAspectRatio,
   MotionDurationSec,
+  MotionProduceResult,
   MotionRenderResult,
   MotionStoryboard,
   MotionVideoAdminConfig,
   MotionVisualStyle,
+  MotionVoiceName,
+  MotionVoiceoverScript,
 } from '../../shared/motionVideo';
 import {
   formatProxyRecoveryError,
@@ -1190,9 +1193,93 @@ export const api = {
       planSlug?: string;
       allowedPlanSlugs?: string[];
       maxDurationSec: MotionDurationSec;
+      scriptModelName: string;
+      voiceoverEnabled: boolean;
+      defaultVoiceName: MotionVoiceName;
       storyboardModelName: string;
       renderCodeModelName: string;
     }>('/api/motion-video/config'),
+
+  directProduceMotionVideo: (payload: {
+    voiceoverInput: string;
+    visualStyle: MotionVisualStyle;
+    aspectRatio: MotionAspectRatio;
+    durationSec: MotionDurationSec;
+    referenceImages?: string[];
+    hasVideoFootage?: boolean;
+    footageDurationSec?: number;
+    footageFrames?: string[];
+  }) =>
+    requestJson<MotionProduceResult>('/api/motion-video/direct-produce', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  generateMotionVoiceoverScript: (payload: {
+    topic: string;
+    visualStyle: MotionVisualStyle;
+    aspectRatio: MotionAspectRatio;
+    durationSec: MotionDurationSec;
+    voiceName: MotionVoiceName;
+    includeVoiceover: boolean;
+    referenceImageDataUrl?: string;
+    referenceImages?: string[];
+    hasVideoFootage?: boolean;
+    footageDurationSec?: number;
+    footageFrames?: string[];
+  }) =>
+    requestJson<{ script: MotionVoiceoverScript; modelDisplayName: string }>(
+      '/api/motion-video/script',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  reviseMotionVoiceoverScript: (payload: {
+    script: MotionVoiceoverScript;
+    revisionPrompt: string;
+    referenceImageDataUrl?: string;
+    referenceImages?: string[];
+  }) =>
+    requestJson<{ script: MotionVoiceoverScript; modelDisplayName: string }>(
+      '/api/motion-video/revise-script',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  produceMotionVoiceAndAnimation: (payload: {
+    script: MotionVoiceoverScript;
+    referenceImageDataUrl?: string;
+    referenceImages?: string[];
+    hasVideoFootage?: boolean;
+    footageDurationSec?: number;
+    footageFrames?: string[];
+  }) =>
+    requestJson<MotionProduceResult>('/api/motion-video/produce', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  reviseMotionStoryboardAndAnimation: (payload: {
+    storyboard: MotionStoryboard;
+    revisionPrompt: string;
+    referenceImageDataUrl?: string;
+    referenceImages?: string[];
+    hasVideoFootage?: boolean;
+    footageFrames?: string[];
+  }) =>
+    requestJson<{
+      storyboard: MotionStoryboard;
+      renderCode: string;
+      usedFallbackTemplate?: boolean;
+      modelDisplayName: string;
+    }>('/api/motion-video/revise-animation', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   generateMotionStoryboard: (payload: {
     topic: string;
@@ -1220,7 +1307,12 @@ export const api = {
       }
     ),
 
-  renderMotionVideoCode: (payload: { storyboard: MotionStoryboard }) =>
+  renderMotionVideoCode: (payload: {
+    storyboard: MotionStoryboard;
+    referenceImageDataUrl?: string;
+    referenceImages?: string[];
+    hasVideoFootage?: boolean;
+  }) =>
     requestJson<MotionRenderResult>('/api/motion-video/render-code', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -1237,7 +1329,9 @@ export const api = {
         tierLevel: number;
         isActive: boolean;
       }>;
+      geminiVoiceoverReady: boolean;
       resolved: {
+        script: { id: string; displayName: string; modelKey: string; providerSlug: string } | null;
         storyboard: { id: string; displayName: string; modelKey: string; providerSlug: string } | null;
         renderCode: { id: string; displayName: string; modelKey: string; providerSlug: string } | null;
       };
@@ -1247,7 +1341,9 @@ export const api = {
     requestJson<{
       ok: boolean;
       config: MotionVideoAdminConfig;
+      geminiVoiceoverReady: boolean;
       resolved: {
+        script: { id: string; displayName: string; modelKey: string; providerSlug: string } | null;
         storyboard: { id: string; displayName: string; modelKey: string; providerSlug: string } | null;
         renderCode: { id: string; displayName: string; modelKey: string; providerSlug: string } | null;
       };

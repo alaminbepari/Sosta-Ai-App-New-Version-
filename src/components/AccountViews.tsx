@@ -686,7 +686,7 @@ export function SubscriptionBillingView({
                         : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
                     }`}
                   >
-                    20% Off
+                    2 Mo Free
                   </span>
                 </button>
               </div>

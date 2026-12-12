@@ -323,7 +323,7 @@ export function ManualPaymentModal({
                     <Lock className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                    {plan.name} · {billingCycle === 'yearly' ? 'Annual Plan (20% Off)' : 'Monthly Plan'}
+                    {plan.name} · {billingCycle === 'yearly' ? 'Annual Plan (2 Mo Free)' : 'Monthly Plan'}
                   </p>
                 </div>
               </div>

@@ -775,9 +775,32 @@ async function streamAnthropic(
         .filter((a) => a.kind === 'text' && a.textContent)
         .map((a) => `[Attached file: ${a.name}]\n${a.textContent?.slice(0, 40000)}`)
         .join('\n\n');
+      const combinedText = [textAttachments, m.content].filter(Boolean).join('\n\n');
+      const imageAttachments = (m.attachments ?? []).filter((a) => a.kind === 'image' && a.dataBase64);
+
+      if (imageAttachments.length > 0) {
+        return {
+          role: m.role,
+          content: [
+            ...imageAttachments.map((img) => ({
+              type: 'image',
+              source: {
+                type: 'base64',
+                media_type: img.mimeType,
+                data: img.dataBase64,
+              },
+            })),
+            {
+              type: 'text',
+              text: combinedText || 'Analyze the attached image.',
+            },
+          ],
+        };
+      }
+
       return {
         role: m.role,
-        content: [textAttachments, m.content].filter(Boolean).join('\n\n'),
+        content: combinedText,
       };
     });
 

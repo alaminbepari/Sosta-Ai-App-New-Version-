@@ -21,6 +21,7 @@ interface ModelSelectorDropdownProps {
   models: AIModelRecord[];
   selectedModelId: string;
   onSelectModel: (modelId: string) => void;
+  onLockedModelSelect?: (model: AIModelRecord) => void;
   autoOption?: ModelDropdownAutoOption;
   isGuest?: boolean;
   /** Compact header, inline chat composer, or form field styling */
@@ -38,6 +39,7 @@ export function ModelSelectorDropdown({
   models,
   selectedModelId,
   onSelectModel,
+  onLockedModelSelect,
   autoOption,
   isGuest = false,
   variant = 'header',
@@ -98,8 +100,15 @@ export function ModelSelectorDropdown({
     };
   }, [open, activeOptionIndex]);
 
-  const handleSelectManual = (modelId: string) => {
-    onSelectModel(modelId);
+  const handleSelectManual = (model: AIModelRecord) => {
+    const meta = buildModelOptionMeta(model, isGuest);
+    if (meta.requiresUpgrade && onLockedModelSelect) {
+      setOpen(false);
+      triggerRef.current?.focus();
+      onLockedModelSelect(model);
+      return;
+    }
+    onSelectModel(model.id);
     setOpen(false);
     triggerRef.current?.focus();
   };
@@ -141,7 +150,7 @@ export function ModelSelectorDropdown({
       } else {
         const modelIdx = hasAutoOption ? highlightedIndex - 1 : highlightedIndex;
         const target = models[modelIdx];
-        if (target) handleSelectManual(target.id);
+        if (target) handleSelectManual(target);
       }
     }
   };
@@ -356,15 +365,17 @@ export function ModelSelectorDropdown({
                     type="button"
                     role="option"
                     aria-selected={isSelected}
+                    aria-disabled={meta.requiresUpgrade ? true : undefined}
+                    data-locked={meta.requiresUpgrade ? 'true' : 'false'}
                     onMouseEnter={() => setHighlightedIndex(optionIdx)}
-                    onClick={() => handleSelectManual(model.id)}
+                    onClick={() => handleSelectManual(model)}
                     className={`w-full min-h-[46px] px-3 py-2 rounded-xl flex items-center justify-between gap-3 text-left transition-colors duration-150 cursor-pointer ${
                       isSelected
                         ? 'bg-[#F2F4F8] dark:bg-[#323232]'
                         : isHighlighted
                         ? 'bg-[#F7F7F7] dark:bg-[#2D2D2D]'
                         : 'hover:bg-[#F7F7F7] dark:hover:bg-[#2D2D2D]'
-                    }`}
+                    } ${meta.requiresUpgrade ? 'opacity-75' : ''}`}
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
@@ -377,12 +388,16 @@ export function ModelSelectorDropdown({
                             onError={(e) => {
                               e.currentTarget.style.display = 'none';
                             }}
-                            className="w-4 h-4 rounded-[4px] object-cover shrink-0"
+                            className={`w-4 h-4 rounded-[4px] object-cover shrink-0 ${
+                              meta.requiresUpgrade ? 'grayscale opacity-70' : ''
+                            }`}
                           />
                         )}
                         <span
                           className={`text-[13.5px] truncate ${
-                            isSelected
+                            meta.requiresUpgrade
+                              ? 'font-medium text-[#52525B] dark:text-[#A1A1AA]'
+                              : isSelected
                               ? 'font-semibold text-[#0D0D0D] dark:text-white'
                               : 'font-medium text-[#1F1F1F] dark:text-[#ECECEC]'
                           }`}
@@ -390,9 +405,8 @@ export function ModelSelectorDropdown({
                           {meta.title}
                         </span>
                         {meta.requiresUpgrade && (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#2563EB] dark:text-[#7AB3FF] shrink-0">
-                            <Lock className="w-3 h-3" />
-                            <span>Upgrade</span>
+                          <span className="text-[11px] font-medium text-[#2563EB] dark:text-[#7AB3FF] shrink-0">
+                            {isGuest ? 'Sign in' : 'Upgrade'}
                           </span>
                         )}
                       </div>
@@ -403,9 +417,11 @@ export function ModelSelectorDropdown({
 
                     <div className="flex items-center shrink-0">
                       <span className="w-4 h-4 inline-flex items-center justify-center">
-                        {isSelected && (
+                        {meta.requiresUpgrade ? (
+                          <Lock className="w-3.5 h-3.5 text-[#8E8E93] dark:text-[#71717A]" aria-label="Locked model" />
+                        ) : isSelected ? (
                           <Check className="w-4 h-4 text-[#0D0D0D] dark:text-white stroke-[2.25]" />
-                        )}
+                        ) : null}
                       </span>
                     </div>
                   </button>

@@ -63,9 +63,21 @@ test('buildModelOptionMeta handles free, base-credited, per-1k-token, and upgrad
   );
   assert.equal(trulyFree.creditLabel, 'Free');
 
-  const guestLocked = buildModelOptionMeta(
-    { ...sampleModel, accessibleOnCurrentPlan: false },
+  const guestFree = buildModelOptionMeta(
+    { ...sampleModel, minPlanTier: 0, accessibleOnCurrentPlan: true },
     true
   );
-  assert.equal(guestLocked.requiresUpgrade, false);
+  assert.equal(guestFree.requiresUpgrade, false);
+
+  const guestPaidTier = buildModelOptionMeta(
+    { ...sampleModel, minPlanTier: 1, accessibleOnCurrentPlan: undefined },
+    true
+  );
+  assert.equal(guestPaidTier.requiresUpgrade, true);
+
+  const guestInaccessible = buildModelOptionMeta(
+    { ...sampleModel, minPlanTier: 0, accessibleOnCurrentPlan: false },
+    true
+  );
+  assert.equal(guestInaccessible.requiresUpgrade, true);
 });

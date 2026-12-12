@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  NATIVE_SPRING,
   drawerSlideVariants,
   modalBackdropVariants,
-  pageRouteVariants,
 } from '../lib/motionConfig';
 import { CustomSelectDropdown } from './CustomSelectDropdown';
 import { AdminModelsCatalog } from './AdminModelsCatalog';
@@ -1230,7 +1230,7 @@ export function AdminDashboard({
     { id: 'settings', group: 'System', label: 'Settings & Audit Logs', icon: Settings },
   ];
 
-  const sidebar = (
+  const renderSidebar = (scope: 'desktop' | 'mobile') => (
     <div className="flex flex-col h-full bg-white dark:bg-[#0D1018] border-r border-slate-200 dark:border-[#1B2030]">
       <div className="p-4 border-b border-slate-200 dark:border-[#1B2030] flex items-center justify-between">
         <div>
@@ -1263,14 +1263,21 @@ export function AdminDashboard({
                 setTab(item.id);
                 setMobileOpen(false);
               }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`relative w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
                 active
-                  ? 'bg-[#4F6BFF]/12 text-[#3B5BFF] dark:text-[#8BA1FF]'
+                  ? 'text-[#3B5BFF] dark:text-[#8BA1FF]'
                   : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#151A28]'
               }`}
             >
-              <Icon className="w-4 h-4 shrink-0" />
-              <span>{item.label}</span>
+              {active && (
+                <motion.span
+                  layoutId={`admin-nav-pill-${scope}`}
+                  transition={NATIVE_SPRING}
+                  className="absolute inset-0 rounded-lg bg-[#4F6BFF]/12"
+                />
+              )}
+              <Icon className="relative z-10 w-4 h-4 shrink-0" />
+              <span className="relative z-10">{item.label}</span>
             </button>
           );
         })}
@@ -1299,7 +1306,7 @@ export function AdminDashboard({
 
   return (
     <div className="h-screen flex overflow-hidden bg-[#F8F9FC] dark:bg-[#090B10] text-slate-900 dark:text-slate-100">
-      <aside className="hidden lg:block w-[256px] shrink-0 h-full">{sidebar}</aside>
+      <aside className="hidden lg:block w-[256px] shrink-0 h-full">{renderSidebar('desktop')}</aside>
 
       <AnimatePresence>
         {mobileOpen && (
@@ -1323,7 +1330,7 @@ export function AdminDashboard({
               exit="exit"
               className="relative z-10 w-[264px] max-w-[80vw] h-full shadow-2xl"
             >
-              {sidebar}
+              {renderSidebar('mobile')}
             </motion.div>
           </div>
         )}
@@ -1373,15 +1380,13 @@ export function AdminDashboard({
               </div>
             )}
 
-            <AnimatePresence mode="wait">
-              <motion.div
-                key={tab}
-                variants={pageRouteVariants}
-                initial="initial"
-                animate="animate"
-                exit="exit"
-                className="space-y-6"
-              >
+            <motion.div
+              key={tab}
+              initial={{ opacity: 0, y: 12, scale: 0.994 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+              className="space-y-6 will-change-transform"
+            >
             {/* OVERVIEW TAB */}
             {tab === 'overview' && kpis && (
               <>
@@ -5831,8 +5836,7 @@ export function AdminDashboard({
                 </div>
               </div>
             )}
-              </motion.div>
-            </AnimatePresence>
+            </motion.div>
           </div>
         </main>
       </div>

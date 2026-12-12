@@ -4,36 +4,49 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Clapperboard,
+  Clock,
   Code2,
   Copy,
   Download,
-  Film,
+  ImagePlus,
   Loader2,
   Lock,
+  Palette,
   Pause,
   Play,
   Plus,
+  Ratio,
   RefreshCw,
   RotateCcw,
   Send,
   Sparkles,
-  Trash2,
+  Upload,
+  Video,
+  Volume2,
+  VolumeX,
   Wand2,
+  X,
 } from 'lucide-react';
 import {
   MOTION_ASPECT_RATIOS,
   MOTION_DURATIONS,
+  MOTION_MAX_FOOTAGE_FILE_BYTES,
+  MOTION_MAX_FOOTAGE_FRAMES,
+  MOTION_MAX_REFERENCE_IMAGES,
   MOTION_VISUAL_STYLES,
   getDefaultThemeForStyle,
-  rebalanceSceneDurations,
   type MotionAspectRatio,
   type MotionDurationSec,
   type MotionStoryboard,
   type MotionStoryboardScene,
   type MotionVisualStyle,
 } from '../../shared/motionVideo';
+import { AnimatePresence, motion } from 'motion/react';
 import { api } from '../lib/api';
+import { NATIVE_SPRING } from '../lib/motionConfig';
 import { buildMotionPlayerSrcDoc } from '../lib/motionVideoRuntime';
+import { CustomSelectDropdown, type CustomSelectOption } from './CustomSelectDropdown';
 
 interface MotionVideoStudioProps {
   onBack?: () => void;
@@ -43,21 +56,40 @@ interface MotionVideoStudioProps {
 
 type StudioStep = 1 | 2 | 3;
 
-const TOPIC_EXAMPLES: ReadonlyArray<{ label: string; text: string; style: MotionVisualStyle }> = [
+interface UploadedRefImage {
+  id: string;
+  dataUrl: string;
+  name: string;
+  sizeBytes: number;
+}
+
+interface UploadedVideoFootage {
+  file: File;
+  previewUrl: string;
+  name: string;
+  sizeBytes: number;
+  durationSec: number;
+  width: number;
+  height: number;
+  thumbnailDataUrl: string;
+  sampleFrames: string[];
+}
+
+const VOICEOVER_EXAMPLES: ReadonlyArray<{ label: string; text: string; style: MotionVisualStyle }> = [
   {
-    label: 'SaaS Product Launch',
+    label: 'Product Launch',
     style: 'Tech Explainer',
-    text: 'Introduce SostaAI Workspace — one unified AI platform combining GPT, Claude, Gemini, Live Connectors, and Code Studio so teams ship 3x faster at half the cost.',
+    text: 'Meet the next generation of smart workspaces. Automate your daily workflow, connect every tool in one place, and launch projects three times faster.',
   },
   {
-    label: 'AI Trends Infographic',
+    label: 'Stats Explainer',
     style: 'Infographic',
-    text: '2026 Global AI Productivity Report: 78% of developers use AI copilots daily, code delivery speed rose 2.6x, and autonomous agents save 11 hours per week.',
+    text: 'In 2026, over 78 percent of creative teams ship faster with AI automation, cutting production time in half and saving eleven hours every week.',
   },
   {
-    label: 'Bangla Tech Promo',
+    label: 'Bangla Promo',
     style: 'Dark Neon',
-    text: 'স্মার্ট ফ্রিল্যান্সিং ও AI অটোমেশন ২০২৬: কিভাবে ডিজিটাল ক্রিয়েটররা AI টুল ব্যবহার করে ৩ গুণ দ্রুত ভিডিও, ওয়েবসাইট ও কনটেন্ট তৈরি করছে।',
+    text: 'আধুনিক AI অটোমেশন দিয়ে মাত্র কয়েক মিনিটেই বানান প্রফেশনাল মোশন ভিডিও, কনটেন্ট এবং ডিজিটাল প্রোডাক্ট — আপনার কাজ হবে তিন গুণ দ্রুত।',
   },
 ];
 
@@ -70,27 +102,253 @@ function formatTimeSec(sec: number): string {
   return `${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${tenths}`;
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+async function readAndCompressReferenceImage(file: File): Promise<UploadedRefImage> {
+  const allowed = ['image/png', 'image/jpeg', 'image/webp'];
+  if (!allowed.includes(file.type)) {
+    throw new Error('Only PNG, JPEG, or WebP images are supported.');
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error(`${file.name} exceeds the 10 MB limit.`);
+  }
+
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Unable to read image file.'));
+    reader.readAsDataURL(file);
+  });
+
+  const compressed = await new Promise<string>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 1440;
+      const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+      if (scale === 1 && rawDataUrl.length < 1_400_000) {
+        resolve(rawDataUrl);
+        return;
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(rawDataUrl);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const outMime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+      const outUrl = canvas.toDataURL(outMime, 0.85);
+      resolve(outUrl.length < rawDataUrl.length ? outUrl : rawDataUrl);
+    };
+    img.onerror = () => resolve(rawDataUrl);
+    img.src = rawDataUrl;
+  });
+
+  return {
+    id: `img-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    dataUrl: compressed,
+    name: file.name,
+    sizeBytes: Math.round((compressed.length * 3) / 4),
+  };
+}
+
+function detectAspectRatioFromDimensions(width: number, height: number): MotionAspectRatio {
+  if (!width || !height) return '16:9';
+  const ratio = width / height;
+  if (ratio < 0.8) return '9:16';
+  if (ratio <= 1.2) return '1:1';
+  return '16:9';
+}
+
+function pickNearestDuration(sec: number, maxAllowed: MotionDurationSec): MotionDurationSec {
+  const allowed = MOTION_DURATIONS.filter((d) => d <= maxAllowed);
+  if (allowed.length === 0) return 15;
+  let best = allowed[0];
+  let bestDiff = Math.abs(sec - best);
+  for (const d of allowed) {
+    const diff = Math.abs(sec - d);
+    if (diff < bestDiff) {
+      best = d;
+      bestDiff = diff;
+    }
+  }
+  return best;
+}
+
+async function inspectAndSampleVideoFootage(file: File): Promise<UploadedVideoFootage> {
+  const allowedMimes = ['video/mp4', 'video/webm', 'video/quicktime'];
+  const lowerName = file.name.toLowerCase();
+  const hasValidExt =
+    lowerName.endsWith('.mp4') || lowerName.endsWith('.webm') || lowerName.endsWith('.mov');
+  if (!allowedMimes.includes(file.type) && !hasValidExt) {
+    throw new Error('Only MP4, WebM, or MOV video clips are supported.');
+  }
+  if (file.size > MOTION_MAX_FOOTAGE_FILE_BYTES) {
+    throw new Error(`Video clip exceeds the ${formatBytes(MOTION_MAX_FOOTAGE_FILE_BYTES)} limit.`);
+  }
+
+  const previewUrl = URL.createObjectURL(file);
+  try {
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+    video.src = previewUrl;
+
+    await new Promise<void>((resolve, reject) => {
+      const timeout = window.setTimeout(() => reject(new Error('Timed out reading video metadata.')), 12000);
+      video.onloadedmetadata = () => {
+        window.clearTimeout(timeout);
+        resolve();
+      };
+      video.onerror = () => {
+        window.clearTimeout(timeout);
+        reject(new Error('Unable to decode this video file in your browser. Try an MP4 (H.264) clip.'));
+      };
+      video.load();
+    });
+
+    const durationSec = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 15;
+    const width = video.videoWidth || 1280;
+    const height = video.videoHeight || 720;
+
+    // Extract up to 3 lightweight JPEG keyframes for AI vision context + thumbnail preview
+    const sampleFractions = [0.12, 0.5, 0.82].slice(0, MOTION_MAX_FOOTAGE_FRAMES);
+    const sampleFrames: string[] = [];
+    const maxDim = 640;
+    const scale = Math.min(1, maxDim / Math.max(width, height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    const ctx = canvas.getContext('2d');
+
+    if (ctx) {
+      for (const frac of sampleFractions) {
+        const targetTime = Math.min(Math.max(0.1, durationSec * frac), Math.max(0.1, durationSec - 0.15));
+        try {
+          await new Promise<void>((resolve) => {
+            let done = false;
+            const finish = () => {
+              if (!done) {
+                done = true;
+                resolve();
+              }
+            };
+            video.onseeked = finish;
+            window.setTimeout(finish, 1800);
+            video.currentTime = targetTime;
+          });
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+          if (dataUrl.startsWith('data:image/jpeg;base64,')) {
+            sampleFrames.push(dataUrl);
+          }
+        } catch {
+          // Ignore individual frame capture error
+        }
+      }
+    }
+
+    return {
+      file,
+      previewUrl,
+      name: file.name,
+      sizeBytes: file.size,
+      durationSec,
+      width,
+      height,
+      thumbnailDataUrl: sampleFrames[0] || '',
+      sampleFrames,
+    };
+  } catch (err) {
+    URL.revokeObjectURL(previewUrl);
+    throw err;
+  }
+}
+
+
+
 export function MotionVideoStudio({
   onBack,
   onOpenUpgrade,
   initialAllowed = true,
 }: MotionVideoStudioProps) {
-  const [step, setStep] = useState<StudioStep>(1);
-
-  // Step 1 inputs
-  const [topic, setTopic] = useState('');
-  const [visualStyle, setVisualStyle] = useState<MotionVisualStyle>('Tech Explainer');
-  const [aspectRatio, setAspectRatio] = useState<MotionAspectRatio>('16:9');
-  const [durationSec, setDurationSec] = useState<MotionDurationSec>(15);
-
-  // Step 2 storyboard & revision
-  const [storyboard, setStoryboard] = useState<MotionStoryboard | null>(null);
-  const [revisionPrompt, setRevisionPrompt] = useState('');
-  const [activeModelLabel, setActiveModelLabel] = useState<string>('Claude');
-  const [maxAllowedDuration, setMaxAllowedDuration] = useState<MotionDurationSec>(60);
+  const [step, setStepState] = useState<StudioStep>(1);
+  const [stepDirection, setStepDirection] = useState<1 | -1>(1);
+  const [hasStepChanged, setHasStepChanged] = useState(false);
+  const setStep = useCallback((next: StudioStep) => {
+    setStepState((prev) => {
+      if (prev !== next) {
+        setStepDirection(next > prev ? 1 : -1);
+        setHasStepChanged(true);
+      }
+      return next;
+    });
+  }, []);
+  const [maxAllowedDuration, setMaxAllowedDuration] = useState<MotionDurationSec>(120);
   const [configLoading, setConfigLoading] = useState<boolean>(true);
   const [studioEnabled, setStudioEnabled] = useState<boolean>(true);
   const [planAllowed, setPlanAllowed] = useState<boolean>(initialAllowed);
+
+  // Step 1: Direct Voiceover + Optional Video Footage + Multi-Image + Visual Style + Compact Dropdowns
+  const [voiceoverText, setVoiceoverText] = useState('');
+  const [visualStyle, setVisualStyle] = useState<MotionVisualStyle>('Tech Explainer');
+  const [aspectRatio, setAspectRatio] = useState<MotionAspectRatio>('16:9');
+  const [durationSec, setDurationSec] = useState<MotionDurationSec>(15);
+  const [referenceImages, setReferenceImages] = useState<UploadedRefImage[]>([]);
+  const [videoFootage, setVideoFootage] = useState<UploadedVideoFootage | null>(null);
+  const [loadingFootage, setLoadingFootage] = useState(false);
+  const [keepFootageAudio, setKeepFootageAudio] = useState(true);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const footageInputRef = useRef<HTMLInputElement | null>(null);
+  const videoFootageRef = useRef<UploadedVideoFootage | null>(null);
+  const keepFootageAudioRef = useRef<boolean>(true);
+  videoFootageRef.current = videoFootage;
+  keepFootageAudioRef.current = keepFootageAudio;
+
+  // Step 2: Full Storyboard & Live Synced Preview
+  const [storyboard, setStoryboard] = useState<MotionStoryboard | null>(null);
+  const [renderCode, setRenderCode] = useState<string>('');
+  const [storyboardRevisionPrompt, setStoryboardRevisionPrompt] = useState('');
+  const [storyboardDirty, setStoryboardDirty] = useState(false);
+
+  // Step 3: Final Rendered MP4 Video inside Dashboard
+  const [finalVideo, setFinalVideo] = useState<{
+    url: string;
+    mimeType: string;
+    extension: 'mp4' | 'webm';
+    sizeBytes: number;
+    hasAudio: boolean;
+    fileName: string;
+  } | null>(null);
+  const finalVideoUrlRef = useRef<string | null>(null);
+
+  // Loading & feedback states
+  const [draftingVoiceover, setDraftingVoiceover] = useState(false);
+  const [producingVideo, setProducingVideo] = useState(false);
+  const [revisingAnimation, setRevisingAnimation] = useState(false);
+  const [resyncingCanvas, setResyncingCanvas] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [showCodeDrawer, setShowCodeDrawer] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  // Live Preview Player & Export states
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [isMuted, setIsMuted] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [totalDuration, setTotalDuration] = useState<number>(15);
+  const [activeSceneIndex, setActiveSceneIndex] = useState(0);
+  const [exporting, setExporting] = useState(false);
+  const [exportProgress, setExportProgress] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -99,18 +357,13 @@ export function MotionVideoStudio({
       .getMotionVideoConfig()
       .then((cfg) => {
         if (cancelled) return;
-        const label =
-          cfg.storyboardModelName === cfg.renderCodeModelName
-            ? cfg.renderCodeModelName
-            : `${cfg.storyboardModelName} + ${cfg.renderCodeModelName}`;
-        if (label) setActiveModelLabel(label);
         setStudioEnabled(cfg.enabled);
         setPlanAllowed(cfg.planAllowed !== false);
         setMaxAllowedDuration(cfg.maxDurationSec);
         setDurationSec((prev) => (prev > cfg.maxDurationSec ? cfg.maxDurationSec : prev));
       })
       .catch(() => {
-        // Keep initialAllowed fallback if config fetch fails transiently
+        // Keep safe defaults / initialAllowed fallback
       })
       .finally(() => {
         if (!cancelled) setConfigLoading(false);
@@ -120,40 +373,68 @@ export function MotionVideoStudio({
     };
   }, []);
 
-  // Step 3 rendered animation
-  const [renderCode, setRenderCode] = useState<string>('');
-  const [isRendered, setIsRendered] = useState(false);
-  const [showCodeDrawer, setShowCodeDrawer] = useState(false);
-  const [copiedCode, setCopiedCode] = useState(false);
+  useEffect(() => {
+    return () => {
+      if (finalVideoUrlRef.current) {
+        URL.revokeObjectURL(finalVideoUrlRef.current);
+      }
+      if (videoFootageRef.current?.previewUrl) {
+        URL.revokeObjectURL(videoFootageRef.current.previewUrl);
+      }
+    };
+  }, []);
 
-  // Loading & feedback states
-  const [generatingStoryboard, setGeneratingStoryboard] = useState(false);
-  const [revisingStoryboard, setRevisingStoryboard] = useState(false);
-  const [renderingVideo, setRenderingVideo] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const clearFinalVideo = useCallback(() => {
+    if (finalVideoUrlRef.current) {
+      URL.revokeObjectURL(finalVideoUrlRef.current);
+      finalVideoUrlRef.current = null;
+    }
+    setFinalVideo(null);
+  }, []);
 
-  // Player & export state
-  const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const [isPlaying, setIsPlaying] = useState(true);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [totalDuration, setTotalDuration] = useState<number>(15);
-  const [activeSceneIndex, setActiveSceneIndex] = useState(0);
-  const [exporting, setExporting] = useState(false);
-  const [exportProgress, setExportProgress] = useState(0);
+  const clearVideoFootage = useCallback(() => {
+    setVideoFootage((prev) => {
+      if (prev?.previewUrl) {
+        URL.revokeObjectURL(prev.previewUrl);
+      }
+      return null;
+    });
+  }, []);
+
+  const referenceImageDataUrls = useMemo(
+    () => referenceImages.map((img) => img.dataUrl),
+    [referenceImages]
+  );
+
+  const hasPreviewReady = Boolean(storyboard);
+  const hasVoiceoverAudio = Boolean(storyboard?.scenes.some((s) => Boolean(s.audioDataUrl)));
+  const hasAnyPreviewAudio = hasVoiceoverAudio || Boolean(videoFootage && keepFootageAudio);
 
   const playerSrcDoc = useMemo(() => {
-    if (!isRendered || !storyboard) return '';
-    return buildMotionPlayerSrcDoc({ storyboard, renderCode });
-  }, [isRendered, storyboard, renderCode]);
+    if (!storyboard) return '';
+    return buildMotionPlayerSrcDoc({
+      storyboard,
+      renderCode,
+      referenceImages: referenceImageDataUrls,
+      hasVideoFootage: Boolean(videoFootage || storyboard.hasVideoFootage),
+    });
+  }, [storyboard, renderCode, referenceImageDataUrls, videoFootage]);
 
   const sceneBoundaries = useMemo(() => {
     if (!storyboard) return [];
     let cursor = 0;
     return storyboard.scenes.map((s) => {
       const start = cursor;
-      cursor += Math.max(1, s.durationSec);
-      return { id: s.id, title: s.title, sceneNumber: s.sceneNumber, start, end: cursor, duration: s.durationSec };
+      cursor += Math.max(1, Number(s.durationSec) || 1);
+      return {
+        id: s.id,
+        title: s.title,
+        sceneNumber: s.sceneNumber,
+        start,
+        end: cursor,
+        duration: Number(s.durationSec) || 1,
+        hasAudio: Boolean(s.audioDataUrl),
+      };
     });
   }, [storyboard]);
 
@@ -163,14 +444,22 @@ export function MotionVideoStudio({
     win.postMessage(message, '*');
   }, []);
 
-  // Listen strictly to messages originating from our sandboxed player iframe
+  // Strict message listener for sandboxed preview iframe
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
       const data = event.data as Record<string, unknown> | null;
       if (!data || typeof data !== 'object' || typeof data.type !== 'string') return;
 
-      if (data.type === 'MOTION_TIME_UPDATE') {
+      if (data.type === 'MOTION_READY') {
+        if (videoFootageRef.current) {
+          postToPlayer({
+            type: 'MOTION_SET_FOOTAGE',
+            file: videoFootageRef.current.file,
+            keepOriginalAudio: keepFootageAudioRef.current,
+          });
+        }
+      } else if (data.type === 'MOTION_TIME_UPDATE') {
         if (typeof data.currentTime === 'number' && Number.isFinite(data.currentTime)) {
           setCurrentTime(data.currentTime);
         }
@@ -192,123 +481,294 @@ export function MotionVideoStudio({
         setExportProgress(100);
         const buf = data.buffer;
         if (buf instanceof ArrayBuffer) {
-          const mimeType = typeof data.mimeType === 'string' && data.mimeType ? data.mimeType : 'video/mp4';
-          const ext = typeof data.extension === 'string' && data.extension === 'mp4' ? 'mp4' : 'webm';
+          const mimeType =
+            typeof data.mimeType === 'string' && data.mimeType ? data.mimeType : 'video/mp4';
+          const ext: 'mp4' | 'webm' =
+            typeof data.extension === 'string' && data.extension === 'mp4' ? 'mp4' : 'webm';
+          const hasAudio = Boolean(data.hasAudio);
           const blob = new Blob([buf], { type: mimeType });
           const url = URL.createObjectURL(blob);
-          const safeName = (storyboard?.videoTitle || 'ai-motion-video')
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '-')
-            .replace(/^-+|-+$/g, '')
-            .slice(0, 48) || 'ai-motion-video';
-          const anchor = document.createElement('a');
-          anchor.href = url;
-          anchor.download = `${safeName}.${ext}`;
-          document.body.appendChild(anchor);
-          anchor.click();
-          document.body.removeChild(anchor);
-          window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+
+          if (finalVideoUrlRef.current) {
+            URL.revokeObjectURL(finalVideoUrlRef.current);
+          }
+          finalVideoUrlRef.current = url;
+
+          const safeName =
+            (storyboard?.videoTitle || 'ai-motion-video')
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '-')
+              .replace(/^-+|-+$/g, '')
+              .slice(0, 48) || 'ai-motion-video';
+
+          setFinalVideo({
+            url,
+            mimeType,
+            extension: ext,
+            sizeBytes: blob.size,
+            hasAudio,
+            fileName: `${safeName}.${ext}`,
+          });
+          setStep(3);
           setStatusNotice(
-            ext === 'mp4'
-              ? `Downloaded ${safeName}.mp4 successfully.`
-              : `Downloaded ${safeName}.webm (this browser's recorder outputs WebM).`
+            `Final video rendered (${ext.toUpperCase()}). Watch it in the player or download below.`
           );
         }
       } else if (data.type === 'MOTION_EXPORT_ERROR') {
         setExporting(false);
         setExportProgress(0);
-        setErrorMsg(typeof data.error === 'string' ? data.error : 'Video export failed in this browser.');
+        setErrorMsg(
+          typeof data.error === 'string' ? data.error : 'Video encoding failed in this browser.'
+        );
       }
     };
 
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [storyboard]);
+  }, [storyboard, postToPlayer]);
 
-  const handleGenerateStoryboard = async () => {
-    const cleanTopic = topic.trim();
-    if (cleanTopic.length < 4) {
-      setErrorMsg('Please enter a video topic or brief (at least 4 characters).');
+  // Keep sandboxed player synced if user swaps or removes footage while preview is active
+  useEffect(() => {
+    if (!hasPreviewReady) return;
+    postToPlayer({
+      type: 'MOTION_SET_FOOTAGE',
+      file: videoFootage?.file || null,
+      keepOriginalAudio: keepFootageAudioRef.current,
+    });
+  }, [videoFootage, hasPreviewReady, postToPlayer]);
+
+  // Keep sandboxed player synced if user toggles original footage audio live
+  useEffect(() => {
+    if (!hasPreviewReady || !videoFootage) return;
+    postToPlayer({
+      type: 'MOTION_SET_FOOTAGE_AUDIO',
+      keepOriginalAudio: keepFootageAudio,
+    });
+  }, [keepFootageAudio, hasPreviewReady, videoFootage, postToPlayer]);
+
+  // =========================================================================
+  // HANDLERS: MULTIPLE IMAGES + DIRECT VOICEOVER -> STORYBOARD -> FINAL MP4
+  // =========================================================================
+
+  const handleReferenceImagesSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (fileList.length === 0) return;
+
+    const remainingSlots = MOTION_MAX_REFERENCE_IMAGES - referenceImages.length;
+    if (remainingSlots <= 0) {
+      setErrorMsg(`You can add up to ${MOTION_MAX_REFERENCE_IMAGES} images.`);
+      return;
+    }
+
+    setErrorMsg(null);
+    const filesToProcess = fileList.slice(0, remainingSlots);
+    const added: UploadedRefImage[] = [];
+    for (const file of filesToProcess) {
+      try {
+        const processed = await readAndCompressReferenceImage(file);
+        added.push(processed);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to load selected image.');
+      }
+    }
+    if (added.length > 0) {
+      setReferenceImages((prev) => [...prev, ...added].slice(0, MOTION_MAX_REFERENCE_IMAGES));
+    }
+  };
+
+  const handleRemoveReferenceImage = (id: string) => {
+    setReferenceImages((prev) => prev.filter((img) => img.id !== id));
+  };
+
+  const handleVideoFootageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setErrorMsg(null);
+    setStatusNotice(null);
+    setLoadingFootage(true);
+    try {
+      const inspected = await inspectAndSampleVideoFootage(file);
+      setVideoFootage((prev) => {
+        if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+        return inspected;
+      });
+      const detectedRatio = detectAspectRatioFromDimensions(inspected.width, inspected.height);
+      const suggestedDuration = pickNearestDuration(inspected.durationSec, maxAllowedDuration);
+      setAspectRatio(detectedRatio);
+      setDurationSec(suggestedDuration);
+      setStatusNotice(
+        `Video footage attached (${Math.round(inspected.durationSec)}s · ${detectedRatio}). AI will add synced motion overlays directly over your footage.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load video footage.');
+    } finally {
+      setLoadingFootage(false);
+    }
+  };
+
+  // Optional quick inline AI helper to expand/polish voiceover right inside the box
+  const handleQuickWriteVoiceover = async () => {
+    const cleanInput = voiceoverText.trim();
+    if (cleanInput.length < 4) {
+      setErrorMsg('Type a short topic or idea first, then click AI Write.');
       return;
     }
     setErrorMsg(null);
     setStatusNotice(null);
-    setGeneratingStoryboard(true);
+    setDraftingVoiceover(true);
     try {
-      const res = await api.generateMotionStoryboard({
-        topic: cleanTopic,
+      const res = await api.generateMotionVoiceoverScript({
+        topic: cleanInput,
         visualStyle,
         aspectRatio,
         durationSec,
+        voiceName: 'Kore',
+        includeVoiceover: true,
+        referenceImages: referenceImageDataUrls.length > 0 ? referenceImageDataUrls : undefined,
+        hasVideoFootage: Boolean(videoFootage),
+        footageDurationSec: videoFootage?.durationSec,
+        footageFrames: videoFootage?.sampleFrames.length ? videoFootage.sampleFrames : undefined,
       });
-      setStoryboard(res.storyboard);
-      setActiveModelLabel(res.modelDisplayName || 'Claude');
-      setTotalDuration(res.storyboard.totalDurationSec);
-      setIsRendered(false);
-      setRenderCode('');
-      setStep(2);
+      const combinedNarration = res.script.scenes.map((s) => s.voiceoverText).join(' ');
+      if (combinedNarration) {
+        setVoiceoverText(combinedNarration);
+        setStatusNotice('Voiceover script drafted. Edit freely or click Generate Video.');
+      }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to generate storyboard.');
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to write voiceover script.');
     } finally {
-      setGeneratingStoryboard(false);
+      setDraftingVoiceover(false);
     }
   };
 
-  const handleRequestRevision = async () => {
-    if (!storyboard) return;
-    const prompt = revisionPrompt.trim();
-    if (prompt.length < 3) {
-      setErrorMsg('Enter what you would like Claude to revise in the storyboard.');
+  // Step 1 -> Step 2: Direct fast production (silent background voiceover + synced Storyboard & Animation)
+  const handleDirectGenerateVideo = async () => {
+    const cleanInput = voiceoverText.trim();
+    if (cleanInput.length < 4) {
+      setErrorMsg('Please write your voiceover script or video topic (at least 4 characters).');
       return;
     }
     setErrorMsg(null);
     setStatusNotice(null);
-    setRevisingStoryboard(true);
+    setProducingVideo(true);
     try {
-      const res = await api.reviseMotionStoryboard({
-        storyboard,
-        revisionPrompt: prompt,
+      const res = await api.directProduceMotionVideo({
+        voiceoverInput: cleanInput,
+        visualStyle,
+        aspectRatio,
+        durationSec,
+        referenceImages: referenceImageDataUrls.length > 0 ? referenceImageDataUrls : undefined,
+        hasVideoFootage: Boolean(videoFootage),
+        footageDurationSec: videoFootage?.durationSec,
+        footageFrames: videoFootage?.sampleFrames.length ? videoFootage.sampleFrames : undefined,
       });
       setStoryboard(res.storyboard);
-      setActiveModelLabel(res.modelDisplayName || activeModelLabel);
-      setRevisionPrompt('');
-      setIsRendered(false);
-      setStatusNotice('Storyboard revised by Claude. Review the updated scenes below.');
+      setRenderCode(res.renderCode || '');
+      setStoryboardDirty(false);
+      setTotalDuration(res.storyboard.totalDurationSec);
+      setCurrentTime(0);
+      setIsPlaying(true);
+      clearFinalVideo();
+      setStep(2);
+      setStatusNotice(
+        videoFootage
+          ? 'Video footage & synced motion overlays ready. Review scenes or approve to render your final MP4.'
+          : 'Storyboard & synced animation ready. Review scenes or approve to render your final MP4.'
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to generate motion video.');
+    } finally {
+      setProducingVideo(false);
+    }
+  };
+
+  // Step 2: Revise Storyboard & regenerate synced Canvas Animation (audio stays synced)
+  const handleReviseStoryboardAndAnimation = async () => {
+    if (!storyboard) return;
+    const prompt = storyboardRevisionPrompt.trim();
+    if (prompt.length < 3) {
+      setErrorMsg('Describe what changes you want in the storyboard or animation.');
+      return;
+    }
+    setErrorMsg(null);
+    setStatusNotice(null);
+    setRevisingAnimation(true);
+    try {
+      const res = await api.reviseMotionStoryboardAndAnimation({
+        storyboard,
+        revisionPrompt: prompt,
+        referenceImages: referenceImageDataUrls.length > 0 ? referenceImageDataUrls : undefined,
+        hasVideoFootage: Boolean(videoFootage || storyboard.hasVideoFootage),
+        footageFrames: videoFootage?.sampleFrames.length ? videoFootage.sampleFrames : undefined,
+      });
+      setStoryboard(res.storyboard);
+      setRenderCode(res.renderCode || '');
+      setStoryboardRevisionPrompt('');
+      setStoryboardDirty(false);
+      setTotalDuration(res.storyboard.totalDurationSec);
+      setCurrentTime(0);
+      setIsPlaying(true);
+      clearFinalVideo();
+      setStatusNotice('Storyboard & animation updated.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to revise storyboard.');
     } finally {
-      setRevisingStoryboard(false);
+      setRevisingAnimation(false);
     }
   };
 
-  const handleApproveAndRender = async () => {
+  // Step 2: Re-sync Canvas after manual edits
+  const handleResyncManualEdits = async () => {
     if (!storyboard) return;
     setErrorMsg(null);
     setStatusNotice(null);
-    setRenderingVideo(true);
+    setResyncingCanvas(true);
     try {
-      const balanced: MotionStoryboard = {
-        ...storyboard,
-        scenes: rebalanceSceneDurations(storyboard.scenes, storyboard.totalDurationSec),
-      };
-      setStoryboard(balanced);
-      const res = await api.renderMotionVideoCode({ storyboard: balanced });
+      const res = await api.renderMotionVideoCode({
+        storyboard,
+        referenceImages: referenceImageDataUrls.length > 0 ? referenceImageDataUrls : undefined,
+        hasVideoFootage: Boolean(videoFootage || storyboard.hasVideoFootage),
+      });
       setRenderCode(res.renderCode || '');
-      setActiveModelLabel(res.modelDisplayName || activeModelLabel);
-      setIsRendered(true);
-      setIsPlaying(true);
+      setStoryboardDirty(false);
       setCurrentTime(0);
-      setTotalDuration(balanced.totalDurationSec);
-      setStep(3);
-      setStatusNotice('Animation rendered and ready to preview or download.');
+      setIsPlaying(true);
+      clearFinalVideo();
+      setStatusNotice('Preview updated with your edits.');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to render motion video.');
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update preview.');
     } finally {
-      setRenderingVideo(false);
+      setResyncingCanvas(false);
     }
   };
 
-  const updateScene = (sceneId: string, patch: Partial<MotionStoryboardScene>) => {
+  // Step 2 -> Step 3: Approve & Render Combined Audio + Video MP4 inside Dashboard
+  const handleApproveAndRenderFinalMp4 = () => {
+    if (!storyboard || exporting) return;
+    setErrorMsg(null);
+    setStatusNotice(null);
+    setExporting(true);
+    setExportProgress(1);
+    setStep(3);
+    window.setTimeout(() => {
+      postToPlayer({ type: 'MOTION_EXPORT' });
+    }, 80);
+  };
+
+  const handleDownloadFinalVideo = () => {
+    if (!finalVideo) return;
+    const anchor = document.createElement('a');
+    anchor.href = finalVideo.url;
+    anchor.download = finalVideo.fileName;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+  };
+
+  const updateStoryboardScene = (sceneId: string, patch: Partial<MotionStoryboardScene>) => {
     setStoryboard((prev) => {
       if (!prev) return prev;
       return {
@@ -316,41 +776,7 @@ export function MotionVideoStudio({
         scenes: prev.scenes.map((s) => (s.id === sceneId ? { ...s, ...patch } : s)),
       };
     });
-    setIsRendered(false);
-  };
-
-  const handleAddScene = () => {
-    setStoryboard((prev) => {
-      if (!prev || prev.scenes.length >= 12) return prev;
-      const nextNum = prev.scenes.length + 1;
-      const nextScene: MotionStoryboardScene = {
-        id: `scene-${Date.now().toString(36)}`,
-        sceneNumber: nextNum,
-        durationSec: 4,
-        title: `Scene ${nextNum} Highlight`,
-        subtitle: 'Add your key point or call-to-action here.',
-        visualAnimation: 'Clean kinetic slide-in with geometric accent reveal.',
-        accentColor: prev.colorTheme.accent,
-        layoutStyle: 'split-stat',
-      };
-      return {
-        ...prev,
-        scenes: rebalanceSceneDurations([...prev.scenes, nextScene], prev.totalDurationSec),
-      };
-    });
-    setIsRendered(false);
-  };
-
-  const handleRemoveScene = (sceneId: string) => {
-    setStoryboard((prev) => {
-      if (!prev || prev.scenes.length <= 1) return prev;
-      const filtered = prev.scenes.filter((s) => s.id !== sceneId);
-      return {
-        ...prev,
-        scenes: rebalanceSceneDurations(filtered, prev.totalDurationSec),
-      };
-    });
-    setIsRendered(false);
+    setStoryboardDirty(true);
   };
 
   const handleThemeColorChange = (key: 'background' | 'primary' | 'accent', value: string) => {
@@ -364,11 +790,12 @@ export function MotionVideoStudio({
         },
       };
     });
-    setIsRendered(false);
+    setStoryboardDirty(true);
   };
 
+  // Live Preview controls
   const handleTogglePlay = () => {
-    if (!isRendered || exporting) return;
+    if (!hasPreviewReady || exporting) return;
     if (isPlaying) {
       postToPlayer({ type: 'MOTION_PAUSE' });
       setIsPlaying(false);
@@ -378,26 +805,23 @@ export function MotionVideoStudio({
     }
   };
 
+  const handleToggleMute = () => {
+    const nextMuted = !isMuted;
+    setIsMuted(nextMuted);
+    postToPlayer({ type: 'MOTION_SET_MUTED', muted: nextMuted });
+  };
+
   const handleSeek = (timeSec: number) => {
-    if (!isRendered || exporting) return;
+    if (!hasPreviewReady || exporting) return;
     setCurrentTime(timeSec);
     postToPlayer({ type: 'MOTION_SEEK', time: timeSec });
   };
 
   const handleRestart = () => {
-    if (!isRendered || exporting) return;
+    if (!hasPreviewReady || exporting) return;
     setCurrentTime(0);
     setIsPlaying(true);
     postToPlayer({ type: 'MOTION_RESTART' });
-  };
-
-  const handleDownloadMp4 = () => {
-    if (!isRendered || exporting) return;
-    setErrorMsg(null);
-    setStatusNotice(null);
-    setExporting(true);
-    setExportProgress(1);
-    postToPlayer({ type: 'MOTION_EXPORT' });
   };
 
   const handleCopyCode = async () => {
@@ -411,6 +835,17 @@ export function MotionVideoStudio({
     }
   };
 
+  const handleStartNewVideo = () => {
+    setStep(1);
+    setStoryboard(null);
+    setRenderCode('');
+    setStoryboardDirty(false);
+    clearFinalVideo();
+    clearVideoFootage();
+    setErrorMsg(null);
+    setStatusNotice(null);
+  };
+
   const activeRatio = storyboard?.aspectRatio || aspectRatio;
   const previewStageAspectClass =
     activeRatio === '9:16'
@@ -421,9 +856,44 @@ export function MotionVideoStudio({
 
   const previewTheme = storyboard?.colorTheme || getDefaultThemeForStyle(visualStyle);
 
+  const visualStyleOptions = useMemo<CustomSelectOption[]>(
+    () =>
+      MOTION_VISUAL_STYLES.map((item) => ({
+        value: item.id,
+        label: item.id,
+        triggerLabel: item.id,
+        description: item.tagline,
+      })),
+    []
+  );
+
+  const aspectRatioOptions = useMemo<CustomSelectOption[]>(
+    () =>
+      MOTION_ASPECT_RATIOS.map((ar) => ({
+        value: ar.id,
+        label: ar.label,
+        triggerLabel: ar.id,
+        description: `${ar.width}×${ar.height}`,
+      })),
+    []
+  );
+
+  const durationOptions = useMemo<CustomSelectOption[]>(
+    () =>
+      MOTION_DURATIONS.map((dur) => ({
+        value: String(dur),
+        label: `${dur} seconds`,
+        triggerLabel: `${dur}s`,
+        description:
+          dur > maxAllowedDuration ? 'Locked on your current plan' : 'Synced canvas + voiceover',
+        disabled: dur > maxAllowedDuration,
+      })),
+    [maxAllowedDuration]
+  );
+
   if (configLoading && !initialAllowed) {
     return (
-      <div className="h-full flex items-center justify-center bg-white dark:bg-[#191919] text-[#6B6B6B] dark:text-[#A1A1AA] text-xs gap-2">
+      <div className="h-full flex items-center justify-center bg-white dark:bg-[#212121] text-[#6B6B6B] dark:text-[#A1A1AA] text-xs gap-2">
         <Loader2 className="w-4 h-4 animate-spin" />
         <span>Checking AI Motion Video access...</span>
       </div>
@@ -432,8 +902,8 @@ export function MotionVideoStudio({
 
   if (!studioEnabled || !planAllowed) {
     return (
-      <div className="h-full flex items-center justify-center p-6 bg-white dark:bg-[#191919]">
-        <div className="max-w-md w-full rounded-3xl border border-[#E5E5E5] dark:border-[#2E2E2E] bg-[#FAFAFA] dark:bg-[#202022] p-7 text-center space-y-4">
+      <div className="h-full flex items-center justify-center p-6 bg-white dark:bg-[#212121]">
+        <div className="max-w-md w-full rounded-3xl border border-[#E5E5E5] dark:border-[#2E2E2E] bg-[#FAFAFA] dark:bg-[#1B1B1B] p-7 text-center space-y-4">
           <div className="w-12 h-12 rounded-2xl bg-[#4F6BFF]/10 text-[#4F6BFF] mx-auto flex items-center justify-center">
             <Lock className="w-5 h-5" />
           </div>
@@ -454,7 +924,7 @@ export function MotionVideoStudio({
               <button
                 type="button"
                 onClick={onOpenUpgrade}
-                className="flex-1 h-10 px-4 rounded-full bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] text-xs font-semibold hover:opacity-90 transition-opacity"
+                className="flex-1 h-10 px-4 rounded-xl bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] text-xs font-semibold hover:opacity-90 transition-opacity"
               >
                 View Plans &amp; Upgrade
               </button>
@@ -463,7 +933,7 @@ export function MotionVideoStudio({
               <button
                 type="button"
                 onClick={onBack}
-                className="flex-1 h-10 px-4 rounded-full border border-[#DCDCDC] dark:border-[#3A3A3A] text-xs font-medium text-[#0D0D0D] dark:text-white hover:bg-[#F3F3F3] dark:hover:bg-[#2A2A2A] transition-colors"
+                className="flex-1 h-10 px-4 rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] text-xs font-medium text-[#0D0D0D] dark:text-white hover:bg-[#F3F3F3] dark:hover:bg-[#2A2A2A] transition-colors"
               >
                 Back to Chat
               </button>
@@ -475,299 +945,750 @@ export function MotionVideoStudio({
   }
 
   return (
-    <div className="h-full min-h-0 flex flex-col bg-white dark:bg-[#191919] text-[#0D0D0D] dark:text-[#F4F4F6]">
-      {/* Studio Step Bar */}
-      <div className="shrink-0 border-b border-[#EBEBEB] dark:border-[#2B2B2B] px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <Film className="w-4 h-4 text-[#0D0D0D] dark:text-white shrink-0" />
-          <div className="flex items-center gap-2 text-xs text-[#6B6B6B] dark:text-[#A1A1AA] min-w-0">
-            <span className="font-semibold text-[#0D0D0D] dark:text-white whitespace-nowrap">
+    <div className="h-full min-h-0 w-full max-w-full overflow-y-auto overflow-x-hidden overscroll-contain [-webkit-overflow-scrolling:touch] px-3.5 sm:px-6 pt-4 pb-[max(2rem,env(safe-area-inset-bottom))] sm:py-6 bg-white dark:bg-[#212121] text-[#0D0D0D] dark:text-[#ECECEC]">
+      <div className="max-w-4xl mx-auto min-w-0">
+        {/* Compact Studio Header matching VideoStudio */}
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5 pb-3.5 sm:pb-4 border-b border-[#EBEBEB] dark:border-[#2E2E2E]">
+          <div className="min-w-0">
+            <h1 className="font-display text-lg sm:text-xl font-bold tracking-tight text-[#0D0D0D] dark:text-white">
               AI Motion Video Studio
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="truncate">Powered by {activeModelLabel}</span>
+            </h1>
+            <p className="mt-0.5 text-xs sm:text-sm text-[#6B6B6B] dark:text-[#A1A1AA]">
+              Kinetic motion graphics, synced voiceover &amp; video overlays in one compact workspace.
+            </p>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Motion video workflow steps"
+            className="inline-flex items-center gap-1 p-1 rounded-xl border border-[#E5E5E5] dark:border-[#343434] bg-[#FAFAFA] dark:bg-[#1B1B1B] self-start sm:self-auto shrink-0"
+          >
+            {(
+              [
+                { id: 1, label: '01. Voiceover' },
+                { id: 2, label: '02. Storyboard' },
+                { id: 3, label: '03. Final MP4' },
+              ] as const
+            ).map((item) => {
+              const disabled =
+                (item.id === 2 && !storyboard) || (item.id === 3 && !finalVideo && !exporting);
+              const active = step === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  disabled={disabled}
+                  onClick={() => !disabled && setStep(item.id)}
+                  className={`relative z-10 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
+                    active
+                      ? 'text-[#0D0D0D] dark:text-white'
+                      : disabled
+                      ? 'text-[#A1A1AA] dark:text-[#55555C] cursor-not-allowed'
+                      : 'text-[#5C5C5C] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="motion-studio-step-pill"
+                      transition={NATIVE_SPRING}
+                      className="absolute inset-0 -z-10 rounded-lg bg-white dark:bg-[#2D2D30] shadow-xs"
+                    />
+                  )}
+                  {item.label}
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {/* 3-Step Interactive Progress Tabs */}
-        <div
-          role="tablist"
-          aria-label="Motion video workflow steps"
-          className="flex items-center gap-1 p-1 rounded-xl bg-[#F4F4F5] dark:bg-[#232325]"
+        {/* Always-present hidden file inputs */}
+        <input
+          ref={footageInputRef}
+          type="file"
+          accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
+          onChange={handleVideoFootageSelect}
+          className="hidden"
+          aria-label="Upload optional video clip"
+        />
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          multiple
+          onChange={handleReferenceImagesSelect}
+          className="hidden"
+          aria-label="Upload reference images"
+        />
+
+        {/* Always keep sandboxed live player mounted when storyboard exists so MP4 export works across steps */}
+        {hasPreviewReady && step !== 2 && (
+          <div className="sr-only pointer-events-none" aria-hidden="true">
+            <iframe
+              ref={iframeRef}
+              title="AI Motion Video Live Preview"
+              srcDoc={playerSrcDoc}
+              sandbox="allow-scripts"
+              className="w-10 h-10 border-0 block"
+            />
+          </div>
+        )}
+
+        <motion.div
+          key={`motion-step-${step}`}
+          initial={hasStepChanged ? { opacity: 0, y: stepDirection * 8 } : false}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
         >
-          {(
-            [
-              { id: 1, label: '01. Input' },
-              { id: 2, label: '02. Storyboard' },
-              { id: 3, label: '03. Render & MP4' },
-            ] as const
-          ).map((item) => {
-            const disabled =
-              (item.id === 2 && !storyboard) || (item.id === 3 && !isRendered);
-            const active = step === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                disabled={disabled}
-                onClick={() => !disabled && setStep(item.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
-                  active
-                    ? 'bg-white dark:bg-[#323236] text-[#0D0D0D] dark:text-white shadow-xs'
-                    : disabled
-                    ? 'text-[#A1A1AA] dark:text-[#55555C] cursor-not-allowed'
-                    : 'text-[#52525B] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white'
-                }`}
-              >
-                {item.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Main Split Studio Workspace: vertical stack on mobile (zero overlap), 2-column studio split on desktop */}
-      <div className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden flex flex-col lg:grid lg:grid-cols-[minmax(380px,470px)_1fr]">
-        {/* LEFT PANE: 3-Step Creation, Storyboard Editing & Revision */}
-        <div className="shrink-0 lg:shrink lg:min-h-0 lg:overflow-y-auto border-b lg:border-b-0 lg:border-r border-[#EBEBEB] dark:border-[#2B2B2B] p-4 sm:p-6 space-y-5">
-          {errorMsg && (
-            <div
-              role="alert"
-              className="rounded-xl border border-red-200 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300 flex items-start gap-2"
-            >
-              <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-
-          {statusNotice && (
-            <div className="rounded-xl border border-emerald-200 dark:border-emerald-500/25 bg-emerald-50 dark:bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-800 dark:text-emerald-300 flex items-start gap-2">
-              <Check className="w-4 h-4 mt-0.5 shrink-0" />
-              <span>{statusNotice}</span>
-            </div>
-          )}
-
-          {/* STEP 1: INPUT FORM */}
+          {/* ================================================================= */}
+          {/* STEP 1: COMPACT COMPOSER CARD + COMPACT STAGE PREVIEW              */}
+          {/* ================================================================= */}
           {step === 1 && (
-            <div className="space-y-6">
-              <div>
-                <h2 className="font-display text-lg font-semibold tracking-[-0.015em] text-[#0D0D0D] dark:text-white">
-                  1. Describe Your Motion Video
-                </h2>
-                <p className="mt-1 text-xs text-[#6B6B6B] dark:text-[#A1A1AA] leading-relaxed">
-                  Share your topic or key facts. Claude will craft a scene-by-scene storyboard you can refine before rendering.
-                </p>
-              </div>
-
-              {/* Topic Textarea */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <label
-                    htmlFor="motion-topic-input"
-                    className="text-xs font-semibold text-[#18181B] dark:text-[#E4E4E7]"
-                  >
-                    Video Topic / Information
-                  </label>
-                  <span className="text-[11px] text-[#71717A] tabular-nums">
-                    {topic.length} / 2500
-                  </span>
-                </div>
-                <textarea
-                  id="motion-topic-input"
-                  rows={5}
-                  maxLength={2500}
-                  value={topic}
-                  onChange={(e) => setTopic(e.target.value)}
-                  placeholder="Write your topic, product pitch, data points, or script ideas in English or বাংলা..."
-                  className="w-full rounded-2xl border border-[#E2E2E6] dark:border-[#333338] bg-[#FAFAFB] dark:bg-[#222225] px-3.5 py-3 text-sm text-[#0D0D0D] dark:text-white placeholder:text-[#8E8E93] focus:outline-none focus:border-[#0D0D0D] dark:focus:border-white resize-y transition-colors"
-                />
-                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                  <span className="text-[11px] text-[#71717A] mr-1">Try an example:</span>
-                  {TOPIC_EXAMPLES.map((ex) => (
-                    <button
-                      key={ex.label}
-                      type="button"
-                      onClick={() => {
-                        setTopic(ex.text);
-                        setVisualStyle(ex.style);
-                      }}
-                      className="text-[11.5px] font-medium text-[#3F3F46] dark:text-[#D4D4D8] hover:text-[#0D0D0D] dark:hover:text-white underline underline-offset-4 decoration-[#D4D4D8] dark:decoration-[#52525B] px-1 py-0.5"
+            <>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleDirectGenerateVideo();
+                }}
+                className="mt-4 rounded-2xl border border-[#E5E5E5] dark:border-[#343434] bg-[#FAFAFA] dark:bg-[#1B1B1B] p-3.5 sm:p-4 space-y-3.5"
+              >
+                {/* Row 1 & 2: Compact Studio Grid (Style, Ratio, Duration + Video Clip, Reference Images) */}
+                <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 sm:gap-2.5">
+                  <div className="col-span-2 sm:col-span-5">
+                    <label
+                      htmlFor="motion-style-select"
+                      className="block text-[11px] font-medium text-[#5C5C5C] dark:text-[#A1A1AA] mb-1"
                     >
-                      {ex.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+                      Visual Style
+                    </label>
+                    <CustomSelectDropdown
+                      id="motion-style-select"
+                      variant="studio"
+                      value={visualStyle}
+                      options={visualStyleOptions}
+                      onChange={(val) => setVisualStyle(val as MotionVisualStyle)}
+                      ariaLabel="Motion visual style"
+                      leadingIcon={<Palette className="w-3.5 h-3.5" />}
+                      minMenuWidth={250}
+                    />
+                  </div>
 
-              {/* Visual Style Selector */}
-              <div className="space-y-2.5">
-                <label className="text-xs font-semibold text-[#18181B] dark:text-[#E4E4E7] block">
-                  Visual Style
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {MOTION_VISUAL_STYLES.map((item) => {
-                    const selected = visualStyle === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setVisualStyle(item.id)}
-                        className={`text-left rounded-2xl border p-3.5 transition-all ${
-                          selected
-                            ? 'border-[#0D0D0D] dark:border-white bg-[#F5F5F7] dark:bg-[#26262A]'
-                            : 'border-[#E5E5E8] dark:border-[#303035] bg-white dark:bg-[#1E1E21] hover:border-[#BDBDC4] dark:hover:border-[#4A4A52]'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[13px] font-semibold text-[#0D0D0D] dark:text-white">
-                            {item.id}
+                  <div className="col-span-1 sm:col-span-4">
+                    <label
+                      htmlFor="motion-ratio-select"
+                      className="block text-[11px] font-medium text-[#5C5C5C] dark:text-[#A1A1AA] mb-1"
+                    >
+                      Aspect Ratio
+                    </label>
+                    <CustomSelectDropdown
+                      id="motion-ratio-select"
+                      variant="studio"
+                      value={aspectRatio}
+                      options={aspectRatioOptions}
+                      onChange={(val) => setAspectRatio(val as MotionAspectRatio)}
+                      ariaLabel="Motion video aspect ratio"
+                      leadingIcon={<Ratio className="w-3.5 h-3.5" />}
+                      minMenuWidth={205}
+                    />
+                  </div>
+
+                  <div className="col-span-1 sm:col-span-3">
+                    <label
+                      htmlFor="motion-duration-select"
+                      className="block text-[11px] font-medium text-[#5C5C5C] dark:text-[#A1A1AA] mb-1"
+                    >
+                      Duration
+                    </label>
+                    <CustomSelectDropdown
+                      id="motion-duration-select"
+                      variant="studio"
+                      value={String(durationSec)}
+                      options={durationOptions}
+                      onChange={(val) => setDurationSec(Number(val) as MotionDurationSec)}
+                      ariaLabel="Motion video duration"
+                      leadingIcon={<Clock className="w-3.5 h-3.5" />}
+                      minMenuWidth={210}
+                    />
+                  </div>
+
+                  {/* Video Clip Field */}
+                  <div className={videoFootage ? 'col-span-2 sm:col-span-6' : 'col-span-1 sm:col-span-6'}>
+                    <span className="block text-[11px] font-medium text-[#5C5C5C] dark:text-[#A1A1AA] mb-1">
+                      Video Clip (Optional)
+                    </span>
+                    {videoFootage ? (
+                      <div className="w-full min-h-[42px] flex items-center justify-between gap-2 rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] px-2.5 py-1.5">
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          {videoFootage.thumbnailDataUrl ? (
+                            <img
+                              src={videoFootage.thumbnailDataUrl}
+                              alt={videoFootage.name}
+                              className="w-7 h-7 rounded-lg object-cover shrink-0"
+                            />
+                          ) : (
+                            <Video className="w-4 h-4 text-[#6B6B6B] dark:text-[#A1A1AA] shrink-0" />
+                          )}
+                          <span className="text-[13px] font-medium text-[#0D0D0D] dark:text-[#ECECEC] truncate">
+                            {videoFootage.name}
                           </span>
-                          <span className="inline-flex items-center gap-1 shrink-0" aria-hidden="true">
-                            <span
-                              className="w-3 h-3 rounded-full border border-black/15"
-                              style={{ backgroundColor: item.defaultTheme.background }}
-                            />
-                            <span
-                              className="w-3 h-3 rounded-full border border-black/15"
-                              style={{ backgroundColor: item.defaultTheme.accent }}
-                            />
+                          <span className="text-[11px] font-mono tabular-nums text-[#71717A] shrink-0">
+                            {Math.round(videoFootage.durationSec)}s
                           </span>
                         </div>
-                        <p className="mt-1 text-[11.5px] leading-snug text-[#636366] dark:text-[#A1A1AA]">
-                          {item.tagline}
-                        </p>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setKeepFootageAudio((prev) => !prev)}
+                            title={
+                              keepFootageAudio
+                                ? 'Clip audio: Ducked (tap to mute)'
+                                : 'Clip audio: Muted (tap to enable)'
+                            }
+                            aria-label={keepFootageAudio ? 'Mute clip audio' : 'Unmute clip audio'}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#F2F5FF] dark:bg-[#1E2440] text-[11px] font-medium text-[#2E4CE6] dark:text-[#9CB2FF] hover:opacity-85 whitespace-nowrap"
+                          >
+                            {keepFootageAudio ? (
+                              <Volume2 className="w-3 h-3" />
+                            ) : (
+                              <VolumeX className="w-3 h-3" />
+                            )}
+                            <span>{keepFootageAudio ? 'Ducked' : 'Muted'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={clearVideoFootage}
+                            aria-label="Remove video footage"
+                            className="p-1 text-[#737373] hover:text-[#0D0D0D] dark:hover:text-white"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        id="motion-clip-upload-btn"
+                        disabled={loadingFootage}
+                        onClick={() => footageInputRef.current?.click()}
+                        className="w-full min-h-[42px] flex items-center justify-between gap-2 rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] px-3 py-2 text-[13px] font-medium text-[#0D0D0D] dark:text-[#ECECEC] hover:border-[#BDBDBD] dark:hover:border-[#525252] focus:outline-none focus:ring-2 focus:ring-[#0D0D0D]/15 dark:focus:ring-white/20 disabled:opacity-50 transition-all duration-150 cursor-pointer text-left"
+                      >
+                        <span className="inline-flex items-center gap-1.5 min-w-0 flex-1">
+                          <span className="inline-flex items-center justify-center shrink-0 text-[#6B6B6B] dark:text-[#A1A1AA]">
+                            {loadingFootage ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Video className="w-3.5 h-3.5" />
+                            )}
+                          </span>
+                          <span className="truncate">
+                            {loadingFootage ? 'Loading clip...' : 'Upload Clip'}
+                          </span>
+                        </span>
+                        <Upload className="w-3.5 h-3.5 shrink-0 text-[#737373] dark:text-[#A1A1AA]" />
                       </button>
-                    );
-                  })}
-                </div>
-              </div>
+                    )}
+                  </div>
 
-              {/* Aspect Ratio & Duration */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <span className="text-xs font-semibold text-[#18181B] dark:text-[#E4E4E7] block">
-                    Aspect Ratio
-                  </span>
-                  <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#F4F4F5] dark:bg-[#232325]">
-                    {MOTION_ASPECT_RATIOS.map((ar) => {
-                      const active = aspectRatio === ar.id;
-                      return (
-                        <button
-                          key={ar.id}
-                          type="button"
-                          onClick={() => setAspectRatio(ar.id)}
-                          className={`py-2 rounded-lg text-xs font-semibold tabular-nums transition-colors ${
-                            active
-                              ? 'bg-white dark:bg-[#323236] text-[#0D0D0D] dark:text-white shadow-xs'
-                              : 'text-[#52525B] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white'
-                          }`}
-                        >
-                          {ar.id}
-                        </button>
-                      );
-                    })}
+                  {/* Reference Images Field */}
+                  <div
+                    className={
+                      referenceImages.length > 0 ? 'col-span-2 sm:col-span-6' : 'col-span-1 sm:col-span-6'
+                    }
+                  >
+                    <span className="block text-[11px] font-medium text-[#5C5C5C] dark:text-[#A1A1AA] mb-1">
+                      Reference Images (Optional)
+                    </span>
+                    {referenceImages.length > 0 ? (
+                      <div className="w-full min-h-[42px] flex items-center justify-between gap-2 rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] px-2.5 py-1.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <ImagePlus className="w-3.5 h-3.5 text-[#6B6B6B] dark:text-[#A1A1AA] shrink-0 mr-0.5" />
+                          <div className="flex items-center gap-1 overflow-x-auto">
+                            {referenceImages.map((img, idx) => (
+                              <div
+                                key={img.id}
+                                className="relative w-7 h-7 rounded-lg overflow-hidden border border-black/10 dark:border-white/15 shrink-0 group"
+                              >
+                                <img
+                                  src={img.dataUrl}
+                                  alt={`Reference ${idx + 1}`}
+                                  className="w-full h-full object-cover"
+                                />
+                                <button
+                                  type="button"
+                                  aria-label={`Remove image ${idx + 1}`}
+                                  onClick={() => handleRemoveReferenceImage(img.id)}
+                                  className="absolute inset-0 bg-black/65 text-white opacity-0 group-hover:opacity-100 focus:opacity-100 flex items-center justify-center transition-opacity"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                          {referenceImages.length < MOTION_MAX_REFERENCE_IMAGES && (
+                            <button
+                              type="button"
+                              onClick={() => fileInputRef.current?.click()}
+                              aria-label="Add more images"
+                              title="Add more images"
+                              className="w-7 h-7 rounded-lg border border-dashed border-[#C7C7CC] dark:border-[#4A4A52] hover:border-[#0D0D0D] dark:hover:border-white flex items-center justify-center text-[#5C5C5C] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white transition-colors shrink-0"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-[11px] font-mono tabular-nums text-[#5C5C5C] dark:text-[#A1A1AA]">
+                            {referenceImages.length}/{MOTION_MAX_REFERENCE_IMAGES}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setReferenceImages([])}
+                            aria-label="Clear all reference images"
+                            title="Clear images"
+                            className="p-1 text-[#737373] hover:text-[#0D0D0D] dark:hover:text-white"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        id="motion-images-upload-btn"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="w-full min-h-[42px] flex items-center justify-between gap-2 rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] px-3 py-2 text-[13px] font-medium text-[#0D0D0D] dark:text-[#ECECEC] hover:border-[#BDBDBD] dark:hover:border-[#525252] focus:outline-none focus:ring-2 focus:ring-[#0D0D0D]/15 dark:focus:ring-white/20 transition-all duration-150 cursor-pointer text-left"
+                      >
+                        <span className="inline-flex items-center gap-1.5 min-w-0 flex-1">
+                          <span className="inline-flex items-center justify-center shrink-0 text-[#6B6B6B] dark:text-[#A1A1AA]">
+                            <ImagePlus className="w-3.5 h-3.5" />
+                          </span>
+                          <span className="truncate">
+                            Add Images (0/{MOTION_MAX_REFERENCE_IMAGES})
+                          </span>
+                        </span>
+                        <Upload className="w-3.5 h-3.5 shrink-0 text-[#737373] dark:text-[#A1A1AA]" />
+                      </button>
+                    )}
                   </div>
                 </div>
 
-                <div className="space-y-2">
-                  <span className="text-xs font-semibold text-[#18181B] dark:text-[#E4E4E7] block">
-                    Duration
-                  </span>
-                  <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#F4F4F5] dark:bg-[#232325]">
-                    {MOTION_DURATIONS.map((dur) => {
-                      const active = durationSec === dur;
-                      const locked = dur > maxAllowedDuration;
-                      return (
-                        <button
-                          key={dur}
-                          type="button"
-                          disabled={locked}
-                          title={locked ? `Max allowed duration is ${maxAllowedDuration}s` : undefined}
-                          onClick={() => !locked && setDurationSec(dur)}
-                          className={`py-2 rounded-lg text-xs font-semibold tabular-nums transition-colors ${
-                            active
-                              ? 'bg-white dark:bg-[#323236] text-[#0D0D0D] dark:text-white shadow-xs'
-                              : locked
-                              ? 'text-[#A1A1AA] dark:text-[#52525B] cursor-not-allowed'
-                              : 'text-[#52525B] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white'
-                          }`}
-                        >
-                          {dur}s
-                        </button>
-                      );
-                    })}
+                {/* Row 3: Voiceover Script Prompt + Inline Examples + AI Write */}
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                    <label
+                      htmlFor="motion-voiceover-input"
+                      className="text-[11px] font-medium text-[#5C5C5C] dark:text-[#A1A1AA]"
+                    >
+                      Voiceover Script
+                    </label>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="hidden sm:flex items-center gap-1 mr-1">
+                        {VOICEOVER_EXAMPLES.map((ex) => (
+                          <button
+                            key={ex.label}
+                            type="button"
+                            onClick={() => {
+                              setVoiceoverText(ex.text);
+                              setVisualStyle(ex.style);
+                            }}
+                            className="px-2 py-1 rounded-lg text-[11px] font-medium text-[#5C5C5C] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white hover:bg-[#EFEFEF] dark:hover:bg-[#2A2A2A] transition-colors whitespace-nowrap"
+                          >
+                            {ex.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={draftingVoiceover || producingVideo || voiceoverText.trim().length < 4}
+                        onClick={() => void handleQuickWriteVoiceover()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#D4DCFF] dark:border-[#3A467A] bg-[#F2F5FF] dark:bg-[#1E2440] text-[11.5px] font-semibold text-[#2E4CE6] dark:text-[#9CB2FF] hover:bg-[#E7EDFF] dark:hover:bg-[#262F54] disabled:opacity-45 transition-colors whitespace-nowrap"
+                      >
+                        {draftingVoiceover ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3 h-3" />
+                        )}
+                        <span>{draftingVoiceover ? 'Writing...' : 'AI Write'}</span>
+                      </button>
+
+                      <span className="text-[11px] font-mono tabular-nums text-[#71717A] dark:text-[#A1A1AA]">
+                        {voiceoverText.length}/3000
+                      </span>
+                    </div>
+                  </div>
+
+                  <textarea
+                    id="motion-voiceover-input"
+                    rows={3}
+                    maxLength={3000}
+                    value={voiceoverText}
+                    onChange={(e) => setVoiceoverText(e.target.value)}
+                    placeholder="Write your voiceover script or topic in English, Bangla, or Banglish — or tap AI Write..."
+                    className="w-full rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] px-3.5 py-2.5 text-[16px] sm:text-sm text-[#0D0D0D] dark:text-[#ECECEC] focus:outline-none focus:ring-2 focus:ring-[#0D0D0D] dark:focus:ring-white resize-none"
+                  />
+
+                  {/* Mobile quick examples strip */}
+                  <div className="mt-1.5 flex sm:hidden flex-wrap items-center gap-1">
+                    <span className="text-[11px] text-[#71717A]">Examples:</span>
+                    {VOICEOVER_EXAMPLES.map((ex) => (
+                      <button
+                        key={ex.label}
+                        type="button"
+                        onClick={() => {
+                          setVoiceoverText(ex.text);
+                          setVisualStyle(ex.style);
+                        }}
+                        className="px-2 py-0.5 rounded-lg text-[11px] font-medium text-[#5C5C5C] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white hover:bg-[#EFEFEF] dark:hover:bg-[#2A2A2A] whitespace-nowrap"
+                      >
+                        {ex.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
-              </div>
 
-              <button
-                type="button"
-                disabled={generatingStoryboard}
-                onClick={handleGenerateStoryboard}
-                className="w-full h-11 rounded-xl bg-[#0D0D0D] hover:bg-[#242426] dark:bg-white dark:hover:bg-[#E4E4E7] text-white dark:text-[#0D0D0D] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
-              >
-                {generatingStoryboard ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Claude is crafting your storyboard...</span>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-4 h-4" />
-                    <span>Generate Storyboard</span>
-                  </>
+                {/* Live Generation Progress Indicator */}
+                <AnimatePresence>
+                  {producingVideo && (
+                    <motion.div
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -4 }}
+                      className="rounded-xl border border-[#DCDCDC] dark:border-[#383838] bg-white dark:bg-[#242424] px-3.5 py-2.5 flex items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Loader2 className="w-4 h-4 animate-spin text-[#4F6BFF] shrink-0" />
+                        <span className="text-xs font-medium text-[#0D0D0D] dark:text-white truncate">
+                          Generating synced storyboard, voiceover &amp; canvas animation...
+                        </span>
+                      </div>
+                      <span className="text-[11px] font-mono text-[#6B6B6B] dark:text-[#A1A1AA] whitespace-nowrap shrink-0">
+                        {durationSec}s · {aspectRatio}
+                      </span>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+
+                {statusNotice && !errorMsg && (
+                  <div className="rounded-xl border border-[#D4DCFF] dark:border-[#2E3861] bg-[#F5F7FF] dark:bg-[#1A2038] px-3.5 py-2 text-xs text-[#2B46C8] dark:text-[#A5B8FF] flex items-center justify-between gap-3">
+                    <span>{statusNotice}</span>
+                    <button
+                      type="button"
+                      onClick={() => setStatusNotice(null)}
+                      aria-label="Dismiss notice"
+                      className="p-0.5 opacity-70 hover:opacity-100"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 )}
-              </button>
-            </div>
+
+                {errorMsg && (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-red-300 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300 flex items-start gap-2"
+                  >
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{errorMsg}</span>
+                  </div>
+                )}
+
+                {/* Bottom Action Row: Clean Spec Summary + Generate Video CTA */}
+                <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
+                  <div className="inline-flex items-center gap-1.5 text-xs font-mono tabular-nums text-[#6B6B6B] dark:text-[#A1A1AA] min-w-0">
+                    <Clapperboard className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      {visualStyle} · {aspectRatio} · {durationSec}s
+                    </span>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={producingVideo || draftingVoiceover}
+                    className="min-h-[42px] ml-auto inline-flex items-center gap-2 px-5 py-2 rounded-xl text-sm font-semibold text-white bg-[#0D0D0D] hover:bg-[#262626] dark:bg-white dark:text-[#0D0D0D] dark:hover:bg-[#E5E5E5] disabled:opacity-45 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    {producingVideo ? (
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    ) : (
+                      <Wand2 className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>{producingVideo ? 'Creating...' : 'Generate Video'}</span>
+                  </button>
+                </div>
+              </form>
+
+              {/* Compact Live Stage Card below Composer */}
+              <div className="mt-6">
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <h2 className="font-display text-base font-semibold text-[#0D0D0D] dark:text-white">
+                    Motion Stage Preview
+                  </h2>
+                  {storyboard && (
+                    <button
+                      type="button"
+                      onClick={() => setStep(2)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] hover:bg-[#F3F3F3] dark:hover:bg-[#303030] text-xs font-medium text-[#0D0D0D] dark:text-white transition-colors whitespace-nowrap"
+                    >
+                      <Clapperboard className="w-3.5 h-3.5" />
+                      <span>Open Current Storyboard</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="rounded-2xl border border-[#EBEBEB] dark:border-[#323232] bg-[#FAFAFA] dark:bg-[#1B1B1B] p-4 sm:p-5">
+                  <div
+                    className={`${previewStageAspectClass} rounded-xl border border-[#E5E5E8] dark:border-[#2C2C32] shadow-sm overflow-hidden flex flex-col justify-between p-5 sm:p-6 relative`}
+                    style={{
+                      backgroundColor: videoFootage ? '#090D16' : previewTheme.background,
+                      color: videoFootage ? '#FFFFFF' : previewTheme.text,
+                    }}
+                  >
+                    {videoFootage?.thumbnailDataUrl && (
+                      <>
+                        <img
+                          src={videoFootage.thumbnailDataUrl}
+                          alt="Uploaded footage preview"
+                          className="absolute inset-0 w-full h-full object-cover"
+                        />
+                        <div
+                          aria-hidden="true"
+                          className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-black/45"
+                        />
+                      </>
+                    )}
+
+                    <div className="relative z-10 flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums opacity-85">
+                      <span>
+                        {visualStyle} · {activeRatio} · {durationSec}s
+                      </span>
+                      <span>{videoFootage ? 'FOOTAGE + OVERLAY' : '30 FPS HD'}</span>
+                    </div>
+
+                    <div className="relative z-10 my-auto py-3 space-y-2.5">
+                      {referenceImages.length > 0 && (
+                        <div className="flex items-center gap-2">
+                          {referenceImages.slice(0, 4).map((img) => (
+                            <div
+                              key={img.id}
+                              className="w-11 h-11 rounded-lg overflow-hidden border border-white/25 shadow-sm shrink-0"
+                            >
+                              <img
+                                src={img.dataUrl}
+                                alt="Uploaded reference"
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                          ))}
+                          {referenceImages.length > 4 && (
+                            <span className="text-xs font-semibold opacity-80">
+                              +{referenceImages.length - 4}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      <div
+                        className="w-10 h-1 rounded-full"
+                        style={{ backgroundColor: previewTheme.accent }}
+                      />
+                      <h3 className="font-display text-base sm:text-xl font-bold tracking-tight leading-snug line-clamp-2">
+                        {voiceoverText.trim().slice(0, 72) ||
+                          (videoFootage ? 'Broadcast Motion Overlays Ready' : 'Motion Video Preview Stage')}
+                      </h3>
+                      <p
+                        className="text-xs leading-relaxed max-w-md"
+                        style={{ color: videoFootage ? 'rgba(226,232,240,0.9)' : previewTheme.mutedText }}
+                      >
+                        {videoFootage
+                          ? 'Footage loaded. AI choreographs synced lower-thirds, kinetic captions, and callouts directly over your clip.'
+                          : 'Pick a visual style, attach an optional clip or reference images, write your script above, and generate MP4.'}
+                      </p>
+                    </div>
+
+                    <div className="relative z-10 flex items-center justify-between text-[11px] opacity-75">
+                      <span>
+                        {videoFootage
+                          ? `Clip: ${Math.round(videoFootage.durationSec)}s${
+                              referenceImages.length > 0 ? ` · ${referenceImages.length} image(s)` : ''
+                            }`
+                          : referenceImages.length > 0
+                          ? `${referenceImages.length} reference image${referenceImages.length > 1 ? 's' : ''} attached`
+                          : 'Voiceover synced automatically'}
+                      </span>
+                      <span>MP4 Export</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </>
           )}
 
-          {/* STEP 2: AI STORYBOARD REVIEW, MANUAL EDIT & CLAUDE REVISION */}
+          {/* ================================================================= */}
+          {/* STEP 2: LIVE PLAYER + TRANSPORT + COMPACT 2-COL SCENE STORYBOARD  */}
+          {/* ================================================================= */}
           {step === 2 && storyboard && (
-            <div className="space-y-5">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h2 className="font-display text-lg font-semibold tracking-[-0.015em] text-[#0D0D0D] dark:text-white">
-                    2. Review &amp; Edit Storyboard
-                  </h2>
-                  <p className="mt-0.5 text-xs text-[#6B6B6B] dark:text-[#A1A1AA]">
-                    {storyboard.visualStyle} · {storyboard.aspectRatio} · {storyboard.totalDurationSec}s · {storyboard.scenes.length} scenes
-                  </p>
+            <div className="mt-4 space-y-4">
+              {statusNotice && !errorMsg && (
+                <div className="rounded-xl border border-[#D4DCFF] dark:border-[#2E3861] bg-[#F5F7FF] dark:bg-[#1A2038] px-3.5 py-2 text-xs text-[#2B46C8] dark:text-[#A5B8FF] flex items-center justify-between gap-3">
+                  <span>{statusNotice}</span>
+                  <button
+                    type="button"
+                    onClick={() => setStatusNotice(null)}
+                    aria-label="Dismiss notice"
+                    className="p-0.5 opacity-70 hover:opacity-100"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setStep(1)}
-                  className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white whitespace-nowrap"
+              )}
+
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-red-300 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300 flex items-start gap-2"
                 >
-                  Change brief
-                </button>
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
+
+              {/* Player + Transport + Top Action Strip Card */}
+              <div className="rounded-2xl border border-[#E5E5E5] dark:border-[#343434] bg-[#FAFAFA] dark:bg-[#1B1B1B] p-3.5 sm:p-4 space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="min-w-0">
+                    <h2 className="font-display text-base font-semibold text-[#0D0D0D] dark:text-white truncate">
+                      {storyboard.videoTitle || 'Storyboard & Live Preview'}
+                    </h2>
+                    <p className="text-xs font-mono tabular-nums text-[#6B6B6B] dark:text-[#A1A1AA]">
+                      {storyboard.visualStyle} · {storyboard.aspectRatio} · {storyboard.totalDurationSec.toFixed(1)}s ·{' '}
+                      {storyboard.scenes.length} scenes{videoFootage ? ' · Footage Overlay' : ''}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {videoFootage && (
+                      <button
+                        type="button"
+                        onClick={() => setKeepFootageAudio((prev) => !prev)}
+                        className="h-9 px-3 rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] hover:bg-[#F3F3F3] dark:hover:bg-[#303030] text-xs font-medium text-[#262626] dark:text-[#E5E5E5] inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        {keepFootageAudio ? (
+                          <Volume2 className="w-3.5 h-3.5 text-[#2E4CE6] dark:text-[#9CB2FF]" />
+                        ) : (
+                          <VolumeX className="w-3.5 h-3.5" />
+                        )}
+                        <span>{keepFootageAudio ? 'Clip Audio: On' : 'Clip Audio: Muted'}</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setStep(1)}
+                      className="h-9 px-3 rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] hover:bg-[#F3F3F3] dark:hover:bg-[#303030] text-xs font-medium text-[#262626] dark:text-[#E5E5E5] whitespace-nowrap"
+                    >
+                      Edit Voiceover
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={exporting || revisingAnimation || resyncingCanvas}
+                      onClick={handleApproveAndRenderFinalMp4}
+                      className="h-9 px-4 rounded-xl bg-[#0D0D0D] hover:bg-[#262626] dark:bg-white dark:text-[#0D0D0D] dark:hover:bg-[#E5E5E5] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Approve &amp; Render MP4</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Live Sandboxed Preview Stage */}
+                <div className="rounded-xl overflow-hidden bg-[#111216] border border-black/15 dark:border-white/10 p-3 sm:p-4">
+                  <div
+                    className={`relative ${previewStageAspectClass} rounded-xl overflow-hidden bg-black border border-white/10 shadow-lg`}
+                  >
+                    <iframe
+                      ref={iframeRef}
+                      title="AI Motion Video Live Preview"
+                      srcDoc={playerSrcDoc}
+                      sandbox="allow-scripts"
+                      className="w-full h-full border-0 block"
+                    />
+                    {exporting && (
+                      <div className="absolute inset-0 bg-black/60 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2 text-white p-4 text-center">
+                        <Loader2 className="w-6 h-6 animate-spin" />
+                        <p className="text-sm font-semibold">Rendering MP4 · {exportProgress}%</p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Compact Transport Scrubber Bar */}
+                <div className="flex items-center gap-2.5 sm:gap-3 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={handleTogglePlay}
+                    disabled={exporting}
+                    aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
+                    className="w-9 h-9 rounded-xl bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] flex items-center justify-center shrink-0 hover:opacity-90 disabled:opacity-50"
+                  >
+                    {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleRestart}
+                    disabled={exporting}
+                    aria-label="Restart preview"
+                    className="w-9 h-9 rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] text-[#0D0D0D] dark:text-white flex items-center justify-center shrink-0 hover:bg-[#F3F3F3] dark:hover:bg-[#303030] disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                  </button>
+
+                  {hasAnyPreviewAudio && (
+                    <button
+                      type="button"
+                      onClick={handleToggleMute}
+                      disabled={exporting}
+                      aria-label={isMuted ? 'Unmute audio' : 'Mute audio'}
+                      className="w-9 h-9 rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] text-[#0D0D0D] dark:text-white flex items-center justify-center shrink-0 hover:bg-[#F3F3F3] dark:hover:bg-[#303030] disabled:opacity-50"
+                    >
+                      {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                    </button>
+                  )}
+
+                  <div className="flex-1 min-w-0 flex flex-col gap-1">
+                    <input
+                      type="range"
+                      aria-label="Video timeline scrubber"
+                      min={0}
+                      max={Math.max(1, totalDuration)}
+                      step={0.05}
+                      value={Math.min(currentTime, totalDuration)}
+                      disabled={exporting}
+                      onChange={(e) => handleSeek(Number(e.target.value))}
+                      className="w-full accent-[#0D0D0D] dark:accent-white cursor-pointer"
+                    />
+                    <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-[#6B6B6B] dark:text-[#A1A1AA]">
+                      <span>
+                        {formatTimeSec(currentTime)} / {formatTimeSec(totalDuration)}
+                      </span>
+                      <span className="truncate ml-2">
+                        Scene {activeSceneIndex + 1} / {storyboard.scenes.length}
+                      </span>
+                    </div>
+                  </div>
+                </div>
               </div>
 
-              {/* Video Title & Theme Palette Controls */}
-              <div className="space-y-3 pb-4 border-b border-[#EBEBEB] dark:border-[#2C2C30]">
-                <div>
-                  <label
-                    htmlFor="motion-video-title"
-                    className="text-[11.5px] font-medium text-[#52525B] dark:text-[#A1A1AA] block mb-1"
-                  >
-                    Video Title
-                  </label>
-                  <input
-                    id="motion-video-title"
-                    type="text"
-                    value={storyboard.videoTitle}
-                    onChange={(e) => {
-                      setStoryboard({ ...storyboard, videoTitle: e.target.value });
-                      setIsRendered(false);
-                    }}
-                    className="w-full rounded-xl border border-[#E2E2E6] dark:border-[#333338] bg-[#FAFAFB] dark:bg-[#222225] px-3 py-2 text-sm font-medium text-[#0D0D0D] dark:text-white focus:outline-none focus:border-[#0D0D0D] dark:focus:border-white"
-                  />
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <span className="text-xs text-[#52525B] dark:text-[#A1A1AA]">
-                    Color Theme: <strong className="text-[#0D0D0D] dark:text-white">{storyboard.colorTheme.themeName}</strong>
+              {/* Compact AI Revision & Theme Controls Card */}
+              <div className="rounded-2xl border border-[#E5E5E5] dark:border-[#343434] bg-[#FAFAFA] dark:bg-[#1B1B1B] p-3.5 sm:p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <span className="text-xs text-[#5C5C5C] dark:text-[#A1A1AA]">
+                    Theme:{' '}
+                    <strong className="text-[#0D0D0D] dark:text-white">
+                      {storyboard.colorTheme.themeName}
+                    </strong>
                   </span>
                   <div className="flex items-center gap-3">
                     {(
@@ -777,7 +1698,10 @@ export function MotionVideoStudio({
                         { key: 'accent', label: 'Accent' },
                       ] as const
                     ).map((swatch) => (
-                      <label key={swatch.key} className="inline-flex items-center gap-1.5 text-[11px] text-[#52525B] dark:text-[#A1A1AA] cursor-pointer">
+                      <label
+                        key={swatch.key}
+                        className="inline-flex items-center gap-1.5 text-[11px] text-[#5C5C5C] dark:text-[#A1A1AA] cursor-pointer"
+                      >
                         <span>{swatch.label}</span>
                         <input
                           type="color"
@@ -789,139 +1713,29 @@ export function MotionVideoStudio({
                     ))}
                   </div>
                 </div>
-              </div>
 
-              {/* Editable Scene-by-Scene List */}
-              <div className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#18181B] dark:text-[#E4E4E7]">
-                    Scenes
-                  </span>
-                  <button
-                    type="button"
-                    disabled={storyboard.scenes.length >= 12}
-                    onClick={handleAddScene}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-[#2563EB] dark:text-[#60A5FA] hover:underline disabled:opacity-40"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add scene</span>
-                  </button>
-                </div>
-
-                <div className="divide-y divide-[#EBEBEB] dark:divide-[#2C2C30] border border-[#E5E5E8] dark:border-[#303035] rounded-2xl overflow-hidden bg-white dark:bg-[#1E1E21]">
-                  {storyboard.scenes.map((scene, idx) => (
-                    <div key={scene.id} className="p-3.5 space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-[#0D0D0D] dark:text-white tabular-nums">
-                          Scene {String(idx + 1).padStart(2, '0')}
-                        </span>
-                        <div className="flex items-center gap-2.5">
-                          <label className="inline-flex items-center gap-1 text-[11px] text-[#6B6B6B] dark:text-[#A1A1AA]">
-                            <span>Sec</span>
-                            <input
-                              type="number"
-                              min={2}
-                              max={25}
-                              value={scene.durationSec}
-                              onChange={(e) =>
-                                updateScene(scene.id, {
-                                  durationSec: Math.max(2, Math.min(25, Number(e.target.value) || 2)),
-                                })
-                              }
-                              className="w-12 rounded-md border border-[#E2E2E6] dark:border-[#38383E] bg-[#FAFAFB] dark:bg-[#26262A] px-1.5 py-0.5 text-xs text-center tabular-nums text-[#0D0D0D] dark:text-white"
-                            />
-                          </label>
-                          <input
-                            type="color"
-                            aria-label={`Scene ${idx + 1} accent color`}
-                            value={scene.accentColor}
-                            onChange={(e) => updateScene(scene.id, { accentColor: e.target.value })}
-                            className="w-5 h-5 rounded cursor-pointer border border-black/15 bg-transparent p-0"
-                          />
-                          {storyboard.scenes.length > 1 && (
-                            <button
-                              type="button"
-                              aria-label={`Remove scene ${idx + 1}`}
-                              onClick={() => handleRemoveScene(scene.id)}
-                              className="p-1 text-[#71717A] hover:text-red-600 dark:hover:text-red-400 transition-colors"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      <input
-                        type="text"
-                        value={scene.title}
-                        onChange={(e) => updateScene(scene.id, { title: e.target.value })}
-                        placeholder="Scene title"
-                        className="w-full rounded-lg border border-[#E5E5E8] dark:border-[#34343A] bg-[#FAFAFB] dark:bg-[#252529] px-2.5 py-1.5 text-[13px] font-semibold text-[#0D0D0D] dark:text-white focus:outline-none focus:border-[#0D0D0D] dark:focus:border-white"
-                      />
-
-                      <textarea
-                        rows={2}
-                        value={scene.subtitle}
-                        onChange={(e) => updateScene(scene.id, { subtitle: e.target.value })}
-                        placeholder="Subtitle / supporting text"
-                        className="w-full rounded-lg border border-[#E5E5E8] dark:border-[#34343A] bg-[#FAFAFB] dark:bg-[#252529] px-2.5 py-1.5 text-xs text-[#3F3F46] dark:text-[#D4D4D8] focus:outline-none focus:border-[#0D0D0D] dark:focus:border-white resize-none"
-                      />
-
-                      <div className="grid grid-cols-1 sm:grid-cols-[1fr_115px] gap-2">
-                        <input
-                          type="text"
-                          value={scene.visualAnimation}
-                          onChange={(e) => updateScene(scene.id, { visualAnimation: e.target.value })}
-                          placeholder="Visual animation choreography"
-                          className="w-full rounded-lg border border-[#E5E5E8] dark:border-[#34343A] bg-transparent px-2.5 py-1.5 text-[11.5px] text-[#52525B] dark:text-[#A1A1AA] focus:outline-none focus:border-[#0D0D0D] dark:focus:border-white"
-                        />
-                        <input
-                          type="text"
-                          value={scene.metricHighlight || ''}
-                          onChange={(e) =>
-                            updateScene(scene.id, {
-                              metricHighlight: e.target.value.trim() ? e.target.value : undefined,
-                            })
-                          }
-                          placeholder="Stat (e.g. 3x)"
-                          className="w-full rounded-lg border border-[#E5E5E8] dark:border-[#34343A] bg-transparent px-2.5 py-1.5 text-[11.5px] font-mono text-[#52525B] dark:text-[#A1A1AA] focus:outline-none focus:border-[#0D0D0D] dark:focus:border-white"
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Request Revision with Claude */}
-              <div className="space-y-2 pt-1">
-                <label
-                  htmlFor="motion-revision-input"
-                  className="text-xs font-semibold text-[#18181B] dark:text-[#E4E4E7] block"
-                >
-                  Request Revision from Claude
-                </label>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                   <input
-                    id="motion-revision-input"
+                    id="motion-storyboard-revision-input"
                     type="text"
-                    value={revisionPrompt}
-                    onChange={(e) => setRevisionPrompt(e.target.value)}
+                    value={storyboardRevisionPrompt}
+                    onChange={(e) => setStoryboardRevisionPrompt(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !revisingStoryboard) {
+                      if (e.key === 'Enter' && !revisingAnimation) {
                         e.preventDefault();
-                        handleRequestRevision();
+                        void handleReviseStoryboardAndAnimation();
                       }
                     }}
-                    placeholder="e.g. Make Scene 2 punchier, add a pricing CTA at the end..."
-                    className="flex-1 min-w-0 rounded-xl border border-[#E2E2E6] dark:border-[#333338] bg-[#FAFAFB] dark:bg-[#222225] px-3 py-2 text-xs text-[#0D0D0D] dark:text-white placeholder:text-[#8E8E93] focus:outline-none focus:border-[#0D0D0D] dark:focus:border-white"
+                    placeholder="Ask AI to revise style or pacing (e.g. Make colors warmer, zoom image in Scene 2)..."
+                    className="flex-1 min-w-0 h-10 rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] px-3.5 text-[16px] sm:text-xs text-[#0D0D0D] dark:text-[#ECECEC] placeholder:text-[#8E8E93] focus:outline-none focus:ring-2 focus:ring-[#0D0D0D] dark:focus:ring-white"
                   />
                   <button
                     type="button"
-                    disabled={revisingStoryboard || !revisionPrompt.trim()}
-                    onClick={handleRequestRevision}
-                    className="h-9 px-3.5 rounded-xl border border-[#DCDCE0] dark:border-[#3A3A40] bg-white dark:bg-[#26262A] text-xs font-semibold text-[#0D0D0D] dark:text-white hover:bg-[#F4F4F5] dark:hover:bg-[#323238] inline-flex items-center gap-1.5 shrink-0 disabled:opacity-50 transition-colors"
+                    disabled={revisingAnimation || !storyboardRevisionPrompt.trim()}
+                    onClick={() => void handleReviseStoryboardAndAnimation()}
+                    className="h-10 px-4 rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] hover:bg-[#F3F3F3] dark:hover:bg-[#303030] text-xs font-semibold text-[#0D0D0D] dark:text-white inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-45 whitespace-nowrap"
                   >
-                    {revisingStoryboard ? (
+                    {revisingAnimation ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
                       <Send className="w-3.5 h-3.5" />
@@ -931,338 +1745,321 @@ export function MotionVideoStudio({
                 </div>
               </div>
 
-              {/* Step 2 -> Step 3 Primary CTA */}
-              <button
-                type="button"
-                disabled={renderingVideo || revisingStoryboard}
-                onClick={handleApproveAndRender}
-                className="w-full h-11 rounded-xl bg-[#0D0D0D] hover:bg-[#242426] dark:bg-white dark:hover:bg-[#E4E4E7] text-white dark:text-[#0D0D0D] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
-              >
-                {renderingVideo ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Claude is generating Canvas animation...</span>
-                  </>
-                ) : (
-                  <>
-                    <Wand2 className="w-4 h-4" />
-                    <span>Approve &amp; Render Video</span>
-                  </>
-                )}
-              </button>
-            </div>
-          )}
-
-          {/* STEP 3: APPROVED SCENE NAVIGATION & EXPORT CONTROLS */}
-          {step === 3 && storyboard && (
-            <div className="space-y-5">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h2 className="font-display text-lg font-semibold tracking-[-0.015em] text-[#0D0D0D] dark:text-white">
-                    3. Motion Video Ready
-                  </h2>
-                  <p className="mt-0.5 text-xs text-[#6B6B6B] dark:text-[#A1A1AA]">
-                    {storyboard.videoTitle} · {storyboard.aspectRatio} · {storyboard.totalDurationSec}s
-                  </p>
+              {/* Compact 2-Column Scene Editors Grid */}
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <h3 className="font-display text-sm font-semibold text-[#0D0D0D] dark:text-white">
+                    Scenes ({storyboard.scenes.length}) · Tap time to preview
+                  </h3>
+                  {storyboardDirty && (
+                    <button
+                      type="button"
+                      disabled={resyncingCanvas}
+                      onClick={() => void handleResyncManualEdits()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4DCFF] dark:border-[#3A467A] bg-[#F2F5FF] dark:bg-[#1E2440] text-xs font-semibold text-[#2E4CE6] dark:text-[#9CB2FF] hover:bg-[#E7EDFF] dark:hover:bg-[#262F54] disabled:opacity-50 whitespace-nowrap"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${resyncingCanvas ? 'animate-spin' : ''}`} />
+                      <span>{resyncingCanvas ? 'Updating...' : 'Apply edits'}</span>
+                    </button>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setStep(2)}
-                  className="text-xs font-medium text-[#2563EB] dark:text-[#60A5FA] hover:underline whitespace-nowrap"
-                >
-                  Edit storyboard
-                </button>
-              </div>
 
-              {/* Clickable Scene Jump List */}
-              <div className="space-y-2">
-                <span className="text-xs font-semibold text-[#18181B] dark:text-[#E4E4E7] block">
-                  Scene Timeline
-                </span>
-                <div className="divide-y divide-[#EBEBEB] dark:divide-[#2C2C30] border border-[#E5E5E8] dark:border-[#303035] rounded-2xl overflow-hidden">
-                  {sceneBoundaries.map((sb, idx) => {
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {storyboard.scenes.map((scene, idx) => {
+                    const bound = sceneBoundaries[idx];
                     const isCurrent = idx === activeSceneIndex;
                     return (
-                      <button
-                        key={sb.id}
-                        type="button"
-                        onClick={() => handleSeek(sb.start + 0.05)}
-                        className={`w-full text-left px-3.5 py-2.5 flex items-center justify-between gap-3 transition-colors ${
+                      <div
+                        key={scene.id}
+                        className={`rounded-2xl border p-3.5 space-y-2 transition-colors ${
                           isCurrent
-                            ? 'bg-[#F4F4F7] dark:bg-[#27272C]'
-                            : 'bg-white dark:bg-[#1E1E21] hover:bg-[#FAFAFB] dark:hover:bg-[#232327]'
+                            ? 'border-[#0D0D0D] dark:border-white bg-[#FAFAFA] dark:bg-[#222226]'
+                            : 'border-[#E5E5E5] dark:border-[#323232] bg-white dark:bg-[#1B1B1B]'
                         }`}
                       >
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-[#0D0D0D] dark:text-white truncate">
-                            {String(sb.sceneNumber).padStart(2, '0')}. {sb.title}
-                          </div>
-                          <div className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] font-mono tabular-nums mt-0.5">
-                            {formatTimeSec(sb.start)} – {formatTimeSec(sb.end)}
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => bound && handleSeek(bound.start + 0.04)}
+                            className="text-xs font-semibold text-[#0D0D0D] dark:text-white hover:underline inline-flex items-center gap-1.5 tabular-nums"
+                          >
+                            <span>Scene {String(idx + 1).padStart(2, '0')}</span>
+                            {bound && (
+                              <span className="font-mono text-[10.5px] font-normal text-[#71717A]">
+                                {formatTimeSec(bound.start)} – {formatTimeSec(bound.end)}
+                              </span>
+                            )}
+                          </button>
+
+                          <div className="flex items-center gap-2">
+                            {scene.audioDataUrl && (
+                              <span className="text-[10.5px] font-mono tabular-nums font-medium text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
+                                <Volume2 className="w-3 h-3" />
+                                <span>{scene.durationSec.toFixed(1)}s</span>
+                              </span>
+                            )}
+                            <input
+                              type="color"
+                              aria-label={`Scene ${idx + 1} accent color`}
+                              value={scene.accentColor}
+                              onChange={(e) =>
+                                updateStoryboardScene(scene.id, { accentColor: e.target.value })
+                              }
+                              className="w-5 h-5 rounded cursor-pointer border border-black/15 bg-transparent p-0"
+                            />
                           </div>
                         </div>
-                        <span className="text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA] tabular-nums shrink-0">
-                          {sb.duration}s
-                        </span>
-                      </button>
+
+                        <input
+                          type="text"
+                          value={scene.title}
+                          onChange={(e) =>
+                            updateStoryboardScene(scene.id, { title: e.target.value })
+                          }
+                          placeholder="On-screen headline"
+                          className="w-full rounded-lg border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] px-2.5 py-1.5 text-[13px] font-semibold text-[#0D0D0D] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0D0D0D] dark:focus:ring-white"
+                        />
+
+                        <textarea
+                          rows={2}
+                          value={scene.subtitle}
+                          onChange={(e) =>
+                            updateStoryboardScene(scene.id, { subtitle: e.target.value })
+                          }
+                          placeholder="On-screen subtitle"
+                          className="w-full rounded-lg border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] px-2.5 py-1.5 text-xs text-[#3F3F46] dark:text-[#D4D4D8] focus:outline-none focus:ring-2 focus:ring-[#0D0D0D] dark:focus:ring-white resize-none"
+                        />
+
+                        {scene.voiceoverText && (
+                          <p className="text-[11px] italic text-[#5C5C5C] dark:text-[#A1A1AA] line-clamp-2 px-0.5">
+                            “{scene.voiceoverText}”
+                          </p>
+                        )}
+
+                        <div className="grid grid-cols-1 sm:grid-cols-[1fr_105px] gap-2">
+                          <input
+                            type="text"
+                            value={scene.visualAnimation}
+                            onChange={(e) =>
+                              updateStoryboardScene(scene.id, { visualAnimation: e.target.value })
+                            }
+                            placeholder="Animation notes"
+                            className="w-full rounded-lg border border-[#DCDCDC] dark:border-[#3A3A3A] bg-transparent px-2.5 py-1.5 text-[11.5px] text-[#5C5C5C] dark:text-[#A1A1AA] focus:outline-none focus:border-[#0D0D0D] dark:focus:border-white"
+                          />
+                          <input
+                            type="text"
+                            value={scene.metricHighlight || ''}
+                            onChange={(e) =>
+                              updateStoryboardScene(scene.id, {
+                                metricHighlight: e.target.value.trim() ? e.target.value : undefined,
+                              })
+                            }
+                            placeholder="Stat (e.g. 3x)"
+                            className="w-full rounded-lg border border-[#DCDCDC] dark:border-[#3A3A3A] bg-transparent px-2.5 py-1.5 text-[11.5px] font-mono text-[#5C5C5C] dark:text-[#A1A1AA] focus:outline-none focus:border-[#0D0D0D] dark:focus:border-white"
+                          />
+                        </div>
+                      </div>
                     );
                   })}
                 </div>
               </div>
-
-              {/* Primary Export & Re-render Actions */}
-              <div className="space-y-2.5">
-                <button
-                  type="button"
-                  disabled={exporting || !isRendered}
-                  onClick={handleDownloadMp4}
-                  className="w-full h-11 rounded-xl bg-[#0D0D0D] hover:bg-[#242426] dark:bg-white dark:hover:bg-[#E4E4E7] text-white dark:text-[#0D0D0D] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
-                >
-                  {exporting ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span className="tabular-nums">Encoding MP4 · {exportProgress}%</span>
-                    </>
-                  ) : (
-                    <>
-                      <Download className="w-4 h-4" />
-                      <span>Download MP4</span>
-                    </>
-                  )}
-                </button>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={renderingVideo || exporting}
-                    onClick={handleApproveAndRender}
-                    className="h-9 rounded-xl border border-[#E2E2E6] dark:border-[#34343A] bg-white dark:bg-[#222226] text-xs font-medium text-[#0D0D0D] dark:text-white hover:bg-[#F4F4F5] dark:hover:bg-[#2B2B30] inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${renderingVideo ? 'animate-spin' : ''}`} />
-                    <span>Regenerate Motion</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStep(1);
-                      setIsRendered(false);
-                      setStoryboard(null);
-                      setRenderCode('');
-                      setErrorMsg(null);
-                      setStatusNotice(null);
-                    }}
-                    className="h-9 rounded-xl border border-[#E2E2E6] dark:border-[#34343A] bg-white dark:bg-[#222226] text-xs font-medium text-[#0D0D0D] dark:text-white hover:bg-[#F4F4F5] dark:hover:bg-[#2B2B30] inline-flex items-center justify-center gap-1.5 transition-colors"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>New Video</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Optional Collapsible Generated Canvas Code Inspector */}
-              {renderCode && (
-                <div className="border border-[#E5E5E8] dark:border-[#303035] rounded-2xl overflow-hidden">
-                  <button
-                    type="button"
-                    onClick={() => setShowCodeDrawer((prev) => !prev)}
-                    className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-medium text-[#3F3F46] dark:text-[#D4D4D8] hover:bg-[#FAFAFB] dark:hover:bg-[#232327]"
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <Code2 className="w-3.5 h-3.5" />
-                      <span>Generated Canvas Animation Code</span>
-                    </span>
-                    {showCodeDrawer ? (
-                      <ChevronUp className="w-4 h-4" />
-                    ) : (
-                      <ChevronDown className="w-4 h-4" />
-                    )}
-                  </button>
-                  {showCodeDrawer && (
-                    <div className="border-t border-[#EBEBEB] dark:border-[#2C2C30] bg-[#111216] text-[#E4E4E7] p-3">
-                      <div className="flex justify-end mb-2">
-                        <button
-                          type="button"
-                          onClick={handleCopyCode}
-                          className="inline-flex items-center gap-1 text-[11px] text-[#A1A1AA] hover:text-white"
-                        >
-                          {copiedCode ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                          <span>{copiedCode ? 'Copied' : 'Copy code'}</span>
-                        </button>
-                      </div>
-                      <pre className="text-[11px] font-mono overflow-x-auto max-h-56 leading-relaxed">
-                        {renderCode}
-                      </pre>
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
           )}
-        </div>
 
-        {/* RIGHT PANE: LIVE PREVIEW PLAYER & TIMELINE */}
-        <div
-          className={`shrink-0 lg:shrink lg:min-h-0 flex flex-col bg-[#F7F7F8] dark:bg-[#121214] p-4 sm:p-6 justify-between gap-4 overflow-hidden ${
-            step === 3 ? 'order-first lg:order-none border-b lg:border-b-0 border-[#EBEBEB] dark:border-[#2B2B2B]' : ''
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2 text-xs text-[#6B6B6B] dark:text-[#A1A1AA] min-w-0">
-            <span className="truncate">
-              Live Preview · {storyboard?.aspectRatio || aspectRatio} · {storyboard?.totalDurationSec || durationSec}s · 30 fps
-            </span>
-            {onBack && (
-              <button
-                type="button"
-                onClick={onBack}
-                className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white whitespace-nowrap shrink-0"
-              >
-                Back to Chat
-              </button>
-            )}
-          </div>
+          {/* ================================================================= */}
+          {/* STEP 3: FINAL RENDERED MP4 PLAYER & COMPACT EXPORT ACTIONS        */}
+          {/* ================================================================= */}
+          {step === 3 && storyboard && (
+            <div className="mt-4 space-y-4">
+              {statusNotice && !errorMsg && (
+                <div className="rounded-xl border border-[#D4DCFF] dark:border-[#2E3861] bg-[#F5F7FF] dark:bg-[#1A2038] px-3.5 py-2 text-xs text-[#2B46C8] dark:text-[#A5B8FF] flex items-center justify-between gap-3">
+                  <span>{statusNotice}</span>
+                  <button
+                    type="button"
+                    onClick={() => setStatusNotice(null)}
+                    aria-label="Dismiss notice"
+                    className="p-0.5 opacity-70 hover:opacity-100"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
 
-          {/* Centered Video Stage — strict aspect container with zero overflow */}
-          <div className="w-full lg:flex-1 lg:min-h-0 flex items-center justify-center py-1">
-            {isRendered && playerSrcDoc ? (
-              <div
-                className={`${previewStageAspectClass} relative rounded-2xl overflow-hidden border border-black/10 dark:border-white/10 bg-[#06070A] shadow-lg`}
-              >
-                <iframe
-                  ref={iframeRef}
-                  title="AI Motion Video Live Preview"
-                  sandbox="allow-scripts"
-                  srcDoc={playerSrcDoc}
-                  className="w-full h-full border-0 block"
-                />
-                {exporting && (
-                  <div className="absolute inset-0 bg-black/60 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2 text-white px-5 text-center">
-                    <Loader2 className="w-6 h-6 animate-spin" />
-                    <p className="text-sm font-semibold tabular-nums">
-                      Recording &amp; encoding video... {exportProgress}%
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-red-300 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300 flex items-start gap-2"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
+
+              <div className="rounded-2xl border border-[#E5E5E5] dark:border-[#343434] bg-[#FAFAFA] dark:bg-[#1B1B1B] p-4 sm:p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-base font-semibold text-[#0D0D0D] dark:text-white">
+                      {exporting ? 'Rendering Final Video...' : 'Final Video Ready'}
+                    </h2>
+                    <p className="text-xs text-[#6B6B6B] dark:text-[#A1A1AA]">
+                      {exporting
+                        ? 'Combining canvas animation and audio track into your downloadable video...'
+                        : `${storyboard.videoTitle} · ${storyboard.aspectRatio} · ${storyboard.totalDurationSec.toFixed(1)}s`}
                     </p>
-                    <p className="text-xs text-white/75 max-w-xs">
-                      Keep this tab open while frames render cleanly into your downloadable video file.
+                  </div>
+                </div>
+
+                {exporting ? (
+                  <div className="rounded-xl border border-[#DCDCDC] dark:border-[#383838] bg-white dark:bg-[#242424] p-4 space-y-2.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="inline-flex items-center gap-2 text-xs font-medium text-[#0D0D0D] dark:text-white">
+                        <Loader2 className="w-4 h-4 animate-spin text-[#4F6BFF]" />
+                        <span>Encoding {storyboard.aspectRatio} video...</span>
+                      </span>
+                      <span className="text-xs font-mono tabular-nums text-[#6B6B6B] dark:text-[#A1A1AA]">
+                        {exportProgress}%
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-[#ECECEC] dark:bg-[#333333] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[#4F6BFF] transition-all duration-150"
+                        style={{ width: `${exportProgress}%` }}
+                      />
+                    </div>
+                    <p className="text-[11px] text-[#6B6B6B] dark:text-[#A1A1AA]">
+                      Keep this tab open while your {storyboard.totalDurationSec.toFixed(0)}s video finishes encoding.
                     </p>
+                  </div>
+                ) : finalVideo ? (
+                  <>
+                    <div className="rounded-xl overflow-hidden bg-black border border-black/15 dark:border-white/10 p-2 sm:p-3">
+                      <div className={`${previewStageAspectClass} rounded-lg overflow-hidden bg-black flex items-center justify-center`}>
+                        <video
+                          key={finalVideo.url}
+                          src={finalVideo.url}
+                          controls
+                          playsInline
+                          className="w-full h-full object-contain bg-black"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 rounded-xl border border-[#E5E5E5] dark:border-[#323232] bg-white dark:bg-[#262626] p-3 text-xs">
+                      <div>
+                        <p className="text-[11px] text-[#6B6B6B] dark:text-[#A1A1AA]">Format</p>
+                        <p className="font-semibold text-[#0D0D0D] dark:text-white uppercase mt-0.5">
+                          {finalVideo.extension}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] text-[#6B6B6B] dark:text-[#A1A1AA]">File Size</p>
+                        <p className="font-semibold font-mono tabular-nums text-[#0D0D0D] dark:text-white mt-0.5">
+                          {formatBytes(finalVideo.sizeBytes)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] text-[#6B6B6B] dark:text-[#A1A1AA]">Audio Track</p>
+                        <p className="font-semibold text-[#0D0D0D] dark:text-white mt-0.5">
+                          {finalVideo.hasAudio ? 'Voiceover Included' : 'Visual Only'}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] text-[#6B6B6B] dark:text-[#A1A1AA]">Duration</p>
+                        <p className="font-semibold font-mono tabular-nums text-[#0D0D0D] dark:text-white mt-0.5">
+                          {storyboard.totalDurationSec.toFixed(1)}s
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setStep(2)}
+                          className="h-10 px-3.5 rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] hover:bg-[#F3F3F3] dark:hover:bg-[#303030] text-xs font-medium text-[#0D0D0D] dark:text-white inline-flex items-center gap-1.5 whitespace-nowrap"
+                        >
+                          <span>Edit Storyboard</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleApproveAndRenderFinalMp4}
+                          className="h-10 px-3.5 rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] hover:bg-[#F3F3F3] dark:hover:bg-[#303030] text-xs font-medium text-[#0D0D0D] dark:text-white inline-flex items-center gap-1.5 whitespace-nowrap"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Re-render</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleStartNewVideo}
+                          className="h-10 px-3.5 rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] hover:bg-[#F3F3F3] dark:hover:bg-[#303030] text-xs font-medium text-[#5C5C5C] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white inline-flex items-center gap-1.5 whitespace-nowrap"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>New Video</span>
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleDownloadFinalVideo}
+                        className="min-h-[42px] ml-auto px-5 py-2 rounded-xl bg-[#0D0D0D] hover:bg-[#262626] dark:bg-white dark:text-[#0D0D0D] dark:hover:bg-[#E5E5E5] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                      >
+                        <Download className="w-4 h-4" />
+                        <span>Download {finalVideo.extension.toUpperCase()}</span>
+                      </button>
+                    </div>
+                  </>
+                ) : null}
+
+                {/* Collapsible Generated Animation Code Inspector */}
+                {renderCode && (
+                  <div className="border border-[#E5E5E5] dark:border-[#323232] rounded-xl overflow-hidden bg-white dark:bg-[#262626]">
+                    <button
+                      type="button"
+                      onClick={() => setShowCodeDrawer((prev) => !prev)}
+                      className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-medium text-[#3F3F46] dark:text-[#D4D4D8] hover:bg-[#F4F4F5] dark:hover:bg-[#303034]"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Code2 className="w-3.5 h-3.5" />
+                        <span>Animation Code</span>
+                      </span>
+                      {showCodeDrawer ? (
+                        <ChevronUp className="w-4 h-4" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4" />
+                      )}
+                    </button>
+                    {showCodeDrawer && (
+                      <div className="border-t border-[#EBEBEB] dark:border-[#2C2C30] bg-[#111216] text-[#E4E4E7] p-3">
+                        <div className="flex justify-end mb-2">
+                          <button
+                            type="button"
+                            onClick={handleCopyCode}
+                            className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#A1A1AA] hover:text-white"
+                          >
+                            {copiedCode ? (
+                              <>
+                                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                <span>Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>Copy JS</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                        <pre className="text-[11px] font-mono leading-relaxed overflow-x-auto max-h-56 whitespace-pre-wrap">
+                          {renderCode}
+                        </pre>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
-            ) : (
-              <div
-                className={`${previewStageAspectClass} rounded-2xl border border-[#E2E2E6] dark:border-[#2B2B30] overflow-hidden flex flex-col items-center justify-center p-5 sm:p-6 text-center transition-colors`}
-                style={{
-                  background: `radial-gradient(circle at 30% 25%, ${previewTheme.accent}22, transparent 55%), ${previewTheme.background}`,
-                  color: previewTheme.text,
-                }}
-              >
-                <div className="max-w-xs sm:max-w-sm space-y-2">
-                  <p
-                    className="text-[11px] font-semibold tracking-wider uppercase"
-                    style={{ color: previewTheme.accent }}
-                  >
-                    {storyboard ? `${storyboard.scenes.length} Scenes Drafted` : visualStyle}
-                  </p>
-                  <h3 className="font-display text-lg sm:text-2xl font-bold leading-tight text-balance">
-                    {storyboard
-                      ? storyboard.videoTitle
-                      : topic.trim()
-                      ? topic.trim().slice(0, 84)
-                      : 'Your AI Motion Graphics Stage'}
-                  </h3>
-                  <p
-                    className="text-[11.5px] sm:text-xs leading-relaxed"
-                    style={{ color: previewTheme.mutedText }}
-                  >
-                    {storyboard
-                      ? 'Review or revise your scenes, then click "Approve & Render Video" to launch the interactive animation player.'
-                      : 'Enter your topic and visual style to generate a Claude storyboard, refine scenes, and export MP4.'}
-                  </p>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Player Controls & Interactive Scrubbing Timeline */}
-          <div className="shrink-0 rounded-2xl border border-[#E5E5E8] dark:border-[#2A2A2F] bg-white dark:bg-[#1C1C1F] px-3 sm:px-4 py-2.5 sm:py-3 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-                <button
-                  type="button"
-                  disabled={!isRendered || exporting}
-                  onClick={handleTogglePlay}
-                  aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
-                  className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 rounded-full bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] inline-flex items-center justify-center hover:opacity-90 disabled:opacity-35 transition-opacity"
-                >
-                  {isPlaying ? <Pause className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Play className="w-3.5 h-3.5 sm:w-4 sm:h-4 ml-0.5" />}
-                </button>
-                <button
-                  type="button"
-                  disabled={!isRendered || exporting}
-                  onClick={handleRestart}
-                  aria-label="Restart preview"
-                  className="w-8 h-8 shrink-0 rounded-full border border-[#E5E5E8] dark:border-[#34343A] text-[#3F3F46] dark:text-[#D4D4D8] inline-flex items-center justify-center hover:bg-[#F4F4F5] dark:hover:bg-[#2A2A2F] disabled:opacity-35 transition-colors"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                </button>
-                <span className="ml-0.5 text-[11px] sm:text-xs font-mono tabular-nums whitespace-nowrap text-[#3F3F46] dark:text-[#D4D4D8]">
-                  {formatTimeSec(currentTime)} / {formatTimeSec(totalDuration)}
-                </span>
-              </div>
-
-              <button
-                type="button"
-                disabled={!isRendered || exporting}
-                onClick={handleDownloadMp4}
-                className="h-8 sm:h-9 px-3 sm:px-3.5 shrink-0 rounded-xl bg-[#0D0D0D] hover:bg-[#242426] dark:bg-white dark:hover:bg-[#E4E4E7] text-white dark:text-[#0D0D0D] text-[11.5px] sm:text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-35 transition-colors"
-              >
-                {exporting ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span className="tabular-nums">{exportProgress}%</span>
-                  </>
-                ) : (
-                  <>
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Download MP4</span>
-                  </>
-                )}
-              </button>
             </div>
-
-            {/* Timeline Scrubber */}
-            <div className="space-y-1">
-              <input
-                type="range"
-                aria-label="Video playback timeline"
-                min={0}
-                max={totalDuration || 15}
-                step={0.05}
-                disabled={!isRendered || exporting}
-                value={Math.min(currentTime, totalDuration || 15)}
-                onChange={(e) => handleSeek(Number(e.target.value))}
-                className="w-full accent-[#0D0D0D] dark:accent-white cursor-pointer disabled:opacity-40"
-              />
-              {sceneBoundaries.length > 0 && (
-                <div className="flex items-center gap-1">
-                  {sceneBoundaries.map((sb, idx) => (
-                    <button
-                      key={sb.id}
-                      type="button"
-                      disabled={!isRendered || exporting}
-                      onClick={() => handleSeek(sb.start + 0.05)}
-                      style={{ flexGrow: sb.duration }}
-                      title={`Scene ${sb.sceneNumber}: ${sb.title}`}
-                      className={`h-1.5 rounded-full transition-colors ${
-                        isRendered && idx === activeSceneIndex
-                          ? 'bg-[#0D0D0D] dark:bg-white'
-                          : 'bg-[#E2E2E6] dark:bg-[#34343A] hover:bg-[#BDBDC4] dark:hover:bg-[#52525B]'
-                      }`}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+          )}
+        </motion.div>
       </div>
     </div>
   );

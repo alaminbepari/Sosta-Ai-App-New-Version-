@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   BarChart3,
@@ -57,6 +57,7 @@ import {
   calculatePlanEffectivePricing,
   formatUsdPrice,
   isChatCapableModel,
+  isGuestEligibleModel,
   isPremiumSubscription,
   isPromoCampaignActive,
 } from '../../shared/billingLogic';
@@ -80,8 +81,8 @@ import {
   reconcileProjects,
 } from '../lib/conversationHistoryUtils';
 import {
+  NATIVE_SPRING,
   expandCollapseVariants,
-  pageRouteVariants,
   popoverVariants,
   staggerContainerVariants,
   staggerItemVariants,
@@ -156,6 +157,82 @@ type WorkspaceSection =
   | 'settings'
   | 'profile';
 
+type WorkspacePane =
+  | 'chat'
+  | 'media-studio'
+  | 'motion-video'
+  | 'connectors'
+  | 'library'
+  | 'explore'
+  | 'usage'
+  | 'billing-plans'
+  | 'settings-profile';
+
+function resolveWorkspacePane(sec: WorkspaceSection): WorkspacePane {
+  if (sec === 'chat' || sec === 'writing' || sec === 'coding' || sec === 'file') return 'chat';
+  if (sec === 'images' || sec === 'videos') return 'media-studio';
+  if (sec === 'motion-video') return 'motion-video';
+  if (sec === 'connectors') return 'connectors';
+  if (sec === 'library') return 'library';
+  if (sec === 'explore') return 'explore';
+  if (sec === 'usage') return 'usage';
+  if (sec === 'subscription' || sec === 'billing') return 'billing-plans';
+  return 'settings-profile';
+}
+
+const PANE_ORDER: Record<WorkspacePane, number> = {
+  chat: 0,
+  'media-studio': 1,
+  'motion-video': 2,
+  connectors: 3,
+  library: 4,
+  explore: 5,
+  usage: 6,
+  'billing-plans': 7,
+  'settings-profile': 8,
+};
+
+const PANE_TRANSITION_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
+
+function KeepAlivePane({
+  pane,
+  activePane,
+  shouldAnimateInitial,
+  children,
+}: {
+  pane: WorkspacePane;
+  activePane: WorkspacePane;
+  shouldAnimateInitial: boolean;
+  children: ReactNode;
+}) {
+  const active = pane === activePane;
+  const directionOffset = PANE_ORDER[pane] < PANE_ORDER[activePane] ? -18 : 18;
+  return (
+    <motion.div
+      aria-hidden={!active}
+      initial={shouldAnimateInitial ? { opacity: 0, y: directionOffset, scale: 0.988 } : false}
+      animate={
+        active
+          ? { opacity: 1, y: 0, scale: 1, display: 'flex' }
+          : {
+              opacity: 0,
+              y: directionOffset,
+              scale: 0.988,
+              transitionEnd: { display: 'none' },
+            }
+      }
+      transition={{ duration: active ? 0.28 : 0.18, ease: PANE_TRANSITION_EASE }}
+      style={{
+        pointerEvents: active ? 'auto' : 'none',
+        zIndex: active ? 2 : 1,
+      }}
+      className="absolute inset-0 flex flex-col min-h-0 min-w-0 w-full max-w-full overflow-hidden bg-white dark:bg-[#212121] will-change-transform"
+    >
+      {children}
+    </motion.div>
+  );
+}
+
 interface UserWorkspaceProps {
   user: UserProfile | null;
   firebaseUid?: string | null;
@@ -227,6 +304,40 @@ export function UserWorkspace({
     if (intent.sharedDraft) return 'chat';
     return intent.view ?? 'chat';
   });
+  const activePane = resolveWorkspacePane(section);
+  const [initialPane] = useState<WorkspacePane>(activePane);
+  const [visitedPanes, setVisitedPanes] = useState<Partial<Record<WorkspacePane, boolean>>>(() => ({
+    [activePane]: true,
+  }));
+  const [lastChatMode, setLastChatMode] = useState<WorkspaceMode>('chat');
+  const [lastMediaTab, setLastMediaTab] = useState<'images' | 'videos'>('images');
+  const [lastBillingTab, setLastBillingTab] = useState<'subscription' | 'billing'>('subscription');
+  const [lastSettingsTab, setLastSettingsTab] = useState<'settings' | 'profile'>('settings');
+  const hasSwitchedPane = activePane !== initialPane || Object.keys(visitedPanes).length > 1;
+
+  // Keep every visited menu view alive so switching menus never unmounts or reloads data
+  useEffect(() => {
+    setVisitedPanes((prev) => (prev[activePane] ? prev : { ...prev, [activePane]: true }));
+    if (section === 'chat' || section === 'writing' || section === 'coding' || section === 'file') {
+      setLastChatMode(section);
+    } else if (section === 'images' || section === 'videos') {
+      setLastMediaTab(section);
+    } else if (section === 'subscription' || section === 'billing') {
+      setLastBillingTab(section);
+    } else if (section === 'settings' || section === 'profile') {
+      setLastSettingsTab(section);
+    }
+  }, [activePane, section]);
+
+  // Reset cached private panes cleanly when signing in, signing out, or switching accounts
+  const prevAccountIdRef = useRef<string>(user?.id || 'guest');
+  useEffect(() => {
+    const nextId = user?.id || 'guest';
+    if (prevAccountIdRef.current !== nextId) {
+      prevAccountIdRef.current = nextId;
+      setVisitedPanes({ [resolveWorkspacePane(section)]: true });
+    }
+  }, [user?.id, section]);
   const [sharedDraft, setSharedDraft] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
     return parseAndroidLaunchIntent(window.location.search).sharedDraft;
@@ -307,8 +418,9 @@ export function UserWorkspace({
         setModels(catalog.models);
         const preferredId = catalog.runtimeConfig?.defaultNewUserModelId || 'mdl-or-gpt6-luna';
         const guestDefault =
-          catalog.models.find((m) => m.id === preferredId && isChatCapableModel(m))?.id ||
-          catalog.models.find((m) => m.id === 'mdl-or-gpt6-luna' && isChatCapableModel(m))?.id ||
+          catalog.models.find((m) => m.id === preferredId && isGuestEligibleModel(m))?.id ||
+          catalog.models.find((m) => m.id === 'mdl-or-gpt6-luna' && isGuestEligibleModel(m))?.id ||
+          catalog.models.find((m) => isGuestEligibleModel(m))?.id ||
           catalog.models.find((m) => isChatCapableModel(m))?.id ||
           catalog.models[0]?.id ||
           'mdl-or-gpt6-luna';
@@ -948,23 +1060,31 @@ export function UserWorkspace({
     Icon: typeof SquarePen,
     onClick: () => void,
     active = false,
-    locked = false
+    locked = false,
+    scope: 'desktop' | 'mobile' = 'desktop'
   ) => (
     <button
       key={id}
       type="button"
       onClick={onClick}
-      className={`w-full min-h-[42px] lg:min-h-[38px] flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[14.5px] lg:text-[14px] leading-snug transition-all duration-150 active:scale-[0.985] whitespace-nowrap ${
+      className={`relative w-full min-h-[42px] lg:min-h-[38px] flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[14.5px] lg:text-[14px] leading-snug transition-colors duration-200 active:scale-[0.985] whitespace-nowrap ${
         active
-          ? 'bg-[#F2F2F2] dark:bg-[#2A2A2A] text-[#0D0D0D] dark:text-white font-medium'
+          ? 'text-[#0D0D0D] dark:text-white font-medium'
           : locked
           ? 'text-[#6B6B6B] dark:text-[#8E8E93] hover:bg-[#F2F2F2] dark:hover:bg-[#262626]'
           : 'text-[#0D0D0D] dark:text-[#ECECEC] hover:bg-[#F2F2F2] dark:hover:bg-[#262626]'
       }`}
     >
-      <span className="flex items-center gap-3.5 min-w-0">
+      {active && (
+        <motion.span
+          layoutId={`sidebar-nav-pill-${scope}`}
+          transition={NATIVE_SPRING}
+          className="absolute inset-0 rounded-xl bg-[#F2F2F2] dark:bg-[#2A2A2A]"
+        />
+      )}
+      <span className="relative z-10 flex items-center gap-3.5 min-w-0">
         <Icon
-          className={`w-[18px] h-[18px] shrink-0 stroke-[1.8] ${
+          className={`w-[18px] h-[18px] shrink-0 stroke-[1.8] transition-colors duration-200 ${
             locked
               ? 'text-[#8E8E93] dark:text-[#71717A]'
               : 'text-[#0D0D0D] dark:text-[#ECECEC]'
@@ -972,13 +1092,14 @@ export function UserWorkspace({
         />
         <span className="truncate">{label}</span>
       </span>
-      {locked && <Lock className="w-3.5 h-3.5 shrink-0 text-[#A1A1AA] dark:text-[#71717A]" aria-hidden="true" />}
+      {locked && <Lock className="relative z-10 w-3.5 h-3.5 shrink-0 text-[#A1A1AA] dark:text-[#71717A]" aria-hidden="true" />}
     </button>
   );
 
   const isFreshNewChatActive = section === 'chat' && !activeConversation && !activeProjectId;
 
-  const sidebarContent = isGuest ? (
+  const renderSidebarContent = (scope: 'desktop' | 'mobile') =>
+    isGuest ? (
     /* Pre-Login Clean Minimal Drawer / Sidebar */
     <div className="flex flex-col h-full bg-white lg:bg-[#F9F9F9] dark:bg-[#171717] lg:border-r lg:border-[#EBEBEB] lg:dark:border-[#262626] text-[#0D0D0D] dark:text-[#ECECEC]">
       <div className="px-4 pt-[max(0.75rem,env(safe-area-inset-top))] lg:pt-2.5 pb-2 flex items-center justify-between gap-2 border-b border-[#EFEFEF] dark:border-[#262626] shrink-0">
@@ -1168,7 +1289,8 @@ export function UserWorkspace({
               Sparkles,
               () => handleSelectNav(canUseImages ? 'images' : 'videos'),
               section === 'images' || section === 'videos',
-              false
+              false,
+              scope
             )}
           {isMotionVideoEnabled &&
             sidebarNavButton(
@@ -1177,7 +1299,8 @@ export function UserWorkspace({
               Film,
               () => handleSelectNav('motion-video'),
               section === 'motion-video',
-              Boolean(user) && !canUseMotionVideo
+              Boolean(user) && !canUseMotionVideo,
+              scope
             )}
           {sidebarNavButton(
             'coding',
@@ -1185,7 +1308,8 @@ export function UserWorkspace({
             Code2,
             () => handleSelectNav('coding'),
             section === 'coding',
-            false
+            false,
+            scope
           )}
           {sidebarNavButton(
             'writing',
@@ -1193,7 +1317,8 @@ export function UserWorkspace({
             PenTool,
             () => handleSelectNav('writing'),
             section === 'writing',
-            false
+            false,
+            scope
           )}
           {sidebarNavButton(
             'connectors',
@@ -1201,7 +1326,8 @@ export function UserWorkspace({
             Plug,
             () => handleSelectNav('connectors'),
             section === 'connectors',
-            false
+            false,
+            scope
           )}
           {sidebarNavButton(
             'library',
@@ -1209,7 +1335,8 @@ export function UserWorkspace({
             Library,
             () => handleSelectNav('library'),
             section === 'library',
-            false
+            false,
+            scope
           )}
           {sidebarNavButton(
             'explore',
@@ -1217,7 +1344,8 @@ export function UserWorkspace({
             LayoutGrid,
             () => handleSelectNav('explore'),
             section === 'explore',
-            false
+            false,
+            scope
           )}
         </nav>
 
@@ -1682,7 +1810,7 @@ export function UserWorkspace({
             transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
             className="hidden lg:block w-[232px] shrink-0 h-full will-change-transform"
           >
-            {sidebarContent}
+            {renderSidebarContent('desktop')}
           </motion.aside>
         )}
       </AnimatePresence>
@@ -1693,7 +1821,7 @@ export function UserWorkspace({
         onOpenChange={setMobileMenuOpen}
         containerRef={workspaceRootRef}
       >
-        {sidebarContent}
+        {renderSidebarContent('mobile')}
       </MobileSwipeDrawer>
 
       {/* Main Content Area with smooth 0.3s open & close page transitions */}
@@ -1740,62 +1868,66 @@ export function UserWorkspace({
             </div>
           )}
 
-        <main className="flex-1 min-h-0 min-w-0 w-full max-w-full flex flex-col overflow-hidden">
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={section}
-              variants={pageRouteVariants}
-              initial="initial"
-              animate="animate"
-              exit="exit"
-              className="flex-1 min-h-0 min-w-0 w-full max-w-full flex flex-col overflow-hidden"
+        <main
+          key={user?.id || 'guest'}
+          className="relative flex-1 min-h-0 min-w-0 w-full max-w-full overflow-hidden"
+        >
+          {visitedPanes.chat && (
+            <KeepAlivePane
+              pane="chat"
+              activePane={activePane}
+              shouldAnimateInitial={hasSwitchedPane}
             >
-              {isChatMode && (
-                <ChatInterface
-                  user={user}
-                  siteName={siteName}
-                  mode={section}
-                  models={models}
-                  selectedModelId={selectedModelId}
-                  onSelectModel={setSelectedModelId}
-                  conversation={activeConversation}
-                  messages={messages}
-                  onMessagesChange={setMessages}
-                  onConversationSynced={handleConversationSynced}
-                  onToggleSaveConversation={handleToggleSave}
-                  onOpenUpgrade={() => setSection('subscription')}
-                  onNewChat={() => handleNewChat(section)}
-                  isPremiumUser={isPremiumUser}
-                  guestQuota={guestQuota}
-                  onGuestQuotaChange={setGuestQuota}
-                  onOpenAuth={onOpenAuth}
-                  sidebarOpen={sidebarOpen}
-                  onOpenSidebar={() => setSidebarOpen(true)}
-                  onOpenMobileMenu={openMobileMenu}
-                  activeProjectId={activeProjectId}
-                  activeProjectName={activeProject?.name ?? null}
-                  onNavigateSection={(target) => handleSelectNav(target)}
-                  voiceChatEnabled={canUseVoice}
-                  voiceServerAvailable={runtimeConfig?.voiceServerAvailable ?? true}
-                  fileUploadEnabled={canUseFiles}
-                  imageStudioEnabled={canUseImages}
-                  videoStudioEnabled={canUseVideos}
-                  motionVideoEnabled={isGuest || canUseMotionVideo}
-                  guestChatEnabled={canUseGuestChat}
-                  providerFamilyVisibility={runtimeConfig?.providerFamilyVisibility}
-                  providerFamilyBranding={runtimeConfig?.providerFamilyBranding}
-                  initialDraft={sharedDraft}
-                  onInitialDraftConsumed={() => setSharedDraft(null)}
-                />
-              )}
+              <ChatInterface
+                user={user}
+                siteName={siteName}
+                mode={lastChatMode}
+                models={models}
+                selectedModelId={selectedModelId}
+                onSelectModel={setSelectedModelId}
+                conversation={activeConversation}
+                messages={messages}
+                onMessagesChange={setMessages}
+                onConversationSynced={handleConversationSynced}
+                onToggleSaveConversation={handleToggleSave}
+                onOpenUpgrade={() => setSection('subscription')}
+                onNewChat={() => handleNewChat(lastChatMode)}
+                isPremiumUser={isPremiumUser}
+                guestQuota={guestQuota}
+                onGuestQuotaChange={setGuestQuota}
+                onOpenAuth={onOpenAuth}
+                sidebarOpen={sidebarOpen}
+                onOpenSidebar={() => setSidebarOpen(true)}
+                onOpenMobileMenu={openMobileMenu}
+                activeProjectId={activeProjectId}
+                activeProjectName={activeProject?.name ?? null}
+                onNavigateSection={(target) => handleSelectNav(target)}
+                voiceChatEnabled={canUseVoice}
+                voiceServerAvailable={runtimeConfig?.voiceServerAvailable ?? true}
+                fileUploadEnabled={canUseFiles}
+                imageStudioEnabled={canUseImages}
+                videoStudioEnabled={canUseVideos}
+                motionVideoEnabled={isGuest || canUseMotionVideo}
+                guestChatEnabled={canUseGuestChat}
+                providerFamilyVisibility={runtimeConfig?.providerFamilyVisibility}
+                providerFamilyBranding={runtimeConfig?.providerFamilyBranding}
+                initialDraft={sharedDraft}
+                onInitialDraftConsumed={() => setSharedDraft(null)}
+              />
+            </KeepAlivePane>
+          )}
 
-          {(section === 'images' || section === 'videos') && (
-            <div className="flex-1 min-h-0 flex flex-col">
+          {visitedPanes['media-studio'] && (canUseImages || canUseVideos) && (
+            <KeepAlivePane
+              pane="media-studio"
+              activePane={activePane}
+              shouldAnimateInitial={hasSwitchedPane}
+            >
               {secondaryHeader('Media Studio')}
               <div className="flex-1 min-h-0">
                 <Suspense fallback={LazyViewFallback}>
                   <FlowStudio
-                    activeTab={section === 'videos' ? 'videos' : 'images'}
+                    activeTab={lastMediaTab}
                     onTabChange={(tab) => setSection(tab)}
                     imageEnabled={canUseImages}
                     videoEnabled={canUseVideos}
@@ -1814,11 +1946,15 @@ export function UserWorkspace({
                   />
                 </Suspense>
               </div>
-            </div>
+            </KeepAlivePane>
           )}
 
-          {section === 'motion-video' && user && (
-            <div className="flex-1 min-h-0 flex flex-col">
+          {visitedPanes['motion-video'] && user && (
+            <KeepAlivePane
+              pane="motion-video"
+              activePane={activePane}
+              shouldAnimateInitial={hasSwitchedPane}
+            >
               {secondaryHeader('AI Motion Video Studio')}
               <div className="flex-1 min-h-0">
                 <Suspense fallback={LazyViewFallback}>
@@ -1829,11 +1965,15 @@ export function UserWorkspace({
                   />
                 </Suspense>
               </div>
-            </div>
+            </KeepAlivePane>
           )}
 
-          {section === 'connectors' && user && (
-            <div className="flex-1 min-h-0 flex flex-col">
+          {visitedPanes.connectors && user && (
+            <KeepAlivePane
+              pane="connectors"
+              activePane={activePane}
+              shouldAnimateInitial={hasSwitchedPane}
+            >
               <Suspense fallback={LazyViewFallback}>
                 <ConnectorsDirectoryView
                   user={user}
@@ -1841,11 +1981,15 @@ export function UserWorkspace({
                   onOpenUpgrade={() => setSection('subscription')}
                 />
               </Suspense>
-            </div>
+            </KeepAlivePane>
           )}
 
-          {section === 'library' && user && (
-            <div className="flex-1 min-h-0 flex flex-col">
+          {visitedPanes.library && user && (
+            <KeepAlivePane
+              pane="library"
+              activePane={activePane}
+              shouldAnimateInitial={hasSwitchedPane}
+            >
               {secondaryHeader('Library')}
               <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 sm:py-8">
                 <div className="max-w-4xl mx-auto">
@@ -1863,24 +2007,38 @@ export function UserWorkspace({
                         <button
                           type="button"
                           onClick={() => setLibraryFilter('all')}
-                          className={`px-3 py-1 rounded-full text-xs font-medium transition-colors ${
+                          className={`relative px-3 py-1 rounded-full text-xs font-medium transition-colors ${
                             libraryFilter === 'all'
-                              ? 'bg-white dark:bg-[#2F2F2F] text-[#0D0D0D] dark:text-white shadow-xs'
+                              ? 'text-[#0D0D0D] dark:text-white'
                               : 'text-[#6B6B6B] dark:text-[#A1A1AA]'
                           }`}
                         >
-                          All ({conversations.length})
+                          {libraryFilter === 'all' && (
+                            <motion.span
+                              layoutId="library-filter-pill"
+                              transition={NATIVE_SPRING}
+                              className="absolute inset-0 rounded-full bg-white dark:bg-[#2F2F2F] shadow-xs"
+                            />
+                          )}
+                          <span className="relative z-10">All ({conversations.length})</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => setLibraryFilter('saved')}
-                          className={`px-3 py-1 rounded-full text-xs font-medium transition-colors ${
+                          className={`relative px-3 py-1 rounded-full text-xs font-medium transition-colors ${
                             libraryFilter === 'saved'
-                              ? 'bg-white dark:bg-[#2F2F2F] text-[#0D0D0D] dark:text-white shadow-xs'
+                              ? 'text-[#0D0D0D] dark:text-white'
                               : 'text-[#6B6B6B] dark:text-[#A1A1AA]'
                           }`}
                         >
-                          Saved ({savedConversations.length})
+                          {libraryFilter === 'saved' && (
+                            <motion.span
+                              layoutId="library-filter-pill"
+                              transition={NATIVE_SPRING}
+                              className="absolute inset-0 rounded-full bg-white dark:bg-[#2F2F2F] shadow-xs"
+                            />
+                          )}
+                          <span className="relative z-10">Saved ({savedConversations.length})</span>
                         </button>
                       </div>
                       <button
@@ -1969,11 +2127,15 @@ export function UserWorkspace({
                   </div>
                 </div>
               </div>
-            </div>
+            </KeepAlivePane>
           )}
 
-          {section === 'explore' && (
-            <div className="flex-1 min-h-0 flex flex-col">
+          {visitedPanes.explore && (
+            <KeepAlivePane
+              pane="explore"
+              activePane={activePane}
+              shouldAnimateInitial={hasSwitchedPane}
+            >
               {secondaryHeader('Explore Models & Studios')}
               <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 sm:py-8">
                 <div className="max-w-5xl mx-auto space-y-8">
@@ -2122,41 +2284,56 @@ export function UserWorkspace({
                   </div>
                 </div>
               </div>
-            </div>
+            </KeepAlivePane>
           )}
 
-          {section === 'usage' && user && (
-            <div className="flex-1 min-h-0 flex flex-col">
+          {visitedPanes.usage && user && (
+            <KeepAlivePane
+              pane="usage"
+              activePane={activePane}
+              shouldAnimateInitial={hasSwitchedPane}
+            >
               {secondaryHeader('Usage & Quotas')}
               <div className="flex-1 min-h-0">
                 <Suspense fallback={LazyViewFallback}>
                   <UsageCreditsView user={user} onUserUpdated={onUserUpdated} />
                 </Suspense>
               </div>
-            </div>
+            </KeepAlivePane>
           )}
 
-          {(section === 'subscription' || section === 'billing') &&
-            (user ? (
-              <div className="flex-1 min-h-0 flex flex-col">
-                {secondaryHeader(section === 'billing' ? 'Billing History' : 'Plans & Subscription')}
-                <div className="flex-1 min-h-0">
-                  <Suspense fallback={LazyViewFallback}>
-                    <SubscriptionBillingView
-                      mode={section}
-                      user={user}
-                      onUserUpdated={onUserUpdated}
-                    />
-                  </Suspense>
-                </div>
-              </div>
-            ) : (() => {
-              const activePromo = publicPromoCampaign ?? runtimeConfig?.promoCampaign ?? null;
-              const promoLive = isPromoCampaignActive(activePromo);
-              return (
-              <div className="flex-1 min-h-0 flex flex-col">
-                {secondaryHeader('Plans & Pricing')}
-                <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 sm:py-10">
+          {visitedPanes['billing-plans'] && (
+            <KeepAlivePane
+              pane="billing-plans"
+              activePane={activePane}
+              shouldAnimateInitial={hasSwitchedPane}
+            >
+              {user ? (
+                <>
+                  {secondaryHeader(lastBillingTab === 'billing' ? 'Billing History' : 'Plans & Subscription')}
+                  <motion.div
+                    key={lastBillingTab}
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.24, ease: PANE_TRANSITION_EASE }}
+                    className="flex-1 min-h-0"
+                  >
+                    <Suspense fallback={LazyViewFallback}>
+                      <SubscriptionBillingView
+                        mode={lastBillingTab}
+                        user={user}
+                        onUserUpdated={onUserUpdated}
+                      />
+                    </Suspense>
+                  </motion.div>
+                </>
+              ) : (() => {
+                const activePromo = publicPromoCampaign ?? runtimeConfig?.promoCampaign ?? null;
+                const promoLive = isPromoCampaignActive(activePromo);
+                return (
+                <>
+                  {secondaryHeader('Plans & Pricing')}
+                  <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 sm:py-10">
                   <div className="max-w-5xl mx-auto">
                     <div className="text-center max-w-xl mx-auto mb-6">
                       <h1 className="font-display text-[22px] sm:text-[26px] font-semibold tracking-[-0.02em] text-[#0D0D0D] dark:text-white">
@@ -2186,7 +2363,7 @@ export function UserWorkspace({
                               : 'text-[#6B6B6B] dark:text-[#A1A1AA]'
                           }`}
                         >
-                          Yearly (20% Off)
+                          Yearly (2 Mo Free)
                         </button>
                       </div>
                     </div>
@@ -2401,35 +2578,48 @@ export function UserWorkspace({
                     })()}
                   </div>
                 </div>
-              </div>
-              );
-            })())}
+                </>
+                );
+              })()}
+            </KeepAlivePane>
+          )}
 
-          {(section === 'settings' || section === 'profile') &&
-            (user ? (
-              <div className="flex-1 min-h-0 flex flex-col">
-                {secondaryHeader(section === 'profile' ? 'Profile' : 'Settings')}
-                <div className="flex-1 min-h-0">
-                  <Suspense fallback={LazyViewFallback}>
-                    <SettingsProfileView
-                      tab={section}
-                      user={user}
-                      models={models}
-                      theme={theme}
-                      themePreference={themePreference}
-                      onToggleTheme={onToggleTheme}
-                      onChangeThemePreference={onChangeThemePreference}
-                      onUserUpdated={onUserUpdated}
-                      onAccountDeleted={onLogout}
-                      onOpenLegal={onOpenLegal}
-                    />
-                  </Suspense>
-                </div>
-              </div>
-            ) : (
-              <div className="flex-1 min-h-0 flex flex-col">
-                {secondaryHeader('Settings')}
-                <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 sm:py-10">
+          {visitedPanes['settings-profile'] && (
+            <KeepAlivePane
+              pane="settings-profile"
+              activePane={activePane}
+              shouldAnimateInitial={hasSwitchedPane}
+            >
+              {user ? (
+                <>
+                  {secondaryHeader(lastSettingsTab === 'profile' ? 'Profile' : 'Settings')}
+                  <motion.div
+                    key={lastSettingsTab}
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.24, ease: PANE_TRANSITION_EASE }}
+                    className="flex-1 min-h-0"
+                  >
+                    <Suspense fallback={LazyViewFallback}>
+                      <SettingsProfileView
+                        tab={lastSettingsTab}
+                        user={user}
+                        models={models}
+                        theme={theme}
+                        themePreference={themePreference}
+                        onToggleTheme={onToggleTheme}
+                        onChangeThemePreference={onChangeThemePreference}
+                        onUserUpdated={onUserUpdated}
+                        onAccountDeleted={onLogout}
+                        onOpenLegal={onOpenLegal}
+                      />
+                    </Suspense>
+                  </motion.div>
+                </>
+              ) : (
+                <>
+                  {secondaryHeader('Settings')}
+                  <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 sm:py-10">
                   <div className="max-w-xl mx-auto space-y-6">
                     <div>
                       <h1 className="font-display text-[20px] sm:text-[22px] font-semibold tracking-[-0.02em] text-[#0D0D0D] dark:text-white">
@@ -2547,11 +2737,11 @@ export function UserWorkspace({
                       </div>
                     )}
                   </div>
-                </div>
-              </div>
-            ))}
-            </motion.div>
-          </AnimatePresence>
+                  </div>
+                </>
+              )}
+            </KeepAlivePane>
+          )}
         </main>
       </div>
 

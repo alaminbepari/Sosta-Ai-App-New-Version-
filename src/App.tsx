@@ -428,6 +428,15 @@ export default function App() {
 
   const isMaintenanceActive = runtimeConfig.maintenanceMode && user?.role !== 'admin';
   const lockDocumentScroll = shouldLockDocumentScroll(routeKey, isMaintenanceActive);
+  const [workspaceMounted, setWorkspaceMounted] = useState<boolean>(
+    () => routeKey === 'workspace' && !isMaintenanceActive
+  );
+
+  useEffect(() => {
+    if (routeKey === 'workspace' && !isMaintenanceActive) {
+      setWorkspaceMounted(true);
+    }
+  }, [routeKey, isMaintenanceActive]);
 
   // Keep --app-height synced to the real visual viewport so the header stays locked
   // at the top and the composer docks smoothly above the mobile keyboard.
@@ -571,80 +580,86 @@ export default function App() {
             </motion.div>
           )}
 
-          {routeKey === 'workspace' &&
-            (runtimeConfig.maintenanceMode && user?.role !== 'admin' ? (
-              <motion.div
-                key="route-maintenance"
-                variants={pageRouteVariants}
-                initial="initial"
-                animate="animate"
-                exit="exit"
-                className="min-h-screen flex items-center justify-center px-6 py-12 bg-[#F8F9FC] dark:bg-[#0B0D12] text-[#0D0D0D] dark:text-[#ECECEC]"
-              >
-                <div className="w-full max-w-md rounded-3xl border border-[#E5E5E5] dark:border-[#262B38] bg-white dark:bg-[#141720] p-8 text-center shadow-sm space-y-5">
-                  <div className="w-12 h-12 rounded-2xl bg-amber-500/12 text-amber-600 dark:text-amber-400 mx-auto flex items-center justify-center">
-                    <Wrench className="w-6 h-6" />
-                  </div>
-                  <div className="space-y-2">
-                    <p className="text-xs font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400">
-                      Scheduled Maintenance
-                    </p>
-                    <h1 className="font-display text-2xl font-bold tracking-tight text-[#0D0D0D] dark:text-white">
-                      {branding.siteName} is updating
-                    </h1>
-                    <p className="text-sm text-[#5C5C5C] dark:text-[#A1A1AA] leading-relaxed">
-                      {runtimeConfig.maintenanceMessage}
-                    </p>
-                  </div>
-                  <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => void loadBranding()}
-                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-[#0D0D0D] text-white dark:bg-white dark:text-[#0D0D0D] text-xs font-semibold hover:opacity-90 transition-opacity"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      <span>Check status</span>
-                    </button>
-                    <a
-                      href={`mailto:${branding.supportEmail}`}
-                      className="w-full sm:w-auto inline-flex items-center justify-center px-5 py-2.5 rounded-full border border-[#DCDCDC] dark:border-[#343A4A] text-xs font-medium text-[#0D0D0D] dark:text-white hover:bg-[#F5F5F5] dark:hover:bg-[#1D2230] transition-colors"
-                    >
-                      Contact support
-                    </a>
-                  </div>
+          {routeKey === 'workspace' && isMaintenanceActive && (
+            <motion.div
+              key="route-maintenance"
+              variants={pageRouteVariants}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              className="min-h-screen flex items-center justify-center px-6 py-12 bg-[#F8F9FC] dark:bg-[#0B0D12] text-[#0D0D0D] dark:text-[#ECECEC]"
+            >
+              <div className="w-full max-w-md rounded-3xl border border-[#E5E5E5] dark:border-[#262B38] bg-white dark:bg-[#141720] p-8 text-center shadow-sm space-y-5">
+                <div className="w-12 h-12 rounded-2xl bg-amber-500/12 text-amber-600 dark:text-amber-400 mx-auto flex items-center justify-center">
+                  <Wrench className="w-6 h-6" />
                 </div>
-              </motion.div>
-            ) : (
-              <motion.div
-                key="route-workspace"
-                variants={pageRouteVariants}
-                initial="initial"
-                animate="animate"
-                exit="exit"
-                className="h-full w-full max-w-full overflow-hidden"
-              >
-                <UserWorkspace
-                  user={user}
-                  firebaseUid={firebaseUid}
-                  siteName={branding.siteName}
-                  theme={theme}
-                  themePreference={themePreference}
-                  runtimeConfig={runtimeConfig}
-                  onToggleTheme={toggleTheme}
-                  onChangeThemePreference={handleSelectThemePreference}
-                  onUserUpdated={setUser}
-                  onLogout={() => void handleLogout()}
-                  onOpenAuth={openAuthModal}
-                  onOpenLegal={openLegalDoc}
-                  onOpenAdminPortal={
-                    user?.role === 'admin'
-                      ? () => navigatePath(user.adminPortalPath || '/zelora-admin')
-                      : undefined
-                  }
-                />
-              </motion.div>
-            ))}
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                    Scheduled Maintenance
+                  </p>
+                  <h1 className="font-display text-2xl font-bold tracking-tight text-[#0D0D0D] dark:text-white">
+                    {branding.siteName} is updating
+                  </h1>
+                  <p className="text-sm text-[#5C5C5C] dark:text-[#A1A1AA] leading-relaxed">
+                    {runtimeConfig.maintenanceMessage}
+                  </p>
+                </div>
+                <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => void loadBranding()}
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-[#0D0D0D] text-white dark:bg-white dark:text-[#0D0D0D] text-xs font-semibold hover:opacity-90 transition-opacity"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Check status</span>
+                  </button>
+                  <a
+                    href={`mailto:${branding.supportEmail}`}
+                    className="w-full sm:w-auto inline-flex items-center justify-center px-5 py-2.5 rounded-full border border-[#DCDCDC] dark:border-[#343A4A] text-xs font-medium text-[#0D0D0D] dark:text-white hover:bg-[#F5F5F5] dark:hover:bg-[#1D2230] transition-colors"
+                  >
+                    Contact support
+                  </a>
+                </div>
+              </div>
+            </motion.div>
+          )}
         </AnimatePresence>
+
+        {/* Keep UserWorkspace mounted once visited so switching to Legal or Admin Console and back never reloads chats or studios */}
+        {workspaceMounted && !isMaintenanceActive && (
+          <motion.div
+            aria-hidden={routeKey !== 'workspace'}
+            initial={false}
+            animate={
+              routeKey === 'workspace'
+                ? { opacity: 1, scale: 1, display: 'block' }
+                : { opacity: 0, scale: 0.992, transitionEnd: { display: 'none' } }
+            }
+            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+            style={{ pointerEvents: routeKey === 'workspace' ? 'auto' : 'none' }}
+            className="h-full w-full max-w-full overflow-hidden will-change-transform"
+          >
+            <UserWorkspace
+              user={user}
+              firebaseUid={firebaseUid}
+              siteName={branding.siteName}
+              theme={theme}
+              themePreference={themePreference}
+              runtimeConfig={runtimeConfig}
+              onToggleTheme={toggleTheme}
+              onChangeThemePreference={handleSelectThemePreference}
+              onUserUpdated={setUser}
+              onLogout={() => void handleLogout()}
+              onOpenAuth={openAuthModal}
+              onOpenLegal={openLegalDoc}
+              onOpenAdminPortal={
+                user?.role === 'admin'
+                  ? () => navigatePath(user.adminPortalPath || '/zelora-admin')
+                  : undefined
+              }
+            />
+          </motion.div>
+        )}
 
         <AnimatePresence>
           {routeKey === 'workspace' && authModal.open && (

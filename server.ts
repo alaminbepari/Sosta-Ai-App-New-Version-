@@ -172,6 +172,23 @@ async function startServer() {
   });
 
   const distDir = path.resolve(process.cwd(), 'dist');
+  const publicDir = path.resolve(process.cwd(), 'public');
+
+  app.get('/favicon.ico', (req, res, next) => {
+    const candidates = [
+      path.join(distDir, 'favicon.ico'),
+      path.join(publicDir, 'favicon.ico'),
+      path.resolve(process.cwd(), 'favicon.ico'),
+    ];
+    const iconPath = candidates.find((candidate) => fs.existsSync(candidate));
+    if (!iconPath) {
+      next();
+      return;
+    }
+    res.setHeader('Content-Type', 'image/x-icon');
+    res.setHeader('Cache-Control', 'public, max-age=604800');
+    res.sendFile(iconPath);
+  });
 
   if (isProd && fs.existsSync(distDir)) {
     const assetsDir = path.join(distDir, 'assets') + path.sep;
@@ -198,6 +215,17 @@ async function startServer() {
         },
       })
     );
+    if (fs.existsSync(publicDir)) {
+      app.use(
+        express.static(publicDir, {
+          etag: true,
+          lastModified: true,
+          setHeaders: (res) => {
+            res.setHeader('Cache-Control', 'public, max-age=604800');
+          },
+        })
+      );
+    }
     app.get('*', (_req, res) => {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));

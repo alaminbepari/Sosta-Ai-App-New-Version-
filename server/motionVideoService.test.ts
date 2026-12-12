@@ -1,14 +1,19 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ensureWavBufferAndDuration,
   extractJsonObjectFromText,
   extractMotionRenderCode,
   normalizeStoryboardPayload,
+  normalizeVoiceoverScriptPayload,
 } from './motionVideoService';
 import {
   DEFAULT_MOTION_VIDEO_CONFIG,
+  MOTION_DURATIONS,
   MOTION_NO_PLANS_SENTINEL,
+  filterValidMotionFootageFrames,
   isPlanAllowedForMotionVideo,
+  isValidMotionReferenceImageDataUrl,
   normalizeMotionVideoConfig,
 } from '../shared/motionVideo';
 import { buildMotionPlayerSrcDoc } from '../src/lib/motionVideoRuntime';
@@ -83,6 +88,64 @@ describe('AI Motion Video Service & Runtime', () => {
     assert.equal(totalSec, 15);
   });
 
+  it('normalizes GPT voiceover script JSON and balances scene durations to target', () => {
+    const script = normalizeVoiceoverScriptPayload({
+      raw: {
+        videoTitle: 'Smart Studio Promo',
+        conceptSummary: 'Fast upbeat product showcase.',
+        narrationLanguage: 'Banglish',
+        scenes: [
+          {
+            id: 'scene-1',
+            estimatedDurationSec: 6,
+            voiceoverText: 'Notun AI Studio diye matro koyek secondei motion video toiri korun.',
+            visualCue: 'Bold opening logo zoom with glowing ring.',
+          },
+          {
+            id: 'scene-2',
+            estimatedDurationSec: 6,
+            voiceoverText: 'Voiceover, animation r download — sob ek jaigai.',
+            visualCue: 'Reference product screenshot sliding into center showcase.',
+          },
+        ],
+      },
+      topic: 'Smart Studio',
+      visualStyle: 'Dark Neon',
+      aspectRatio: '9:16',
+      durationSec: 30,
+      voiceName: 'Puck',
+      includeVoiceover: true,
+    });
+
+    assert.equal(script.videoTitle, 'Smart Studio Promo');
+    assert.equal(script.voiceName, 'Puck');
+    assert.equal(script.scenes.length, 2);
+    const total = script.scenes.reduce((sum, s) => sum + s.estimatedDurationSec, 0);
+    assert.equal(total, 30);
+  });
+
+  it('wraps raw 24kHz PCM into RIFF/WAVE and measures exact WAV duration accurately', () => {
+    const rawPcm = Buffer.alloc(120000, 0);
+    const wrapped = ensureWavBufferAndDuration(rawPcm.toString('base64'));
+    assert.equal(wrapped.durationSec, 2.5);
+    const wavBytes = Buffer.from(wrapped.wavBase64, 'base64');
+    assert.equal(wavBytes.toString('ascii', 0, 4), 'RIFF');
+    assert.equal(wavBytes.toString('ascii', 8, 12), 'WAVE');
+    assert.equal(wavBytes.length, 120044);
+
+    const rechecked = ensureWavBufferAndDuration(wrapped.wavBase64);
+    assert.equal(rechecked.durationSec, 2.5);
+    assert.equal(Buffer.from(rechecked.wavBase64, 'base64').length, 120044);
+  });
+
+  it('validates Reference Image data URLs strictly (allows PNG/JPEG/WebP, rejects SVG/HTML)', () => {
+    const validPng = `data:image/png;base64,${Buffer.from('fake-png-bytes-1234567890').toString('base64')}`;
+    const invalidSvg = `data:image/svg+xml;base64,${Buffer.from('<svg onload=alert(1)/>').toString('base64')}`;
+    assert.equal(isValidMotionReferenceImageDataUrl(validPng), true);
+    assert.equal(isValidMotionReferenceImageDataUrl(invalidSvg), false);
+    assert.equal(isValidMotionReferenceImageDataUrl('javascript:alert(1)'), false);
+  });
+
   it('extracts safe renderFrame code and rejects unsafe network or DOM access patterns', () => {
     const safeCode = extractMotionRenderCode(
       '```javascript\nfunction renderFrame(ctx, state) { ctx.fillRect(0, 0, state.width, state.height); }\n```'
@@ -95,7 +158,7 @@ describe('AI Motion Video Service & Runtime', () => {
     assert.equal(unsafeCode, '');
   });
 
-  it('builds CSP-locked player HTML escaping script breakouts cleanly', () => {
+  it('builds CSP-locked player HTML escaping script breakouts and filtering invalid reference images', () => {
     const storyboard = normalizeStoryboardPayload({
       raw: null,
       topic: '</script><script>alert(1)</script> Launch',
@@ -103,18 +166,32 @@ describe('AI Motion Video Service & Runtime', () => {
       aspectRatio: '9:16',
       durationSec: 30,
     });
-    const html = buildMotionPlayerSrcDoc({ storyboard, renderCode: '' });
-    assert.ok(html.includes('Content-Security-Policy'));
-    assert.ok(html.includes('width="720" height="1280"'));
-    assert.ok(!html.includes('</script><script>alert(1)'));
+    const validPng1 = `data:image/png;base64,${Buffer.from('fake-png-bytes-1234567890').toString('base64')}`;
+    const validJpg2 = `data:image/jpeg;base64,${Buffer.from('fake-jpg-bytes-0987654321').toString('base64')}`;
+    const badSvg = 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=';
+    const htmlWithMultiImg = buildMotionPlayerSrcDoc({
+      storyboard,
+      renderCode: '',
+      referenceImages: [validPng1, badSvg, validJpg2],
+    });
+    assert.ok(htmlWithMultiImg.includes('Content-Security-Policy'));
+    assert.ok(htmlWithMultiImg.includes('width="720" height="1280"'));
+    assert.ok(!htmlWithMultiImg.includes('</script><script>alert(1)'));
+    assert.ok(htmlWithMultiImg.includes(validPng1));
+    assert.ok(htmlWithMultiImg.includes(validJpg2));
+    assert.ok(!htmlWithMultiImg.includes('image/svg+xml'));
   });
 
-  it('normalizes Admin Motion Video config cleanly with 60s duration and blocks Free & Starter by default', () => {
+  it('normalizes 3-AI Admin Motion Video config with 120s defaults and blocks Free & Starter by default', () => {
     const fallback = normalizeMotionVideoConfig('not-json');
     assert.equal(fallback.enabled, true);
+    assert.equal(fallback.scriptModelId, 'auto');
+    assert.equal(fallback.voiceoverEnabled, true);
+    assert.equal(fallback.defaultVoiceName, 'Kore');
     assert.equal(fallback.storyboardModelId, 'auto');
     assert.equal(fallback.renderCodeModelId, 'auto');
-    assert.equal(fallback.maxDurationSec, 60);
+    assert.equal(fallback.maxDurationSec, 120);
+    assert.deepEqual([...MOTION_DURATIONS], [15, 30, 45, 60, 90, 120]);
     assert.deepEqual(fallback.allowedPlanSlugs, ['pro', 'business', 'agency']);
     assert.deepEqual(DEFAULT_MOTION_VIDEO_CONFIG.allowedPlanSlugs, ['pro', 'business', 'agency']);
 
@@ -131,16 +208,55 @@ describe('AI Motion Video Service & Runtime', () => {
 
     const custom = normalizeMotionVideoConfig({
       enabled: false,
+      scriptModelId: 'mdl-openai-gpt-5',
+      voiceoverEnabled: false,
+      defaultVoiceName: 'Fenrir',
       storyboardModelId: 'mdl-or-claude-haiku',
       renderCodeModelId: 'mdl-or-claude-sonnet',
       fallbackToAutoIfUnavailable: false,
-      maxDurationSec: 45,
+      maxDurationSec: 90,
       allowedPlanSlugs: ['Pro', 'pro', ' Ultra '],
     });
     assert.equal(custom.enabled, false);
+    assert.equal(custom.scriptModelId, 'mdl-openai-gpt-5');
+    assert.equal(custom.voiceoverEnabled, false);
+    assert.equal(custom.defaultVoiceName, 'Fenrir');
     assert.equal(custom.storyboardModelId, 'mdl-or-claude-haiku');
     assert.equal(custom.renderCodeModelId, 'mdl-or-claude-sonnet');
-    assert.equal(custom.maxDurationSec, 45);
+    assert.equal(custom.maxDurationSec, 90);
     assert.deepEqual(custom.allowedPlanSlugs, ['pro', 'ultra']);
+  });
+
+  it('supports video footage overlay player runtime and validates footage frames strictly', () => {
+    const validJpg = `data:image/jpeg;base64,${Buffer.from('fake-jpg-frame-1234567890').toString('base64')}`;
+    const validFrames = filterValidMotionFootageFrames([
+      validJpg,
+      'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+      validJpg,
+      validJpg,
+      validJpg,
+    ]);
+    assert.equal(validFrames.length, 3);
+
+    const storyboard = normalizeStoryboardPayload({
+      raw: null,
+      topic: 'Product Demo Footage Overlay',
+      visualStyle: 'Tech Explainer',
+      aspectRatio: '16:9',
+      durationSec: 90,
+    });
+    storyboard.hasVideoFootage = true;
+
+    const html = buildMotionPlayerSrcDoc({
+      storyboard,
+      renderCode: '',
+      hasVideoFootage: true,
+    });
+    assert.ok(html.includes('id="footage-source"'));
+    assert.ok(html.includes('MOTION_SET_FOOTAGE'));
+    assert.ok(html.includes('drawFootage'));
+    assert.ok(html.includes('renderFootageOverlayFrame'));
+    assert.ok(html.includes('const EXPECTS_FOOTAGE = true;'));
+    assert.ok(html.includes('media-src data: blob:;'));
   });
 });

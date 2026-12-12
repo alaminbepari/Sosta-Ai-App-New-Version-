@@ -8,8 +8,11 @@ import {
   Film,
   Globe,
   Image as ImageIcon,
+  Layers,
   Loader2,
   Maximize2,
+  Palette,
+  Ratio,
   RotateCcw,
   Share2,
   Square,
@@ -34,7 +37,67 @@ import { auth } from '../lib/firebase';
 import { deleteFirestoreImageRecord, saveFirestoreImageRecord } from '../lib/firestoreSync';
 import { modalBackdropVariants, modalDialogVariants } from '../lib/motionConfig';
 import { formatElapsedTimer, getImageRenderStage } from '../lib/videoStudioUtils';
+import { CustomSelectDropdown, type CustomSelectOption } from './CustomSelectDropdown';
 import { ModelSelectorDropdown } from './ModelSelectorDropdown';
+
+const IMAGE_STYLE_PRESETS = [
+  { id: '', label: 'Default', description: 'Follow prompt naturally', fragment: '' },
+  {
+    id: 'photorealistic',
+    label: 'Photorealistic',
+    description: 'Studio lighting, sharp lens detail',
+    fragment: 'photorealistic studio photography, crisp lens detail, natural lighting',
+  },
+  {
+    id: 'cinematic',
+    label: 'Cinematic',
+    description: '35mm film color grade & depth',
+    fragment: 'cinematic 35mm film aesthetic, dramatic lighting, shallow depth of field',
+  },
+  {
+    id: '3d-render',
+    label: '3D Render',
+    description: 'Clean PBR textures & global light',
+    fragment: 'high-end 3D CGI render, physically based materials, soft studio rim light',
+  },
+  {
+    id: 'illustration',
+    label: 'Illustration',
+    description: 'Editorial digital art & clean lines',
+    fragment: 'refined editorial digital illustration, crisp brushwork, cohesive palette',
+  },
+  {
+    id: 'anime',
+    label: 'Anime',
+    description: 'Japanese film art & cel shading',
+    fragment: 'detailed Japanese anime film style, expressive lighting, clean linework',
+  },
+  {
+    id: 'minimalist',
+    label: 'Minimalist',
+    description: 'Clean composition & soft neutral tones',
+    fragment: 'minimalist clean aesthetic, uncluttered composition, soft balanced light',
+  },
+] as const;
+
+const IMAGE_RATIO_DESCRIPTIONS: Record<string, string> = {
+  '1:1': 'Square · Profile & Post',
+  '16:9': 'Landscape · Widescreen',
+  '9:16': 'Vertical · Reels & Story',
+  '4:3': 'Classic · Presentation',
+  '3:4': 'Portrait · Poster',
+  '3:2': 'Photo · DSLR Frame',
+  '2:3': 'Vertical · Editorial',
+  '4:5': 'Social · Feed Portrait',
+  '5:4': 'Print · Medium Format',
+  '21:9': 'Ultrawide · Cinema',
+};
+
+const IMAGE_SIZE_DESCRIPTIONS: Record<string, string> = {
+  '1K': 'Fast · Standard HD',
+  '2K': 'Crisp · High Definition',
+  '4K': 'Ultra HD · Print Ready',
+};
 
 interface ImageStudioProps {
   user: UserProfile | null;
@@ -103,6 +166,7 @@ export function ImageStudio({
   const [prompt, setPrompt] = useState('');
   const [aspectRatio, setAspectRatio] = useState<ImageAspectRatio>('16:9');
   const [imageSize, setImageSize] = useState<ImageResolution>('1K');
+  const [visualStyle, setVisualStyle] = useState<string>('');
   const [useGoogleSearch, setUseGoogleSearch] = useState(false);
   const [referenceImage, setReferenceImage] = useState<ReferenceImageState | null>(null);
   const [loading, setLoading] = useState(false);
@@ -258,9 +322,15 @@ export function ImageStudio({
 
     try {
       const normalized = normalizeImageGenerationParams(activeModel.modelKey, aspectRatio, imageSize);
+      const selectedStylePreset = IMAGE_STYLE_PRESETS.find((s) => s.id === visualStyle);
+      const basePrompt = prompt.trim();
+      const finalPrompt =
+        selectedStylePreset && selectedStylePreset.fragment
+          ? `${basePrompt}. Style: ${selectedStylePreset.fragment}.`
+          : basePrompt;
       const res = await api.generateImage(
         {
-          prompt: prompt.trim(),
+          prompt: finalPrompt,
           modelId: activeModel.id,
           aspectRatio: normalized.aspectRatio,
           imageSize: capabilities.supportsImageSize ? normalized.imageSize : undefined,
@@ -377,19 +447,52 @@ export function ImageStudio({
 
   const renderStage = getImageRenderStage(elapsedSeconds, Boolean(referenceImage));
 
+  const aspectRatioOptions = useMemo<CustomSelectOption[]>(
+    () =>
+      capabilities.aspectRatios.map((ratio) => ({
+        value: ratio,
+        label: ratio,
+        triggerLabel: ratio,
+        description: IMAGE_RATIO_DESCRIPTIONS[ratio] || 'Custom framing',
+      })),
+    [capabilities.aspectRatios]
+  );
+
+  const resolutionOptions = useMemo<CustomSelectOption[]>(
+    () =>
+      capabilities.resolutions.map((size) => ({
+        value: size,
+        label: size,
+        triggerLabel: size,
+        description: IMAGE_SIZE_DESCRIPTIONS[size] || 'Output quality',
+      })),
+    [capabilities.resolutions]
+  );
+
+  const visualStyleOptions = useMemo<CustomSelectOption[]>(
+    () =>
+      IMAGE_STYLE_PRESETS.map((preset) => ({
+        value: preset.id,
+        label: preset.label,
+        triggerLabel: preset.label,
+        description: preset.description,
+      })),
+    []
+  );
+
   return (
     <div
       ref={scrollContainerRef}
-      className="h-full min-h-0 w-full max-w-full overflow-y-auto overflow-x-hidden overscroll-contain [-webkit-overflow-scrolling:touch] px-4 sm:px-6 pt-5 pb-[max(2rem,env(safe-area-inset-bottom))] sm:py-8 bg-white dark:bg-[#212121]"
+      className="h-full min-h-0 w-full max-w-full overflow-y-auto overflow-x-hidden overscroll-contain [-webkit-overflow-scrolling:touch] px-3.5 sm:px-6 pt-4 pb-[max(2rem,env(safe-area-inset-bottom))] sm:py-6 bg-white dark:bg-[#212121]"
     >
       <div className="max-w-4xl mx-auto min-w-0">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 sm:pb-6 border-b border-[#EBEBEB] dark:border-[#2E2E2E]">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 pb-3.5 sm:pb-4 border-b border-[#EBEBEB] dark:border-[#2E2E2E]">
           <div>
-            <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#0D0D0D] dark:text-white">
+            <h1 className="font-display text-lg sm:text-xl font-bold tracking-tight text-[#0D0D0D] dark:text-white">
               Image Generation Studio
             </h1>
-            <p className="mt-1 text-sm text-[#6B6B6B] dark:text-[#A1A1AA]">
-              Generate and edit studio visuals across Google Gemini and OpenRouter image models—from fast drafts to 4K resolution.
+            <p className="mt-0.5 text-xs sm:text-sm text-[#6B6B6B] dark:text-[#A1A1AA]">
+              Generate and edit studio visuals from fast drafts to 4K resolution.
             </p>
           </div>
           <div className="text-xs font-mono tabular-nums text-[#5C5C5C] dark:text-[#A1A1AA] whitespace-nowrap shrink-0">
@@ -403,142 +506,112 @@ export function ImageStudio({
 
         <form
           onSubmit={handleGenerate}
-          className="mt-5 sm:mt-6 rounded-3xl border border-[#E5E5E5] dark:border-[#343434] bg-[#FAFAFA] dark:bg-[#1B1B1B] p-4 sm:p-6 space-y-5"
+          className="mt-4 rounded-2xl border border-[#E5E5E5] dark:border-[#343434] bg-[#FAFAFA] dark:bg-[#1B1B1B] p-3.5 sm:p-4 space-y-3.5"
         >
-          {/* Model & Resolution Row */}
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-            <div className={capabilities.supportsImageSize ? 'md:col-span-8' : 'md:col-span-12'}>
-              <span className="block text-xs font-medium text-[#3D3D3D] dark:text-[#D4D4D8] mb-1.5">
-                Image Model ({imageModels.length} available)
+          {/* Compact Dropdown Controls Bar: Image Model · Resolution · Aspect Ratio · Visual Style */}
+          <div className="grid grid-cols-12 gap-2 sm:gap-2.5">
+            <div
+              className={
+                capabilities.supportsImageSize
+                  ? 'col-span-8 md:col-span-5'
+                  : 'col-span-12 md:col-span-6'
+              }
+            >
+              <span className="block text-[11px] font-medium text-[#5C5C5C] dark:text-[#A1A1AA] mb-1">
+                Image Model
               </span>
               <ModelSelectorDropdown
                 models={imageModels}
                 selectedModelId={activeModel?.id || ''}
                 onSelectModel={setSelectedModelId}
+                onLockedModelSelect={(lockedModel) => {
+                  if (!user) {
+                    onOpenAuth(
+                      'login',
+                      `Log in or upgrade your plan to unlock ${lockedModel.displayName}.`
+                    );
+                  } else {
+                    onOpenUpgrade();
+                  }
+                }}
                 isGuest={!user}
                 variant="field"
                 label="Select Image Model"
                 emptyText="No image models active"
               />
-              {activeModel && (
-                <p className="mt-1.5 text-xs text-[#6B6B6B] dark:text-[#A1A1AA]">
-                  {activeModel.description}
-                </p>
-              )}
             </div>
 
             {capabilities.supportsImageSize && (
-              <div className="md:col-span-4">
-                <span className="block text-xs font-medium text-[#3D3D3D] dark:text-[#D4D4D8] mb-1.5">
-                  Resolution
-                </span>
-                <div className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#262626] border border-[#DCDCDC] dark:border-[#3A3A3A]">
-                  {capabilities.resolutions.map((size) => (
-                    <button
-                      key={size}
-                      type="button"
-                      onClick={() => setImageSize(size)}
-                      className={`flex-1 py-2 rounded-lg text-xs font-mono transition-colors ${
-                        imageSize === size
-                          ? 'bg-[#0D0D0D] text-white dark:bg-white dark:text-[#0D0D0D]'
-                          : 'text-[#5C5C5C] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white'
-                      }`}
-                    >
-                      {size}
-                    </button>
-                  ))}
-                </div>
+              <div className="col-span-4 md:col-span-2">
+                <label
+                  htmlFor="img-resolution-select"
+                  className="block text-[11px] font-medium text-[#5C5C5C] dark:text-[#A1A1AA] mb-1"
+                >
+                  Quality
+                </label>
+                <CustomSelectDropdown
+                  id="img-resolution-select"
+                  variant="studio"
+                  value={imageSize}
+                  options={resolutionOptions}
+                  onChange={(val) => setImageSize(val as ImageResolution)}
+                  ariaLabel="Image quality"
+                  leadingIcon={<Layers className="w-3.5 h-3.5" />}
+                  minMenuWidth={185}
+                />
               </div>
             )}
-          </div>
 
-          {/* Aspect Ratio Row */}
-          <div>
-            <span className="block text-xs font-medium text-[#3D3D3D] dark:text-[#D4D4D8] mb-1.5">
-              Aspect Ratio
-            </span>
-            <div className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-xl bg-white dark:bg-[#262626] border border-[#DCDCDC] dark:border-[#3A3A3A]">
-              {capabilities.aspectRatios.map((ratio) => (
-                <button
-                  key={ratio}
-                  type="button"
-                  onClick={() => setAspectRatio(ratio)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-mono transition-colors ${
-                    aspectRatio === ratio
-                      ? 'bg-[#0D0D0D] text-white dark:bg-white dark:text-[#0D0D0D]'
-                      : 'text-[#5C5C5C] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white'
-                  }`}
-                >
-                  {ratio}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Optional Reference Image (Edit) + Google Search Grounding */}
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <div className="flex items-center gap-3">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                onChange={handleReferenceFile}
-                className="hidden"
-                aria-label="Upload reference image for editing"
-              />
-              {referenceImage ? (
-                <div className="inline-flex items-center gap-2.5 pl-1.5 pr-3 py-1 rounded-full border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626]">
-                  <img
-                    src={referenceImage.previewUrl}
-                    alt={referenceImage.name}
-                    className="w-7 h-7 rounded-full object-cover"
-                  />
-                  <span className="text-xs text-[#262626] dark:text-[#E5E5E5] max-w-[160px] truncate">
-                    Editing: {referenceImage.name}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setReferenceImage(null)}
-                    aria-label="Remove reference image"
-                    className="p-0.5 rounded-full text-[#737373] hover:text-[#0D0D0D] dark:hover:text-white"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] hover:bg-[#F3F3F3] dark:hover:bg-[#303030] text-xs font-medium text-[#262626] dark:text-[#E5E5E5] transition-colors"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>Upload image to edit (optional)</span>
-                </button>
-              )}
-            </div>
-
-            {capabilities.supportsGoogleSearch && (
-              <label className="inline-flex items-center gap-2 text-xs text-[#3D3D3D] dark:text-[#D4D4D8] cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={useGoogleSearch}
-                  onChange={(e) => setUseGoogleSearch(e.target.checked)}
-                  className="rounded border-[#CCCCCC] dark:border-[#4A4A4A] accent-[#0D0D0D] dark:accent-white"
-                />
-                <Globe className="w-3.5 h-3.5 text-[#6B6B6B] dark:text-[#A1A1AA]" />
-                <span>
-                  {capabilities.supportsImageSearch
-                    ? 'Google Web + Image Search grounding'
-                    : 'Google Web Search grounding'}
-                </span>
+            <div
+              className={
+                capabilities.supportsImageSize
+                  ? 'col-span-6 md:col-span-2'
+                  : 'col-span-6 md:col-span-3'
+              }
+            >
+              <label
+                htmlFor="img-ratio-select"
+                className="block text-[11px] font-medium text-[#5C5C5C] dark:text-[#A1A1AA] mb-1"
+              >
+                Aspect Ratio
               </label>
-            )}
+              <CustomSelectDropdown
+                id="img-ratio-select"
+                variant="studio"
+                value={aspectRatio}
+                options={aspectRatioOptions}
+                onChange={(val) => setAspectRatio(val as ImageAspectRatio)}
+                ariaLabel="Image aspect ratio"
+                leadingIcon={<Ratio className="w-3.5 h-3.5" />}
+                minMenuWidth={205}
+              />
+            </div>
+
+            <div className="col-span-6 md:col-span-3">
+              <label
+                htmlFor="img-style-select"
+                className="block text-[11px] font-medium text-[#5C5C5C] dark:text-[#A1A1AA] mb-1"
+              >
+                Visual Style
+              </label>
+              <CustomSelectDropdown
+                id="img-style-select"
+                variant="studio"
+                value={visualStyle}
+                options={visualStyleOptions}
+                onChange={setVisualStyle}
+                ariaLabel="Image visual style"
+                leadingIcon={<Palette className="w-3.5 h-3.5" />}
+                minMenuWidth={220}
+              />
+            </div>
           </div>
 
+          {/* Visual Prompt */}
           <div>
             <label
               htmlFor="img-prompt"
-              className="block text-xs font-medium text-[#3D3D3D] dark:text-[#D4D4D8] mb-1.5"
+              className="block text-[11px] font-medium text-[#5C5C5C] dark:text-[#A1A1AA] mb-1"
             >
               {referenceImage ? 'Edit Instructions' : 'Visual Prompt'}
             </label>
@@ -551,9 +624,9 @@ export function ImageStudio({
               placeholder={
                 referenceImage
                   ? 'Describe what to add, change, restyle, or remove in the uploaded image...'
-                  : 'Describe subject, material textures, camera angle, lighting, and mood...'
+                  : 'Describe subject, lighting, mood, and details...'
               }
-              className="w-full rounded-2xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] px-4 py-3 text-[16px] sm:text-sm text-[#0D0D0D] dark:text-[#ECECEC] focus:outline-none focus:ring-2 focus:ring-[#0D0D0D] dark:focus:ring-white"
+              className="w-full rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] px-3.5 py-2.5 text-[16px] sm:text-sm text-[#0D0D0D] dark:text-[#ECECEC] focus:outline-none focus:ring-2 focus:ring-[#0D0D0D] dark:focus:ring-white resize-none"
             />
           </div>
 
@@ -564,10 +637,10 @@ export function ImageStudio({
                 initial={{ opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -4 }}
-                className="rounded-2xl border border-[#DCDCDC] dark:border-[#383838] bg-white dark:bg-[#242424] p-4 space-y-3"
+                className="rounded-xl border border-[#DCDCDC] dark:border-[#383838] bg-white dark:bg-[#242424] p-3.5 space-y-2.5"
               >
                 <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="flex items-center gap-2 min-w-0">
                     <Loader2 className="w-4 h-4 animate-spin text-[#4F6BFF] shrink-0" />
                     <span className="text-xs font-medium text-[#0D0D0D] dark:text-white truncate">
                       {renderStage.label}
@@ -589,7 +662,7 @@ export function ImageStudio({
                   <button
                     type="button"
                     onClick={handleCancelGeneration}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DCDCDC] dark:border-[#3E3E3E] text-xs font-medium text-[#0D0D0D] dark:text-white hover:bg-[#F3F3F3] dark:hover:bg-[#303030] transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border border-[#DCDCDC] dark:border-[#3E3E3E] text-xs font-medium text-[#0D0D0D] dark:text-white hover:bg-[#F3F3F3] dark:hover:bg-[#303030] transition-colors"
                   >
                     <Square className="w-3 h-3 fill-current" />
                     <span>Cancel</span>
@@ -600,7 +673,7 @@ export function ImageStudio({
           </AnimatePresence>
 
           {statusNotice && !error && (
-            <div className="rounded-2xl border border-[#D4DCFF] dark:border-[#2E3861] bg-[#F5F7FF] dark:bg-[#1A2038] px-4 py-2.5 text-xs text-[#2B46C8] dark:text-[#A5B8FF] flex items-center justify-between gap-3">
+            <div className="rounded-xl border border-[#D4DCFF] dark:border-[#2E3861] bg-[#F5F7FF] dark:bg-[#1A2038] px-3.5 py-2 text-xs text-[#2B46C8] dark:text-[#A5B8FF] flex items-center justify-between gap-3">
               <span>{statusNotice}</span>
               <button
                 type="button"
@@ -616,7 +689,7 @@ export function ImageStudio({
           {error && (
             <div
               role="alert"
-              className="rounded-2xl border border-red-300 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-4 py-3 text-xs text-red-700 dark:text-red-300 flex items-start justify-between gap-3 leading-relaxed"
+              className="rounded-xl border border-red-300 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300 flex items-start justify-between gap-3 leading-relaxed"
             >
               <div className="flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -634,16 +707,73 @@ export function ImageStudio({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <p className="text-xs text-[#6B6B6B] dark:text-[#A1A1AA]">
-              {activeModel
-                ? `Selected model: ${activeModel.displayName}`
-                : 'Enable an image-capable model in Admin Console to generate visuals.'}
-            </p>
+          {/* Unified Compact Bottom Action Row: Reference Image + Search Grounding + Generate CTA */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={handleReferenceFile}
+                className="hidden"
+                aria-label="Upload reference image for editing"
+              />
+              {referenceImage ? (
+                <div className="inline-flex items-center gap-2 pl-1.5 pr-2.5 h-10 rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626]">
+                  <img
+                    src={referenceImage.previewUrl}
+                    alt={referenceImage.name}
+                    className="w-6 h-6 rounded-lg object-cover shrink-0"
+                  />
+                  <span className="text-xs text-[#262626] dark:text-[#E5E5E5] max-w-[120px] truncate">
+                    {referenceImage.name}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setReferenceImage(null)}
+                    aria-label="Remove reference image"
+                    className="p-0.5 rounded-md text-[#737373] hover:text-[#0D0D0D] dark:hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="h-10 inline-flex items-center gap-1.5 px-3 rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] hover:bg-[#F3F3F3] dark:hover:bg-[#303030] text-xs font-medium text-[#262626] dark:text-[#E5E5E5] transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Upload className="w-3.5 h-3.5 shrink-0" />
+                  <span>Reference Image</span>
+                </button>
+              )}
+
+              {capabilities.supportsGoogleSearch && (
+                <button
+                  type="button"
+                  aria-pressed={useGoogleSearch}
+                  onClick={() => setUseGoogleSearch((prev) => !prev)}
+                  title={
+                    capabilities.supportsImageSearch
+                      ? 'Google Web + Image Search grounding'
+                      : 'Google Web Search grounding'
+                  }
+                  className={`h-10 inline-flex items-center gap-1.5 px-3 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    useGoogleSearch
+                      ? 'border-[#0D0D0D] bg-[#0D0D0D] text-white dark:border-white dark:bg-white dark:text-[#0D0D0D]'
+                      : 'border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] text-[#3D3D3D] dark:text-[#D4D4D8] hover:bg-[#F3F3F3] dark:hover:bg-[#303030]'
+                  }`}
+                >
+                  <Globe className="w-3.5 h-3.5 shrink-0" />
+                  <span>{capabilities.supportsImageSearch ? 'Web + Img Search' : 'Web Search'}</span>
+                </button>
+              )}
+            </div>
+
             <button
               type="submit"
               disabled={loading || !prompt.trim() || (!activeModel && Boolean(user))}
-              className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-sm font-semibold text-white bg-[#0D0D0D] hover:bg-[#262626] dark:bg-white dark:text-[#0D0D0D] dark:hover:bg-[#E5E5E5] disabled:opacity-45 transition-colors whitespace-nowrap shrink-0"
+              className="min-h-[42px] ml-auto inline-flex items-center gap-2 px-5 py-2 rounded-xl text-sm font-semibold text-white bg-[#0D0D0D] hover:bg-[#262626] dark:bg-white dark:text-[#0D0D0D] dark:hover:bg-[#E5E5E5] disabled:opacity-45 transition-colors whitespace-nowrap shrink-0"
             >
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <ImageIcon className="w-4 h-4" />}
               <span>

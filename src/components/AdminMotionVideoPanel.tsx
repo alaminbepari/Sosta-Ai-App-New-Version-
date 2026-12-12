@@ -3,9 +3,11 @@ import {
   AlertCircle,
   CheckCircle2,
   Cpu,
+  FileText,
   Film,
   Loader2,
   Lock,
+  Mic,
   RefreshCw,
   Save,
   Sparkles,
@@ -16,8 +18,10 @@ import {
   DEFAULT_MOTION_VIDEO_CONFIG,
   MOTION_DURATIONS,
   MOTION_NO_PLANS_SENTINEL,
+  MOTION_VOICE_OPTIONS,
   type MotionDurationSec,
   type MotionVideoAdminConfig,
+  type MotionVoiceName,
 } from '../../shared/motionVideo';
 import type { AIModelRecord } from '../../shared/types';
 import { api } from '../lib/api';
@@ -41,34 +45,24 @@ interface ResolvedModelSummary {
   providerSlug: string;
 }
 
-const RECOMMENDED_TIERS = [
+const PIPELINE_GUIDE = [
   {
-    tier: 'Best Overall (Recommended)',
-    modelHint: 'Claude Sonnet (3.7 / 4 / 5.5)',
+    stage: 'Step 1 & 2 · Voiceover Script',
+    modelHint: 'GPT-5 / GPT-4o (Recommended)',
     strength:
-      'Best balance of creative timing, crisp kinetic typography, bug-free HTML5 Canvas 2D geometry, and fast response times.',
-    matchRegex: /claude.*sonnet/i,
+      'Strongest natural spoken storytelling in Bangla, Banglish, and English with accurate reference-image understanding.',
   },
   {
-    tier: 'Highest Visual Complexity',
-    modelHint: 'Claude Opus (4 / 5.5)',
+    stage: 'Step 3A · Voiceover Audio',
+    modelHint: 'Gemini Neural TTS (gemini-3.8-flash-lite-tts)',
     strength:
-      'Top choice for complex multi-scene infographics, layered vector diagrams, and intricate choreography (higher API cost).',
-    matchRegex: /claude.*opus/i,
+      'Generates studio-grade voiceover WAV clips per scene and computes exact audio duration so visuals sync cleanly.',
   },
   {
-    tier: 'Fast & Cost-Effective',
-    modelHint: 'Gemini Pro / Flash · Claude Haiku',
+    stage: 'Step 3B & 3C · Storyboard & Canvas Animation',
+    modelHint: 'Claude Sonnet (3.7 / 4 / 5.5) or Claude Opus',
     strength:
-      'Great for high-volume users or Step 1 Storyboard & Revisions where speed and lower token cost matter most.',
-    matchRegex: /(gemini.*(pro|hydrogen|flash)|claude.*haiku)/i,
-  },
-  {
-    tier: 'Strong Structured Storyboards',
-    modelHint: 'GPT-5 / GPT-4o / DeepSeek',
-    strength:
-      'Clean Bangla/English copywriting and tightly structured scene JSON when paired with Claude Sonnet for animation code.',
-    matchRegex: /(gpt-5|gpt-6|gpt-4o|deepseek)/i,
+      'Best creative motion timing, zero-clip typography layouts, and deterministic HTML5 Canvas 2D choreography for MP4 export.',
   },
 ];
 
@@ -81,10 +75,12 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
   const [config, setConfig] = useState<MotionVideoAdminConfig>(DEFAULT_MOTION_VIDEO_CONFIG);
   const [models, setModels] = useState<AIModelRecord[]>([]);
   const [plans, setPlans] = useState<PlanSummary[]>([]);
+  const [geminiVoiceoverReady, setGeminiVoiceoverReady] = useState(false);
   const [resolved, setResolved] = useState<{
+    script: ResolvedModelSummary | null;
     storyboard: ResolvedModelSummary | null;
     renderCode: ResolvedModelSummary | null;
-  }>({ storyboard: null, renderCode: null });
+  }>({ script: null, storyboard: null, renderCode: null });
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -94,6 +90,7 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
       setConfig(data.config);
       setModels(data.models);
       setPlans(data.plans);
+      setGeminiVoiceoverReady(data.geminiVoiceoverReady);
       setResolved(data.resolved);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load Motion Video configuration.');
@@ -111,9 +108,6 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
       const aConf = a.providerConfigured ? 0 : 1;
       const bConf = b.providerConfigured ? 0 : 1;
       if (aConf !== bConf) return aConf - bConf;
-      const aClaude = /claude/i.test(`${a.modelKey} ${a.displayName}`) ? 0 : 1;
-      const bClaude = /claude/i.test(`${b.modelKey} ${b.displayName}`) ? 0 : 1;
-      if (aClaude !== bClaude) return aClaude - bClaude;
       return a.displayName.localeCompare(b.displayName);
     });
   }, [models]);
@@ -125,8 +119,9 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
     try {
       const res = await api.adminUpdateMotionVideo(config);
       setConfig(res.config);
+      setGeminiVoiceoverReady(res.geminiVoiceoverReady);
       setResolved(res.resolved);
-      const msg = 'AI Motion Video Studio model settings saved.';
+      const msg = 'AI Motion Video Studio 3-AI pipeline settings saved.';
       setNotice(msg);
       onSaved?.(msg);
     } catch (err) {
@@ -136,35 +131,32 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
     }
   };
 
-  const handleApplyRecommended = () => {
+  const handleApplyRecommendedTrio = () => {
     const configured = sortedModels.filter((m) => m.providerConfigured);
-    const sonnet = configured.find((m) => /claude.*sonnet/i.test(`${m.modelKey} ${m.displayName}`));
-    const opus = configured.find((m) => /claude.*opus/i.test(`${m.modelKey} ${m.displayName}`));
-    const haikuOrGemini = configured.find((m) =>
-      /(claude.*haiku|gemini.*(flash|hydrogen|pro))/i.test(`${m.modelKey} ${m.displayName}`)
-    );
+    const bestGpt =
+      configured.find(
+        (m) =>
+          /gpt-?(5|6|4o|4\.1)/i.test(`${m.modelKey} ${m.displayName}`) &&
+          !/mini|nano|image|tts/i.test(m.modelKey)
+      ) || configured.find((m) => /gpt/i.test(`${m.modelKey} ${m.displayName}`));
 
-    const bestRender = sonnet || opus || configured[0];
-    const bestStoryboard = sonnet || haikuOrGemini || bestRender;
-
-    if (!bestRender) {
-      setConfig((prev) => ({
-        ...prev,
-        storyboardModelId: 'auto',
-        renderCodeModelId: 'auto',
-      }));
-      setNotice('Applied Auto mode (selects best available Claude/configured model). Click Save to confirm.');
-      return;
-    }
+    const bestClaude =
+      configured.find((m) => /claude.*sonnet/i.test(`${m.modelKey} ${m.displayName}`)) ||
+      configured.find((m) => /claude.*opus/i.test(`${m.modelKey} ${m.displayName}`)) ||
+      configured.find((m) => /claude/i.test(`${m.modelKey} ${m.displayName}`));
 
     setConfig((prev) => ({
       ...prev,
-      storyboardModelId: bestStoryboard ? bestStoryboard.id : 'auto',
-      renderCodeModelId: bestRender.id,
+      scriptModelId: bestGpt ? bestGpt.id : 'auto',
+      voiceoverEnabled: true,
+      defaultVoiceName: prev.defaultVoiceName || 'Kore',
+      storyboardModelId: bestClaude ? bestClaude.id : 'auto',
+      renderCodeModelId: bestClaude ? bestClaude.id : 'auto',
       fallbackToAutoIfUnavailable: true,
     }));
+
     setNotice(
-      `Preset selected: Storyboard -> ${bestStoryboard?.displayName || 'Auto'}, Animation Code -> ${bestRender.displayName}. Click Save Changes to apply.`
+      `Recommended Trio selected: Script -> ${bestGpt?.displayName || 'Auto (GPT)'}, Voiceover -> Gemini TTS, Animation -> ${bestClaude?.displayName || 'Auto (Claude)'}. Click Save Changes to apply.`
     );
   };
 
@@ -205,7 +197,7 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
             <span>AI Motion Video Studio Control Panel</span>
           </h2>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 max-w-2xl leading-relaxed">
-            Choose exactly which AI models generate Scene Storyboards, Revisions, and HTML5 Canvas Motion Graphics code, plus control maximum duration and subscription plan access.
+            Manage the 3-AI Motion Video pipeline: GPT for Voiceover Scripts, Gemini TTS for Narration Audio, and Claude for Synced Storyboards &amp; HTML5 Canvas Animation.
           </p>
         </div>
 
@@ -247,28 +239,44 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
         </div>
       )}
 
-      {/* Active Engine Summary Strip */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      {/* Active 3-AI Engine Summary Strip */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="rounded-xl border border-slate-200 dark:border-[#1E2538] bg-white dark:bg-[#10131C] p-4">
           <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-            Active Storyboard &amp; Revision Engine
+            Step 1–2 · Voiceover Script
           </p>
           <p className="mt-1 text-sm font-semibold text-slate-950 dark:text-white">
-            {resolved.storyboard ? resolved.storyboard.displayName : 'No configured AI key detected'}
+            {resolved.script ? resolved.script.displayName : 'No configured AI key'}
           </p>
-          {resolved.storyboard && (
+          {resolved.script && (
             <p className="mt-0.5 text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
-              {resolved.storyboard.providerSlug} · {resolved.storyboard.modelKey}
+              {resolved.script.providerSlug} · {resolved.script.modelKey}
             </p>
           )}
         </div>
 
         <div className="rounded-xl border border-slate-200 dark:border-[#1E2538] bg-white dark:bg-[#10131C] p-4">
           <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-            Active Motion Canvas Code Engine
+            Step 3A · Voiceover Audio
           </p>
           <p className="mt-1 text-sm font-semibold text-slate-950 dark:text-white">
-            {resolved.renderCode ? resolved.renderCode.displayName : 'No configured AI key detected'}
+            {config.voiceoverEnabled
+              ? geminiVoiceoverReady
+                ? `Gemini TTS (${config.defaultVoiceName})`
+                : 'Gemini Key Missing'
+              : 'Disabled (Silent Videos)'}
+          </p>
+          <p className="mt-0.5 text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+            gemini-3.8-flash-lite-tts · WAV sync
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 dark:border-[#1E2538] bg-white dark:bg-[#10131C] p-4">
+          <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+            Step 3B · Synced Animation
+          </p>
+          <p className="mt-1 text-sm font-semibold text-slate-950 dark:text-white">
+            {resolved.renderCode ? resolved.renderCode.displayName : 'No configured AI key'}
           </p>
           {resolved.renderCode && (
             <p className="mt-0.5 text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
@@ -283,30 +291,30 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
         <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-[#1E2538]">
           <div>
             <h3 className="text-sm font-semibold text-slate-950 dark:text-white">
-              Model Routing Configuration
+              3-AI Pipeline Model Routing
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Assign the same model for both steps or split Storyboarding and Motion Code generation across two models.
+              Customize which model powers Voiceover Script, Gemini TTS narration, Visual Storyboard, and Canvas Animation.
             </p>
           </div>
           <button
             type="button"
-            onClick={handleApplyRecommended}
+            onClick={handleApplyRecommendedTrio}
             className="h-8 px-3 rounded-lg border border-[#4F6BFF]/40 bg-[#4F6BFF]/10 text-[#3B5BFF] dark:text-[#8BA1FF] hover:bg-[#4F6BFF]/15 text-xs font-semibold inline-flex items-center gap-1.5"
           >
             <Wand2 className="w-3.5 h-3.5" />
-            <span>Apply Recommended</span>
+            <span>Apply Recommended Trio</span>
           </button>
         </div>
 
-        {/* Enable Toggle */}
+        {/* Master Enable Toggle */}
         <div className="flex items-center justify-between gap-4">
           <div>
             <p className="text-sm font-medium text-slate-900 dark:text-white">
               Enable AI Motion Video Studio
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Allow signed-in users to generate storyboards and render downloadable MP4 motion videos.
+              Allow signed-in users to create voiceover-synced motion graphics videos and download MP4 files.
             </p>
           </div>
           <button
@@ -326,20 +334,101 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
           </button>
         </div>
 
-        {/* Two-Stage Model Selectors */}
+        {/* 4 Pipeline Controls Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          {/* Step 1-2: GPT Script Model */}
+          <div className="space-y-1.5">
+            <label
+              htmlFor="mv-script-model"
+              className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
+            >
+              <FileText className="w-3.5 h-3.5 text-[#4F6BFF]" />
+              <span>Step 1 &amp; 2 · Voiceover Script Model (GPT)</span>
+            </label>
+            <select
+              id="mv-script-model"
+              value={config.scriptModelId}
+              onChange={(e) => setConfig((prev) => ({ ...prev, scriptModelId: e.target.value }))}
+              className="w-full h-10 rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] px-3 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#4F6BFF]"
+            >
+              <option value="auto">Auto — Best Configured GPT / Active Model</option>
+              {sortedModels.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.displayName} ({m.providerName}){m.providerConfigured ? '' : ' — API key missing'}
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Writes and revises the scene-by-scene spoken script (analyzes optional Reference Image).
+            </p>
+          </div>
+
+          {/* Step 3A: Gemini Voiceover Toggle & Default Voice */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label
+                htmlFor="mv-default-voice"
+                className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
+              >
+                <Mic className="w-3.5 h-3.5 text-[#4F6BFF]" />
+                <span>Step 3A · Gemini Voiceover &amp; Default Voice</span>
+              </label>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={config.voiceoverEnabled}
+                onClick={() =>
+                  setConfig((prev) => ({ ...prev, voiceoverEnabled: !prev.voiceoverEnabled }))
+                }
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                  config.voiceoverEnabled ? 'bg-[#4F6BFF]' : 'bg-slate-300 dark:bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                    config.voiceoverEnabled ? 'translate-x-4' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+            <select
+              id="mv-default-voice"
+              disabled={!config.voiceoverEnabled}
+              value={config.defaultVoiceName}
+              onChange={(e) =>
+                setConfig((prev) => ({
+                  ...prev,
+                  defaultVoiceName: e.target.value as MotionVoiceName,
+                }))
+              }
+              className="w-full h-10 rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] px-3 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#4F6BFF] disabled:opacity-50"
+            >
+              {MOTION_VOICE_OPTIONS.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.label} — {v.tone}
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Synthesizes real narration audio via Gemini TTS and locks scene durations to spoken timing.
+            </p>
+          </div>
+
+          {/* Step 3B: Claude Storyboard Model */}
           <div className="space-y-1.5">
             <label
               htmlFor="mv-storyboard-model"
               className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
             >
               <Sparkles className="w-3.5 h-3.5 text-[#4F6BFF]" />
-              <span>Step 1 &amp; 2 Model (Storyboard &amp; Revisions)</span>
+              <span>Step 3B · Visual Storyboard Model (Claude)</span>
             </label>
             <select
               id="mv-storyboard-model"
               value={config.storyboardModelId}
-              onChange={(e) => setConfig((prev) => ({ ...prev, storyboardModelId: e.target.value }))}
+              onChange={(e) =>
+                setConfig((prev) => ({ ...prev, storyboardModelId: e.target.value }))
+              }
               className="w-full h-10 rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] px-3 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#4F6BFF]"
             >
               <option value="auto">Auto — Best Configured Claude / Active Model</option>
@@ -350,22 +439,25 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
               ))}
             </select>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Handles scene-by-scene titles, subtitles, color theme, and user revision prompts.
+              Choreographs on-screen headlines, palette, reference-image placement, and revisions synced to voiceover.
             </p>
           </div>
 
+          {/* Step 3C: Claude Animation Code Model */}
           <div className="space-y-1.5">
             <label
               htmlFor="mv-render-model"
               className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
             >
               <Cpu className="w-3.5 h-3.5 text-[#4F6BFF]" />
-              <span>Step 3 Model (HTML5 Canvas Motion Code)</span>
+              <span>Step 3C · HTML5 Canvas Animation Model (Claude)</span>
             </label>
             <select
               id="mv-render-model"
               value={config.renderCodeModelId}
-              onChange={(e) => setConfig((prev) => ({ ...prev, renderCodeModelId: e.target.value }))}
+              onChange={(e) =>
+                setConfig((prev) => ({ ...prev, renderCodeModelId: e.target.value }))
+              }
               className="w-full h-10 rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] px-3 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#4F6BFF]"
             >
               <option value="auto">Auto — Best Configured Claude / Active Model</option>
@@ -376,7 +468,7 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
               ))}
             </select>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Generates the deterministic Canvas 2D / GSAP-style animation frame code for MP4 export.
+              Generates deterministic Canvas 2D / GSAP-style animation frame code muxed with audio into MP4.
             </p>
           </div>
         </div>
@@ -388,7 +480,7 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
               Automatic Fallback if Selected Model Key is Unavailable
             </p>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              If the chosen model is disabled or missing its API key, gracefully fall back to Auto routing instead of failing.
+              If a chosen model is disabled or missing its API key, gracefully fall back to Auto routing.
             </p>
           </div>
           <button
@@ -419,14 +511,16 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
             <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 block">
               Maximum Allowed Video Duration
             </span>
-            <div className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#0B0E17]">
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#0B0E17]">
               {MOTION_DURATIONS.map((dur) => {
                 const active = config.maxDurationSec === dur;
                 return (
                   <button
                     key={dur}
                     type="button"
-                    onClick={() => setConfig((prev) => ({ ...prev, maxDurationSec: dur as MotionDurationSec }))}
+                    onClick={() =>
+                      setConfig((prev) => ({ ...prev, maxDurationSec: dur as MotionDurationSec }))
+                    }
                     className={`py-1.5 rounded-md text-xs font-semibold tabular-nums transition-colors ${
                       active
                         ? 'bg-white dark:bg-[#1E2538] text-slate-950 dark:text-white shadow-xs'
@@ -510,60 +604,33 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
         </div>
       </div>
 
-      {/* Model Recommendation Guide */}
+      {/* 3-AI Pipeline Recommendation Guide */}
       <div className="rounded-xl border border-slate-200 dark:border-[#1E2538] bg-white dark:bg-[#10131C] p-5 sm:p-6 space-y-4">
         <div>
           <h3 className="text-sm font-semibold text-slate-950 dark:text-white">
-            Recommended Models for AI Motion Graphics
+            Recommended 3-AI Motion Video Architecture
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Motion graphics require clean JSON storyboarding plus pixel-accurate Canvas 2D easing math.
+            Each AI handles what it does best so every video gets natural speech, crisp visual pacing, and reliable MP4 output.
           </p>
         </div>
 
         <div className="divide-y divide-slate-100 dark:divide-[#1A2030]">
-          {RECOMMENDED_TIERS.map((rec) => {
-            const matched = sortedModels.find(
-              (m) => m.providerConfigured && rec.matchRegex.test(`${m.modelKey} ${m.displayName}`)
-            );
-            return (
-              <div
-                key={rec.tier}
-                className="py-3 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
-              >
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                    <span className="text-xs font-semibold text-slate-900 dark:text-white">
-                      {rec.modelHint}
-                    </span>
-                    <span className="text-[11px] text-[#3B5BFF] dark:text-[#8BA1FF] font-medium">
-                      · {rec.tier}
-                    </span>
-                  </div>
-                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                    {rec.strength}
-                  </p>
-                </div>
-
-                {matched && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setConfig((prev) => ({
-                        ...prev,
-                        storyboardModelId: matched.id,
-                        renderCodeModelId: matched.id,
-                      }));
-                      setNotice(`Selected ${matched.displayName} for both Storyboard & Motion Code. Click Save Changes.`);
-                    }}
-                    className="h-8 px-3 rounded-lg border border-slate-200 dark:border-[#242B3E] bg-slate-50 dark:bg-[#161C2C] hover:border-[#4F6BFF] text-xs font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap shrink-0"
-                  >
-                    Use {matched.displayName}
-                  </button>
-                )}
+          {PIPELINE_GUIDE.map((item) => (
+            <div key={item.stage} className="py-3 first:pt-0 last:pb-0">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                  {item.stage}
+                </span>
+                <span className="text-[11px] text-[#3B5BFF] dark:text-[#8BA1FF] font-medium">
+                  · {item.modelHint}
+                </span>
               </div>
-            );
-          })}
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                {item.strength}
+              </p>
+            </div>
+          ))}
         </div>
       </div>
     </div>

@@ -11,6 +11,7 @@ import {
   estimateProviderCostUsd,
   estimateTokenCount,
   evaluateGuestChatQuota,
+  isChatCapableModel,
   isGuestEligibleModel,
   parseFriendlyProviderError,
   trimConversationHistoryForCost,
@@ -105,10 +106,15 @@ import {
   transcribeAudioWithGemini,
 } from '../aiRouter';
 import {
+  directProduceMotionVideo,
   generateMotionCanvasCode,
   generateMotionStoryboard,
-  resolveClaudeMotionModel,
+  generateVoiceoverScript,
+  produceVoiceAndAnimation,
+  resolveMotionModelForStage,
   reviseMotionStoryboard,
+  reviseStoryboardAndAnimation,
+  reviseVoiceoverScript,
 } from '../motionVideoService';
 import {
   detectLanguageMetadata,
@@ -250,7 +256,13 @@ workspaceRouter.get('/public/catalog', (_req, res) => {
   const settings = getSystemSettings();
   const { globalSystemPrompt: _hiddenPrompt, ...publicRuntimeConfig } = getRuntimeConfig();
   const visibleModels = modelRows
-    .map((r) => mapModelRow(r))
+    .map((r) => {
+      const m = mapModelRow(r);
+      m.accessibleOnCurrentPlan = isChatCapableModel(m)
+        ? isGuestEligibleModel(m)
+        : m.minPlanTier === 0;
+      return m;
+    })
     .filter((m) => isModelVisibleForFamilySettings(m, publicRuntimeConfig.providerFamilyVisibility));
 
   res.json({
@@ -4561,7 +4573,7 @@ export async function handleMcpOAuthCallback(req: Request, res: Response): Promi
 }
 
 // ---------------------------------------------------------------------------
-// AI Motion Video Studio (Claude Storyboard -> Revision -> Canvas Motion Code)
+// AI Motion Video Studio (GPT Script -> Gemini Voiceover + Claude Storyboard -> Canvas Code)
 // ---------------------------------------------------------------------------
 const motionVisualStyleSchema = z.enum([
   'Kinetic Typography',
@@ -4575,13 +4587,63 @@ const motionDurationSchema = z.union([
   z.literal(30),
   z.literal(45),
   z.literal(60),
+  z.literal(90),
+  z.literal(120),
 ]);
 const hexColorSchema = z.string().regex(/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/);
 
+const motionVoiceNameSchema = z.enum(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
+
+const motionReferenceImageItemSchema = z
+  .string()
+  .max(5_500_000, 'Reference image is too large (max 4 MB).')
+  .regex(
+    /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/,
+    'Reference image must be a valid PNG, JPEG, or WebP image.'
+  );
+
+const motionReferenceImageSchema = motionReferenceImageItemSchema.optional();
+
+const motionReferenceImagesArraySchema = z
+  .array(motionReferenceImageItemSchema)
+  .max(5, 'You can upload up to 5 reference images.')
+  .optional();
+
+const motionFootageFramesArraySchema = z
+  .array(motionReferenceImageItemSchema)
+  .max(3, 'Up to 3 footage sample frames are allowed.')
+  .optional();
+
+const motionWavAudioDataUrlSchema = z
+  .string()
+  .max(4_500_000)
+  .regex(/^data:audio\/wav;base64,[A-Za-z0-9+/=]+$/)
+  .optional();
+
+const motionVoiceoverSceneSchema = z.object({
+  id: z.string().min(1).max(40),
+  sceneNumber: z.number().int().min(1).max(20),
+  estimatedDurationSec: z.number().min(1).max(30),
+  voiceoverText: z.string().trim().min(1).max(520),
+  visualCue: z.string().max(300),
+});
+
+const motionVoiceoverScriptSchema = z.object({
+  videoTitle: z.string().min(1).max(120),
+  conceptSummary: z.string().max(320),
+  narrationLanguage: z.string().max(48).default('Auto'),
+  visualStyle: motionVisualStyleSchema,
+  aspectRatio: motionAspectRatioSchema,
+  totalDurationSec: motionDurationSchema,
+  voiceName: motionVoiceNameSchema.default('Kore'),
+  includeVoiceover: z.boolean().default(true),
+  scenes: z.array(motionVoiceoverSceneSchema).min(1).max(20),
+});
+
 const motionStoryboardSceneSchema = z.object({
   id: z.string().min(1).max(40),
-  sceneNumber: z.number().int().min(1).max(12),
-  durationSec: z.number().min(1).max(30),
+  sceneNumber: z.number().int().min(1).max(20),
+  durationSec: z.number().min(1).max(35),
   title: z.string().min(1).max(140),
   subtitle: z.string().max(280),
   visualAnimation: z.string().max(360),
@@ -4594,6 +4656,9 @@ const motionStoryboardSceneSchema = z.object({
     'callout-finale',
   ]),
   metricHighlight: z.string().max(32).optional(),
+  voiceoverText: z.string().max(520).optional(),
+  audioDataUrl: motionWavAudioDataUrlSchema,
+  audioDurationSec: z.number().min(0.2).max(35).optional(),
 });
 
 const motionStoryboardPayloadSchema = z.object({
@@ -4601,7 +4666,12 @@ const motionStoryboardPayloadSchema = z.object({
   conceptSummary: z.string().max(320),
   visualStyle: motionVisualStyleSchema,
   aspectRatio: motionAspectRatioSchema,
-  totalDurationSec: motionDurationSchema,
+  totalDurationSec: z.number().min(2).max(240),
+  targetDurationSec: motionDurationSchema.optional(),
+  voiceName: motionVoiceNameSchema.optional(),
+  includeVoiceover: z.boolean().optional(),
+  hasVideoFootage: z.boolean().optional(),
+  footageDurationSec: z.number().min(0.5).max(3600).optional(),
   colorTheme: z.object({
     themeName: z.string().min(1).max(60),
     background: hexColorSchema,
@@ -4611,7 +4681,73 @@ const motionStoryboardPayloadSchema = z.object({
     text: hexColorSchema,
     mutedText: hexColorSchema,
   }),
-  scenes: z.array(motionStoryboardSceneSchema).min(1).max(12),
+  scenes: z.array(motionStoryboardSceneSchema).min(1).max(20),
+});
+
+const directProduceMotionVideoBodySchema = z.object({
+  voiceoverInput: z
+    .string()
+    .trim()
+    .min(4, 'Please enter your voiceover script or video topic (at least 4 characters).')
+    .max(3000),
+  visualStyle: motionVisualStyleSchema,
+  aspectRatio: motionAspectRatioSchema,
+  durationSec: motionDurationSchema,
+  referenceImages: motionReferenceImagesArraySchema,
+  hasVideoFootage: z.boolean().optional(),
+  footageDurationSec: z.number().min(0.5).max(3600).optional(),
+  footageFrames: motionFootageFramesArraySchema,
+});
+
+const generateMotionScriptBodySchema = z.object({
+  topic: z
+    .string()
+    .trim()
+    .min(4, 'Please enter a video idea or brief (at least 4 characters).')
+    .max(2500),
+  visualStyle: motionVisualStyleSchema,
+  aspectRatio: motionAspectRatioSchema,
+  durationSec: motionDurationSchema,
+  voiceName: motionVoiceNameSchema.default('Kore'),
+  includeVoiceover: z.boolean().default(true),
+  referenceImageDataUrl: motionReferenceImageSchema,
+  referenceImages: motionReferenceImagesArraySchema,
+  hasVideoFootage: z.boolean().optional(),
+  footageDurationSec: z.number().min(0.5).max(3600).optional(),
+  footageFrames: motionFootageFramesArraySchema,
+});
+
+const reviseMotionScriptBodySchema = z.object({
+  script: motionVoiceoverScriptSchema,
+  revisionPrompt: z
+    .string()
+    .trim()
+    .min(3, 'Please describe the changes you want to make to the voiceover script.')
+    .max(1200),
+  referenceImageDataUrl: motionReferenceImageSchema,
+  referenceImages: motionReferenceImagesArraySchema,
+});
+
+const produceMotionVideoBodySchema = z.object({
+  script: motionVoiceoverScriptSchema,
+  referenceImageDataUrl: motionReferenceImageSchema,
+  referenceImages: motionReferenceImagesArraySchema,
+  hasVideoFootage: z.boolean().optional(),
+  footageDurationSec: z.number().min(0.5).max(3600).optional(),
+  footageFrames: motionFootageFramesArraySchema,
+});
+
+const reviseMotionAnimationBodySchema = z.object({
+  storyboard: motionStoryboardPayloadSchema,
+  revisionPrompt: z
+    .string()
+    .trim()
+    .min(3, 'Please describe what you want to revise.')
+    .max(1200),
+  referenceImageDataUrl: motionReferenceImageSchema,
+  referenceImages: motionReferenceImagesArraySchema,
+  hasVideoFootage: z.boolean().optional(),
+  footageFrames: motionFootageFramesArraySchema,
 });
 
 const generateMotionStoryboardBodySchema = z.object({
@@ -4628,6 +4764,9 @@ const reviseMotionStoryboardBodySchema = z.object({
 
 const renderMotionCodeBodySchema = z.object({
   storyboard: motionStoryboardPayloadSchema,
+  referenceImageDataUrl: motionReferenceImageSchema,
+  referenceImages: motionReferenceImagesArraySchema,
+  hasVideoFootage: z.boolean().optional(),
 });
 
 function checkMotionVideoAccess(
@@ -4663,15 +4802,21 @@ workspaceRouter.get('/motion-video/config', requireAuth, (req, res) => {
   const isAdmin = req.authUser?.role === 'admin';
   const planSlug = resolveUserPlanSlug(req.authUser!.id).toLowerCase();
   const planAllowed = isPlanAllowedForMotionVideo(planSlug, cfg.allowedPlanSlugs, isAdmin);
+  let scriptModelName = 'Auto (GPT)';
   let storyboardModelName = 'Auto (Claude)';
   let renderCodeModelName = 'Auto (Claude)';
   try {
-    storyboardModelName = resolveClaudeMotionModel('storyboard').displayName;
+    scriptModelName = resolveMotionModelForStage('script').displayName;
   } catch {
     // Keep default label
   }
   try {
-    renderCodeModelName = resolveClaudeMotionModel('renderCode').displayName;
+    storyboardModelName = resolveMotionModelForStage('storyboard').displayName;
+  } catch {
+    // Keep default label
+  }
+  try {
+    renderCodeModelName = resolveMotionModelForStage('renderCode').displayName;
   } catch {
     // Keep default label
   }
@@ -4680,10 +4825,193 @@ workspaceRouter.get('/motion-video/config', requireAuth, (req, res) => {
     planAllowed,
     planSlug,
     allowedPlanSlugs: cfg.allowedPlanSlugs,
-    maxDurationSec: isAdmin ? 60 : cfg.maxDurationSec,
+    maxDurationSec: isAdmin ? 120 : cfg.maxDurationSec,
+    scriptModelName,
+    voiceoverEnabled: cfg.voiceoverEnabled && Boolean(resolveProviderApiKey('GEMINI_API_KEY')),
+    defaultVoiceName: cfg.defaultVoiceName,
     storyboardModelName,
     renderCodeModelName,
   });
+});
+
+// Fast Direct Step 1 -> Step 2: Voiceover input + optional footage + multiple images -> silent background TTS + synced Storyboard & Animation
+workspaceRouter.post('/motion-video/direct-produce', requireAuth, aiRateLimit, async (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  const parsed = directProduceMotionVideoBodySchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid video parameters.' });
+    return;
+  }
+  if (!checkMotionVideoAccess(req, res, parsed.data.durationSec)) return;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 200_000);
+  req.on('close', () => {
+    if (!res.writableEnded) controller.abort();
+  });
+
+  try {
+    const result = await directProduceMotionVideo({
+      voiceoverInput: parsed.data.voiceoverInput,
+      visualStyle: parsed.data.visualStyle,
+      aspectRatio: parsed.data.aspectRatio,
+      durationSec: parsed.data.durationSec,
+      referenceImages: parsed.data.referenceImages,
+      hasVideoFootage: parsed.data.hasVideoFootage,
+      footageDurationSec: parsed.data.footageDurationSec,
+      footageFrames: parsed.data.footageFrames,
+      signal: controller.signal,
+    });
+    res.json(result);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to generate motion video right now.';
+    res.status(500).json({ error: parseFriendlyProviderError(msg, 'chat') });
+  } finally {
+    clearTimeout(timeout);
+  }
+});
+
+// Step 1 -> Voiceover Script helper (with optional footage & multiple Reference Images)
+workspaceRouter.post('/motion-video/script', requireAuth, aiRateLimit, async (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  const parsed = generateMotionScriptBodySchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid script parameters.' });
+    return;
+  }
+  if (!checkMotionVideoAccess(req, res, parsed.data.durationSec)) return;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 65_000);
+  req.on('close', () => {
+    if (!res.writableEnded) controller.abort();
+  });
+
+  try {
+    const result = await generateVoiceoverScript({
+      topic: parsed.data.topic,
+      visualStyle: parsed.data.visualStyle,
+      aspectRatio: parsed.data.aspectRatio,
+      durationSec: parsed.data.durationSec,
+      voiceName: parsed.data.voiceName,
+      includeVoiceover: parsed.data.includeVoiceover,
+      referenceImageDataUrl: parsed.data.referenceImageDataUrl,
+      referenceImages: parsed.data.referenceImages,
+      hasVideoFootage: parsed.data.hasVideoFootage,
+      footageDurationSec: parsed.data.footageDurationSec,
+      footageFrames: parsed.data.footageFrames,
+      signal: controller.signal,
+    });
+    res.json(result);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to generate voiceover script.';
+    res.status(500).json({ error: parseFriendlyProviderError(msg, 'chat') });
+  } finally {
+    clearTimeout(timeout);
+  }
+});
+
+// Voiceover Script Revision
+workspaceRouter.post('/motion-video/revise-script', requireAuth, aiRateLimit, async (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  const parsed = reviseMotionScriptBodySchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid script revision request.' });
+    return;
+  }
+  if (!checkMotionVideoAccess(req, res, parsed.data.script.totalDurationSec)) return;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 65_000);
+  req.on('close', () => {
+    if (!res.writableEnded) controller.abort();
+  });
+
+  try {
+    const result = await reviseVoiceoverScript({
+      currentScript: parsed.data.script,
+      revisionPrompt: parsed.data.revisionPrompt,
+      referenceImageDataUrl: parsed.data.referenceImageDataUrl,
+      referenceImages: parsed.data.referenceImages,
+      signal: controller.signal,
+    });
+    res.json(result);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to revise voiceover script.';
+    res.status(500).json({ error: parseFriendlyProviderError(msg, 'chat') });
+  } finally {
+    clearTimeout(timeout);
+  }
+});
+
+// Background TTS + Synced Storyboard & Animation from approved script
+workspaceRouter.post('/motion-video/produce', requireAuth, aiRateLimit, async (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  const parsed = produceMotionVideoBodySchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid approved voiceover script.' });
+    return;
+  }
+  if (!checkMotionVideoAccess(req, res, parsed.data.script.totalDurationSec)) return;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 180_000);
+  req.on('close', () => {
+    if (!res.writableEnded) controller.abort();
+  });
+
+  try {
+    const result = await produceVoiceAndAnimation({
+      script: parsed.data.script,
+      referenceImageDataUrl: parsed.data.referenceImageDataUrl,
+      referenceImages: parsed.data.referenceImages,
+      hasVideoFootage: parsed.data.hasVideoFootage,
+      footageDurationSec: parsed.data.footageDurationSec,
+      footageFrames: parsed.data.footageFrames,
+      signal: controller.signal,
+    });
+    res.json(result);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to produce voiceover and motion animation.';
+    res.status(500).json({ error: parseFriendlyProviderError(msg, 'chat') });
+  } finally {
+    clearTimeout(timeout);
+  }
+});
+
+// Storyboard Revision + Regenerated Synced Animation (preserving audio)
+workspaceRouter.post('/motion-video/revise-animation', requireAuth, aiRateLimit, async (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  const parsed = reviseMotionAnimationBodySchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid animation revision request.' });
+    return;
+  }
+  if (!checkMotionVideoAccess(req, res, parsed.data.storyboard.targetDurationSec)) return;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 100_000);
+  req.on('close', () => {
+    if (!res.writableEnded) controller.abort();
+  });
+
+  try {
+    const result = await reviseStoryboardAndAnimation({
+      currentStoryboard: parsed.data.storyboard,
+      revisionPrompt: parsed.data.revisionPrompt,
+      referenceImageDataUrl: parsed.data.referenceImageDataUrl,
+      referenceImages: parsed.data.referenceImages,
+      hasVideoFootage: parsed.data.hasVideoFootage ?? parsed.data.storyboard.hasVideoFootage,
+      footageFrames: parsed.data.footageFrames,
+      signal: controller.signal,
+    });
+    res.json(result);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to revise storyboard and animation.';
+    res.status(500).json({ error: parseFriendlyProviderError(msg, 'chat') });
+  } finally {
+    clearTimeout(timeout);
+  }
 });
 
 workspaceRouter.post('/motion-video/storyboard', requireAuth, aiRateLimit, async (req, res) => {
@@ -4725,7 +5053,7 @@ workspaceRouter.post('/motion-video/revise', requireAuth, aiRateLimit, async (re
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid revision request.' });
     return;
   }
-  if (!checkMotionVideoAccess(req, res, parsed.data.storyboard.totalDurationSec)) return;
+  if (!checkMotionVideoAccess(req, res, parsed.data.storyboard.targetDurationSec)) return;
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 60_000);
@@ -4755,7 +5083,7 @@ workspaceRouter.post('/motion-video/render-code', requireAuth, aiRateLimit, asyn
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid approved storyboard.' });
     return;
   }
-  if (!checkMotionVideoAccess(req, res, parsed.data.storyboard.totalDurationSec)) return;
+  if (!checkMotionVideoAccess(req, res, parsed.data.storyboard.targetDurationSec)) return;
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 75_000);
@@ -4764,8 +5092,13 @@ workspaceRouter.post('/motion-video/render-code', requireAuth, aiRateLimit, asyn
   });
 
   try {
+    const refCount =
+      (parsed.data.referenceImages?.length || 0) ||
+      (parsed.data.referenceImageDataUrl ? 1 : 0);
     const result = await generateMotionCanvasCode({
       storyboard: parsed.data.storyboard,
+      referenceImageCount: refCount,
+      hasVideoFootage: parsed.data.hasVideoFootage ?? parsed.data.storyboard.hasVideoFootage,
       signal: controller.signal,
     });
     res.json(result);

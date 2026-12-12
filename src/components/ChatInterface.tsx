@@ -39,7 +39,7 @@ import {
   SquarePen,
   X,
 } from 'lucide-react';
-import { isChatCapableModel } from '../../shared/billingLogic';
+import { isChatCapableModel, isGuestEligibleModel } from '../../shared/billingLogic';
 import type {
   AgentStageEvent,
   AgentStepEvent,
@@ -325,6 +325,22 @@ export function ChatInterface({
       onSelectModel(autoResolvedModelId);
     }
   }, [isAutoModelMode, autoResolvedModelId, activeModelId, onSelectModel]);
+
+  // If a user is logged out (guest), never allow a paid model to remain active; snap back to Auto
+  useEffect(() => {
+    if (!isGuest || !activeModel) return;
+    if (!isGuestEligibleModel(activeModel) || activeModel.accessibleOnCurrentPlan === false) {
+      setIsAutoModelMode(true);
+      const guestFallback =
+        (autoResolvedModel && isGuestEligibleModel(autoResolvedModel) ? autoResolvedModel : null) ||
+        chatModels.find((m) => isGuestEligibleModel(m)) ||
+        null;
+      if (guestFallback && guestFallback.id !== activeModelId) {
+        lastSyncedModelIdRef.current = guestFallback.id;
+        onSelectModel(guestFallback.id);
+      }
+    }
+  }, [isGuest, activeModel, activeModelId, autoResolvedModel, chatModels, onSelectModel]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingText, setStreamingText] = useState('');
   const [thinkingContext, setThinkingContext] = useState<{
@@ -865,9 +881,16 @@ export function ChatInterface({
   const getModeOptions = (): Record<string, string> | undefined => undefined;
 
   const handleModelChange = (nextModelId: string) => {
+    const nextModel = chatModels.find((m) => m.id === nextModelId);
+    if (isGuest && nextModel && (!isGuestEligibleModel(nextModel) || nextModel.accessibleOnCurrentPlan === false)) {
+      onOpenAuth(
+        'login',
+        `Log in or upgrade your plan to unlock ${nextModel.displayName}. Guest trial includes Auto & Free models.`
+      );
+      return;
+    }
     setIsAutoModelMode(false);
     lastSyncedModelIdRef.current = nextModelId;
-    const nextModel = chatModels.find((m) => m.id === nextModelId);
     if (nextModel) {
       const detectedFamily = classifyModelProviderFamily(nextModel);
       if (detectedFamily) {
@@ -1076,6 +1099,18 @@ export function ChatInterface({
       onOpenAuth(
         'register',
         `You've used all ${guestQuota.limit} free guest chats. Log in or sign up for free to keep chatting with ${siteName}.`
+      );
+      return;
+    }
+
+    if (
+      !isAutoModelMode &&
+      activeModel &&
+      (!isGuestEligibleModel(activeModel) || activeModel.accessibleOnCurrentPlan === false)
+    ) {
+      onOpenAuth(
+        'login',
+        `Log in or upgrade your plan to unlock ${activeModel.displayName}. Guest trial includes Auto & Free models.`
       );
       return;
     }
@@ -1937,6 +1972,16 @@ export function ChatInterface({
                     models={familyModels}
                     selectedModelId={activeModel?.id || ''}
                     onSelectModel={handleModelChange}
+                    onLockedModelSelect={(lockedModel) => {
+                      if (isGuest) {
+                        onOpenAuth(
+                          'login',
+                          `Log in or upgrade your plan to unlock ${lockedModel.displayName}. Guest trial includes Auto & Free models.`
+                        );
+                      } else {
+                        onOpenUpgrade();
+                      }
+                    }}
                     isGuest={isGuest}
                     variant="composer"
                     placement="top"

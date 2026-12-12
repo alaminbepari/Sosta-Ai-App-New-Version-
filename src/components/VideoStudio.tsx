@@ -2,13 +2,19 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent 
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertCircle,
+  Camera,
   Check,
   Clapperboard,
+  Clock,
   Copy,
   Download,
   Film,
+  Gauge,
+  Layers,
   Loader2,
   Maximize2,
+  Palette,
+  Ratio,
   RotateCcw,
   Share2,
   SlidersHorizontal,
@@ -36,6 +42,7 @@ import {
   type VideoDuration,
   type VideoMotionIntensity,
 } from '../lib/videoStudioUtils';
+import { CustomSelectDropdown, type CustomSelectOption } from './CustomSelectDropdown';
 import { ModelSelectorDropdown } from './ModelSelectorDropdown';
 
 export interface PendingVideoStartFrame {
@@ -535,19 +542,102 @@ export function VideoStudio({
 
   const renderStage = getVideoRenderStage(elapsedSeconds, Boolean(extendingClip));
 
+  const aspectRatioOptions = useMemo<CustomSelectOption[]>(
+    () =>
+      ASPECT_RATIOS.map((ratio) => ({
+        value: ratio.id,
+        label: ratio.label,
+        triggerLabel: ratio.id,
+        description: ratio.id === '16:9' ? 'Widescreen YouTube & Web' : 'Reels, TikTok & Shorts',
+      })),
+    []
+  );
+
+  const durationOptions = useMemo<CustomSelectOption[]>(
+    () =>
+      DURATIONS.map((d) => {
+        const disabledForDualFrames = hasBothFrames && d === '15s';
+        return {
+          value: d,
+          label: `${d} seconds`,
+          triggerLabel: d,
+          description: disabledForDualFrames
+            ? 'Start + End frames max 10s'
+            : d === '5s'
+            ? 'Quick scene clip'
+            : d === '8s'
+            ? 'Balanced shot'
+            : d === '10s'
+            ? 'Extended motion'
+            : 'Full cinematic take',
+          disabled: disabledForDualFrames,
+        };
+      }),
+    [hasBothFrames]
+  );
+
+  const resolutionOptions = useMemo<CustomSelectOption[]>(
+    () =>
+      RESOLUTIONS.map((r) => ({
+        value: r,
+        label: r,
+        triggerLabel: r,
+        description:
+          r === '360p' ? 'Fast preview draft' : r === '720p' ? 'Balanced HD' : 'Crisp Full HD',
+      })),
+    []
+  );
+
+  const motionPaceOptions = useMemo<CustomSelectOption[]>(
+    () =>
+      VIDEO_MOTION_LEVELS.map((level) => ({
+        value: level.id,
+        label: level.label,
+        triggerLabel: level.label,
+        description: level.promptFragment,
+      })),
+    []
+  );
+
+  const visualStyleOptions = useMemo<CustomSelectOption[]>(
+    () => [
+      { value: '', label: 'Default', triggerLabel: 'Default', description: 'Follow prompt style' },
+      ...VIDEO_STYLE_PRESETS.map((preset) => ({
+        value: preset.id,
+        label: preset.label,
+        triggerLabel: preset.label,
+        description: preset.promptFragment,
+      })),
+    ],
+    []
+  );
+
+  const cameraMotionOptions = useMemo<CustomSelectOption[]>(
+    () => [
+      { value: '', label: 'Auto', triggerLabel: 'Auto', description: 'Let AI choose camera work' },
+      ...VIDEO_CAMERA_PRESETS.map((preset) => ({
+        value: preset.id,
+        label: preset.label,
+        triggerLabel: preset.label,
+        description: preset.promptFragment,
+      })),
+    ],
+    []
+  );
+
   return (
     <div
       ref={scrollContainerRef}
-      className="h-full min-h-0 w-full max-w-full overflow-y-auto overflow-x-hidden overscroll-contain [-webkit-overflow-scrolling:touch] px-4 sm:px-6 pt-5 pb-[max(2rem,env(safe-area-inset-bottom))] sm:py-8 bg-white dark:bg-[#212121]"
+      className="h-full min-h-0 w-full max-w-full overflow-y-auto overflow-x-hidden overscroll-contain [-webkit-overflow-scrolling:touch] px-3.5 sm:px-6 pt-4 pb-[max(2rem,env(safe-area-inset-bottom))] sm:py-6 bg-white dark:bg-[#212121]"
     >
       <div className="max-w-4xl mx-auto min-w-0">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 sm:pb-6 border-b border-[#EBEBEB] dark:border-[#2E2E2E]">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 pb-3.5 sm:pb-4 border-b border-[#EBEBEB] dark:border-[#2E2E2E]">
           <div>
-            <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#0D0D0D] dark:text-white">
+            <h1 className="font-display text-lg sm:text-xl font-bold tracking-tight text-[#0D0D0D] dark:text-white">
               Video Generation Studio
             </h1>
-            <p className="mt-1 text-sm text-[#6B6B6B] dark:text-[#A1A1AA]">
-              Direct cinematic scenes with style &amp; camera presets, AI prompt enhancement, and start-to-end keyframe transitions.
+            <p className="mt-0.5 text-xs sm:text-sm text-[#6B6B6B] dark:text-[#A1A1AA]">
+              Direct cinematic clips with style, camera motion, AI prompt enhance &amp; keyframe transitions.
             </p>
           </div>
           <div className="text-xs font-mono tabular-nums text-[#5C5C5C] dark:text-[#A1A1AA] whitespace-nowrap shrink-0">
@@ -563,37 +653,47 @@ export function VideoStudio({
 
         <form
           onSubmit={handleGenerate}
-          className="mt-5 sm:mt-6 rounded-3xl border border-[#E5E5E5] dark:border-[#343434] bg-[#FAFAFA] dark:bg-[#1B1B1B] p-4 sm:p-6 space-y-5"
+          className="mt-4 rounded-2xl border border-[#E5E5E5] dark:border-[#343434] bg-[#FAFAFA] dark:bg-[#1B1B1B] p-3.5 sm:p-4 space-y-3.5"
         >
           {extendingClip && (
-            <div className="rounded-2xl border border-[#D4D4D8] dark:border-[#3F3F46] bg-white dark:bg-[#262626] px-4 py-3 flex items-center justify-between gap-3 text-xs">
+            <div className="rounded-xl border border-[#D4D4D8] dark:border-[#3F3F46] bg-white dark:bg-[#262626] px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
               <div className="flex items-center gap-2 min-w-0">
-                <Sparkles className="w-4 h-4 shrink-0 text-[#4F6BFF]" />
+                <Sparkles className="w-3.5 h-3.5 shrink-0 text-[#4F6BFF]" />
                 <span className="truncate text-[#262626] dark:text-[#E5E5E5]">
-                  Continuing / editing clip: <strong>{extendingClip.prompt}</strong>
+                  Continuing clip: <strong>{extendingClip.prompt}</strong>
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => setExtendingClip(null)}
                 aria-label="Cancel video continuation"
-                className="p-1.5 text-[#737373] hover:text-[#0D0D0D] dark:hover:text-white"
+                className="p-1 text-[#737373] hover:text-[#0D0D0D] dark:hover:text-white"
               >
-                <X className="w-4 h-4" />
+                <X className="w-3.5 h-3.5" />
               </button>
             </div>
           )}
 
-          {/* Row 1: Model, Duration, Resolution */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="sm:col-span-2">
-              <span className="block text-xs font-medium text-[#3D3D3D] dark:text-[#D4D4D8] mb-1.5">
+          {/* Compact All-Dropdown Controls Grid: 2 rows on desktop, 4 tight pairs on mobile */}
+          <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 sm:gap-2.5">
+            <div className="col-span-2 sm:col-span-6">
+              <span className="block text-[11px] font-medium text-[#5C5C5C] dark:text-[#A1A1AA] mb-1">
                 Video Model
               </span>
               <ModelSelectorDropdown
                 models={videoModels}
                 selectedModelId={activeModel?.id || ''}
                 onSelectModel={setSelectedModelId}
+                onLockedModelSelect={(lockedModel) => {
+                  if (!user) {
+                    onOpenAuth(
+                      'login',
+                      `Log in or upgrade your plan to unlock ${lockedModel.displayName}.`
+                    );
+                  } else {
+                    onOpenUpgrade();
+                  }
+                }}
                 isGuest={!user}
                 variant="field"
                 label="Select Video Model"
@@ -601,327 +701,155 @@ export function VideoStudio({
               />
             </div>
 
-            <div>
-              <span className="block text-xs font-medium text-[#3D3D3D] dark:text-[#D4D4D8] mb-1.5">
-                Duration
-              </span>
-              <div
-                role="radiogroup"
-                aria-label="Video duration"
-                className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#262626] border border-[#DCDCDC] dark:border-[#3A3A3A]"
+            <div className="col-span-1 sm:col-span-2">
+              <label
+                htmlFor="vid-ratio-select"
+                className="block text-[11px] font-medium text-[#5C5C5C] dark:text-[#A1A1AA] mb-1"
               >
-                {DURATIONS.map((d) => {
-                  const disabledForDualFrames = hasBothFrames && d === '15s';
-                  return (
-                    <button
-                      key={d}
-                      type="button"
-                      role="radio"
-                      aria-checked={duration === d}
-                      disabled={disabledForDualFrames}
-                      title={
-                        disabledForDualFrames
-                          ? 'Start + End frame transitions support up to 10s'
-                          : undefined
-                      }
-                      onClick={() => setDuration(d)}
-                      className={`flex-1 min-h-[34px] py-1.5 rounded-lg text-xs font-mono font-medium transition-colors disabled:opacity-35 disabled:cursor-not-allowed ${
-                        duration === d
-                          ? 'bg-[#0D0D0D] text-white dark:bg-white dark:text-[#0D0D0D]'
-                          : 'text-[#5C5C5C] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white'
-                      }`}
-                    >
-                      {d}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div>
-              <span className="block text-xs font-medium text-[#3D3D3D] dark:text-[#D4D4D8] mb-1.5">
-                Resolution
-              </span>
-              <div
-                role="radiogroup"
-                aria-label="Video resolution"
-                className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#262626] border border-[#DCDCDC] dark:border-[#3A3A3A]"
-              >
-                {RESOLUTIONS.map((r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    role="radio"
-                    aria-checked={resolution === r}
-                    onClick={() => setResolution(r)}
-                    className={`flex-1 min-h-[34px] py-1.5 rounded-lg text-xs font-mono font-medium transition-colors ${
-                      resolution === r
-                        ? 'bg-[#0D0D0D] text-white dark:bg-white dark:text-[#0D0D0D]'
-                        : 'text-[#5C5C5C] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white'
-                    }`}
-                  >
-                    {r}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          {/* Row 2: Aspect Ratio & Motion Intensity */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <span className="block text-xs font-medium text-[#3D3D3D] dark:text-[#D4D4D8] mb-1.5">
                 Aspect Ratio
-              </span>
-              <div
-                role="radiogroup"
-                aria-label="Video aspect ratio"
-                className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#262626] border border-[#DCDCDC] dark:border-[#3A3A3A]"
+              </label>
+              <CustomSelectDropdown
+                id="vid-ratio-select"
+                variant="studio"
+                value={aspectRatio}
+                options={aspectRatioOptions}
+                onChange={(val) => setAspectRatio(val as '16:9' | '9:16')}
+                ariaLabel="Video aspect ratio"
+                leadingIcon={<Ratio className="w-3.5 h-3.5" />}
+                minMenuWidth={200}
+              />
+            </div>
+
+            <div className="col-span-1 sm:col-span-2">
+              <label
+                htmlFor="vid-duration-select"
+                className="block text-[11px] font-medium text-[#5C5C5C] dark:text-[#A1A1AA] mb-1"
               >
-                {ASPECT_RATIOS.map((ratio) => (
-                  <button
-                    key={ratio.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={aspectRatio === ratio.id}
-                    onClick={() => setAspectRatio(ratio.id)}
-                    className={`flex-1 min-h-[34px] py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                      aspectRatio === ratio.id
-                        ? 'bg-[#0D0D0D] text-white dark:bg-white dark:text-[#0D0D0D]'
-                        : 'text-[#5C5C5C] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white'
-                    }`}
-                  >
-                    {ratio.label}
-                  </button>
-                ))}
-              </div>
+                Duration
+              </label>
+              <CustomSelectDropdown
+                id="vid-duration-select"
+                variant="studio"
+                value={duration}
+                options={durationOptions}
+                onChange={(val) => setDuration(val as VideoDuration)}
+                ariaLabel="Video duration"
+                leadingIcon={<Clock className="w-3.5 h-3.5" />}
+                minMenuWidth={195}
+              />
             </div>
 
-            <div>
-              <span className="block text-xs font-medium text-[#3D3D3D] dark:text-[#D4D4D8] mb-1.5">
-                Motion Intensity
-              </span>
-              <div
-                role="radiogroup"
-                aria-label="Motion intensity"
-                className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#262626] border border-[#DCDCDC] dark:border-[#3A3A3A]"
+            <div className="col-span-1 sm:col-span-2">
+              <label
+                htmlFor="vid-resolution-select"
+                className="block text-[11px] font-medium text-[#5C5C5C] dark:text-[#A1A1AA] mb-1"
               >
-                {VIDEO_MOTION_LEVELS.map((level) => (
-                  <button
-                    key={level.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={motionIntensity === level.id}
-                    onClick={() => setMotionIntensity(level.id)}
-                    className={`flex-1 min-h-[34px] py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                      motionIntensity === level.id
-                        ? 'bg-[#0D0D0D] text-white dark:bg-white dark:text-[#0D0D0D]'
-                        : 'text-[#5C5C5C] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white'
-                    }`}
-                  >
-                    {level.label}
-                  </button>
-                ))}
-              </div>
+                Quality
+              </label>
+              <CustomSelectDropdown
+                id="vid-resolution-select"
+                variant="studio"
+                value={resolution}
+                options={resolutionOptions}
+                onChange={(val) => setResolution(val as (typeof RESOLUTIONS)[number])}
+                ariaLabel="Video resolution"
+                leadingIcon={<Layers className="w-3.5 h-3.5" />}
+                minMenuWidth={185}
+              />
             </div>
-          </div>
 
-          {/* Row 3: Start Frame + End Frame Keyframe Interpolation */}
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-medium text-[#3D3D3D] dark:text-[#D4D4D8]">
-                Keyframes (Optional Start &amp; End Transition)
-              </span>
-              {hasBothFrames && (
-                <span className="text-[11px] text-[#4F6BFF] dark:text-[#8DA2FF]">
-                  Start-to-End interpolation active · max 10s
-                </span>
-              )}
+            <div className="col-span-1 sm:col-span-4">
+              <label
+                htmlFor="vid-motion-select"
+                className="block text-[11px] font-medium text-[#5C5C5C] dark:text-[#A1A1AA] mb-1"
+              >
+                Motion Pace
+              </label>
+              <CustomSelectDropdown
+                id="vid-motion-select"
+                variant="studio"
+                value={motionIntensity}
+                options={motionPaceOptions}
+                onChange={(val) => setMotionIntensity(val as VideoMotionIntensity)}
+                ariaLabel="Motion pace"
+                leadingIcon={<Gauge className="w-3.5 h-3.5" />}
+                minMenuWidth={210}
+              />
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {/* Starting Frame */}
-              <div>
-                <input
-                  ref={startFileInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={handleFramePick('start')}
-                  className="hidden"
-                  aria-label="Upload starting frame image"
-                />
-                {referenceImage ? (
-                  <div className="flex items-center justify-between gap-2 px-3 py-1.5 min-h-[44px] rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626]">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <img
-                        src={referenceImage.previewUrl}
-                        alt={referenceImage.name}
-                        className="w-8 h-8 rounded-lg object-cover shrink-0"
-                      />
-                      <div className="min-w-0">
-                        <span className="block text-[10px] uppercase tracking-wide text-[#6B6B6B] dark:text-[#A1A1AA]">
-                          Start Frame
-                        </span>
-                        <span className="block text-xs text-[#262626] dark:text-[#E5E5E5] truncate">
-                          {referenceImage.name}
-                        </span>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setReferenceImage(null)}
-                      aria-label="Remove starting frame"
-                      className="p-1.5 text-[#737373] hover:text-[#0D0D0D] dark:hover:text-white"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => startFileInputRef.current?.click()}
-                    className="w-full min-h-[44px] py-2 px-3 rounded-xl border border-dashed border-[#CCCCCC] dark:border-[#424242] bg-white dark:bg-[#262626] text-xs text-[#5C5C5C] dark:text-[#B4B4B4] hover:border-[#0D0D0D] dark:hover:border-white transition-colors inline-flex items-center justify-center gap-2"
-                  >
-                    <Upload className="w-3.5 h-3.5 shrink-0" />
-                    <span>Upload Starting Frame</span>
-                  </button>
-                )}
-              </div>
 
-              {/* Ending Frame */}
-              <div>
-                <input
-                  ref={endFileInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={handleFramePick('end')}
-                  className="hidden"
-                  aria-label="Upload ending frame image"
-                />
-                {endFrameImage ? (
-                  <div className="flex items-center justify-between gap-2 px-3 py-1.5 min-h-[44px] rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626]">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <img
-                        src={endFrameImage.previewUrl}
-                        alt={endFrameImage.name}
-                        className="w-8 h-8 rounded-lg object-cover shrink-0"
-                      />
-                      <div className="min-w-0">
-                        <span className="block text-[10px] uppercase tracking-wide text-[#6B6B6B] dark:text-[#A1A1AA]">
-                          End Frame
-                        </span>
-                        <span className="block text-xs text-[#262626] dark:text-[#E5E5E5] truncate">
-                          {endFrameImage.name}
-                        </span>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setEndFrameImage(null)}
-                      aria-label="Remove ending frame"
-                      className="p-1.5 text-[#737373] hover:text-[#0D0D0D] dark:hover:text-white"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => endFileInputRef.current?.click()}
-                    className="w-full min-h-[44px] py-2 px-3 rounded-xl border border-dashed border-[#CCCCCC] dark:border-[#424242] bg-white dark:bg-[#262626] text-xs text-[#5C5C5C] dark:text-[#B4B4B4] hover:border-[#0D0D0D] dark:hover:border-white transition-colors inline-flex items-center justify-center gap-2"
-                  >
-                    <Film className="w-3.5 h-3.5 shrink-0" />
-                    <span>Upload Ending Frame</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Row 4: Style & Camera Motion Presets */}
-          <div className="space-y-3">
-            <div>
-              <span className="block text-xs font-medium text-[#3D3D3D] dark:text-[#D4D4D8] mb-1.5">
+            <div className="col-span-1 sm:col-span-4">
+              <label
+                htmlFor="vid-style-select"
+                className="block text-[11px] font-medium text-[#5C5C5C] dark:text-[#A1A1AA] mb-1"
+              >
                 Visual Style
-              </span>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {VIDEO_STYLE_PRESETS.map((preset) => {
-                  const active = stylePreset === preset.id;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setStylePreset(active ? null : preset.id)}
-                      className={`min-h-[34px] px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors ${
-                        active
-                          ? 'bg-[#0D0D0D] text-white border-[#0D0D0D] dark:bg-white dark:text-[#0D0D0D] dark:border-white'
-                          : 'bg-white dark:bg-[#262626] text-[#3D3D3D] dark:text-[#D4D4D8] border-[#DCDCDC] dark:border-[#3A3A3A] hover:border-[#9A9A9A] dark:hover:border-[#5C5C5C]'
-                      }`}
-                    >
-                      {preset.label}
-                    </button>
-                  );
-                })}
-              </div>
+              </label>
+              <CustomSelectDropdown
+                id="vid-style-select"
+                variant="studio"
+                value={stylePreset ?? ''}
+                options={visualStyleOptions}
+                onChange={(val) => setStylePreset(val || null)}
+                ariaLabel="Video visual style"
+                leadingIcon={<Palette className="w-3.5 h-3.5" />}
+                minMenuWidth={230}
+              />
             </div>
 
-            <div>
-              <span className="block text-xs font-medium text-[#3D3D3D] dark:text-[#D4D4D8] mb-1.5">
+            <div className="col-span-1 sm:col-span-4">
+              <label
+                htmlFor="vid-camera-select"
+                className="block text-[11px] font-medium text-[#5C5C5C] dark:text-[#A1A1AA] mb-1"
+              >
                 Camera Motion
-              </span>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {VIDEO_CAMERA_PRESETS.map((preset) => {
-                  const active = cameraPreset === preset.id;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setCameraPreset(active ? null : preset.id)}
-                      className={`min-h-[34px] px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors ${
-                        active
-                          ? 'bg-[#0D0D0D] text-white border-[#0D0D0D] dark:bg-white dark:text-[#0D0D0D] dark:border-white'
-                          : 'bg-white dark:bg-[#262626] text-[#3D3D3D] dark:text-[#D4D4D8] border-[#DCDCDC] dark:border-[#3A3A3A] hover:border-[#9A9A9A] dark:hover:border-[#5C5C5C]'
-                      }`}
-                    >
-                      {preset.label}
-                    </button>
-                  );
-                })}
-              </div>
+              </label>
+              <CustomSelectDropdown
+                id="vid-camera-select"
+                variant="studio"
+                value={cameraPreset ?? ''}
+                options={cameraMotionOptions}
+                onChange={(val) => setCameraPreset(val || null)}
+                ariaLabel="Camera motion"
+                leadingIcon={<Camera className="w-3.5 h-3.5" />}
+                minMenuWidth={230}
+              />
             </div>
           </div>
 
           {/* Prompt + Magic Enhance Button */}
           <div>
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
               <label
                 htmlFor="vid-prompt"
-                className="text-xs font-medium text-[#3D3D3D] dark:text-[#D4D4D8]"
+                className="text-[11px] font-medium text-[#5C5C5C] dark:text-[#A1A1AA]"
               >
                 {extendingClip ? 'Continuation / Edit Instruction' : 'Video Prompt'}
               </label>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => setShowAdvanced((prev) => !prev)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium text-[#5C5C5C] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white hover:bg-[#EFEFEF] dark:hover:bg-[#2A2A2A] transition-colors"
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11.5px] font-medium transition-colors whitespace-nowrap ${
+                    showAdvanced || negativePrompt.trim()
+                      ? 'bg-[#EAEAEA] dark:bg-[#323236] text-[#0D0D0D] dark:text-white'
+                      : 'text-[#5C5C5C] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white hover:bg-[#EFEFEF] dark:hover:bg-[#2A2A2A]'
+                  }`}
                 >
-                  <SlidersHorizontal className="w-3.5 h-3.5" />
-                  <span>{showAdvanced ? 'Hide Negative Prompt' : 'Negative Prompt'}</span>
+                  <SlidersHorizontal className="w-3 h-3" />
+                  <span>{showAdvanced ? 'Hide Negative' : 'Negative'}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => void handleEnhancePrompt()}
                   disabled={enhancing || loading || prompt.trim().length < 2}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D4DCFF] dark:border-[#3A467A] bg-[#F2F5FF] dark:bg-[#1E2440] text-xs font-semibold text-[#2E4CE6] dark:text-[#9CB2FF] hover:bg-[#E7EDFF] dark:hover:bg-[#262F54] disabled:opacity-45 transition-colors"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#D4DCFF] dark:border-[#3A467A] bg-[#F2F5FF] dark:bg-[#1E2440] text-[11.5px] font-semibold text-[#2E4CE6] dark:text-[#9CB2FF] hover:bg-[#E7EDFF] dark:hover:bg-[#262F54] disabled:opacity-45 transition-colors whitespace-nowrap"
                 >
                   {enhancing ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <Loader2 className="w-3 h-3 animate-spin" />
                   ) : (
-                    <Wand2 className="w-3.5 h-3.5" />
+                    <Wand2 className="w-3 h-3" />
                   )}
-                  <span>{enhancing ? 'Enhancing...' : 'Enhance Prompt'}</span>
+                  <span>{enhancing ? 'Enhancing...' : 'Enhance'}</span>
                 </button>
               </div>
             </div>
@@ -935,9 +863,9 @@ export function VideoStudio({
               placeholder={
                 extendingClip
                   ? 'Describe how the camera or subject should continue or change...'
-                  : 'Write your idea in Bangla, Banglish, or English — or tap Enhance Prompt for cinematic polish...'
+                  : 'Write your idea in Bangla, Banglish, or English — or tap Enhance for cinematic polish...'
               }
-              className="w-full rounded-2xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] px-4 py-3 text-[16px] sm:text-sm text-[#0D0D0D] dark:text-[#ECECEC] focus:outline-none focus:ring-2 focus:ring-[#0D0D0D] dark:focus:ring-white"
+              className="w-full rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] px-3.5 py-2.5 text-[16px] sm:text-sm text-[#0D0D0D] dark:text-[#ECECEC] focus:outline-none focus:ring-2 focus:ring-[#0D0D0D] dark:focus:ring-white resize-none"
             />
 
             <AnimatePresence initial={false}>
@@ -949,10 +877,10 @@ export function VideoStudio({
                   transition={{ duration: 0.18 }}
                   className="overflow-hidden"
                 >
-                  <div className="pt-3">
+                  <div className="pt-2.5">
                     <label
                       htmlFor="vid-negative-prompt"
-                      className="block text-xs font-medium text-[#5C5C5C] dark:text-[#A1A1AA] mb-1.5"
+                      className="block text-[11px] font-medium text-[#5C5C5C] dark:text-[#A1A1AA] mb-1"
                     >
                       Negative Prompt (What to avoid)
                     </label>
@@ -962,7 +890,7 @@ export function VideoStudio({
                       value={negativePrompt}
                       onChange={(e) => setNegativePrompt(e.target.value)}
                       placeholder="e.g. blurry frames, watermarks, text overlays, jittery motion"
-                      className="w-full rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] px-3.5 py-2.5 text-[16px] sm:text-xs text-[#0D0D0D] dark:text-[#ECECEC] focus:outline-none focus:ring-2 focus:ring-[#0D0D0D] dark:focus:ring-white"
+                      className="w-full rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] px-3 py-2 text-[16px] sm:text-xs text-[#0D0D0D] dark:text-[#ECECEC] focus:outline-none focus:ring-2 focus:ring-[#0D0D0D] dark:focus:ring-white"
                     />
                   </div>
                 </motion.div>
@@ -977,10 +905,10 @@ export function VideoStudio({
                 initial={{ opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -4 }}
-                className="rounded-2xl border border-[#DCDCDC] dark:border-[#383838] bg-white dark:bg-[#242424] p-4 space-y-3"
+                className="rounded-xl border border-[#DCDCDC] dark:border-[#383838] bg-white dark:bg-[#242424] p-3.5 space-y-2.5"
               >
                 <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="flex items-center gap-2 min-w-0">
                     <Loader2 className="w-4 h-4 animate-spin text-[#4F6BFF] shrink-0" />
                     <span className="text-xs font-medium text-[#0D0D0D] dark:text-white truncate">
                       {renderStage.label}
@@ -999,11 +927,11 @@ export function VideoStudio({
                   />
                 </div>
                 <div className="flex items-center justify-between gap-2 text-[11px] text-[#6B6B6B] dark:text-[#A1A1AA]">
-                  <span>High-definition video rendering typically takes 25–60 seconds.</span>
+                  <span>HD video rendering typically takes 25–60 seconds.</span>
                   <button
                     type="button"
                     onClick={handleCancelGeneration}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DCDCDC] dark:border-[#3E3E3E] text-xs font-medium text-[#0D0D0D] dark:text-white hover:bg-[#F3F3F3] dark:hover:bg-[#303030] transition-colors shrink-0"
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border border-[#DCDCDC] dark:border-[#3E3E3E] text-xs font-medium text-[#0D0D0D] dark:text-white hover:bg-[#F3F3F3] dark:hover:bg-[#303030] transition-colors shrink-0"
                   >
                     <Square className="w-3 h-3 fill-current" />
                     <span>Cancel</span>
@@ -1014,7 +942,7 @@ export function VideoStudio({
           </AnimatePresence>
 
           {statusNotice && !error && (
-            <div className="rounded-2xl border border-[#D4DCFF] dark:border-[#2E3861] bg-[#F5F7FF] dark:bg-[#1A2038] px-4 py-2.5 text-xs text-[#2B46C8] dark:text-[#A5B8FF] flex items-center justify-between gap-3">
+            <div className="rounded-xl border border-[#D4DCFF] dark:border-[#2E3861] bg-[#F5F7FF] dark:bg-[#1A2038] px-3.5 py-2 text-xs text-[#2B46C8] dark:text-[#A5B8FF] flex items-center justify-between gap-3">
               <span>{statusNotice}</span>
               <button
                 type="button"
@@ -1030,7 +958,7 @@ export function VideoStudio({
           {error && (
             <div
               role="alert"
-              className="rounded-2xl border border-red-300 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-4 py-3 text-xs text-red-700 dark:text-red-300 flex items-start justify-between gap-3"
+              className="rounded-xl border border-red-300 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300 flex items-start justify-between gap-3"
             >
               <div className="flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -1048,16 +976,97 @@ export function VideoStudio({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <p className="text-xs text-[#6B6B6B] dark:text-[#A1A1AA]">
-              {activeModel
-                ? `Selected model: ${activeModel.displayName}`
-                : 'Enable a video-capable model in Admin Console to generate videos.'}
-            </p>
+          {/* Unified Compact Bottom Action Row: Start/End Keyframes + Generate Video CTA */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <input
+                ref={startFileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={handleFramePick('start')}
+                className="hidden"
+                aria-label="Upload starting frame image"
+              />
+              <input
+                ref={endFileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={handleFramePick('end')}
+                className="hidden"
+                aria-label="Upload ending frame image"
+              />
+
+              {referenceImage ? (
+                <div className="inline-flex items-center gap-1.5 pl-1.5 pr-2 h-10 rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626]">
+                  <img
+                    src={referenceImage.previewUrl}
+                    alt={referenceImage.name}
+                    className="w-6 h-6 rounded-lg object-cover shrink-0"
+                  />
+                  <span className="text-xs font-medium text-[#262626] dark:text-[#E5E5E5] whitespace-nowrap">
+                    Start
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setReferenceImage(null)}
+                    aria-label="Remove starting frame"
+                    className="p-0.5 text-[#737373] hover:text-[#0D0D0D] dark:hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => startFileInputRef.current?.click()}
+                  className="h-10 inline-flex items-center gap-1.5 px-3 rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] hover:bg-[#F3F3F3] dark:hover:bg-[#303030] text-xs font-medium text-[#262626] dark:text-[#E5E5E5] transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Upload className="w-3.5 h-3.5 shrink-0" />
+                  <span>Start Frame</span>
+                </button>
+              )}
+
+              {endFrameImage ? (
+                <div className="inline-flex items-center gap-1.5 pl-1.5 pr-2 h-10 rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626]">
+                  <img
+                    src={endFrameImage.previewUrl}
+                    alt={endFrameImage.name}
+                    className="w-6 h-6 rounded-lg object-cover shrink-0"
+                  />
+                  <span className="text-xs font-medium text-[#262626] dark:text-[#E5E5E5] whitespace-nowrap">
+                    End
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setEndFrameImage(null)}
+                    aria-label="Remove ending frame"
+                    className="p-0.5 text-[#737373] hover:text-[#0D0D0D] dark:hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => endFileInputRef.current?.click()}
+                  className="h-10 inline-flex items-center gap-1.5 px-3 rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] hover:bg-[#F3F3F3] dark:hover:bg-[#303030] text-xs font-medium text-[#262626] dark:text-[#E5E5E5] transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Film className="w-3.5 h-3.5 shrink-0" />
+                  <span>End Frame</span>
+                </button>
+              )}
+
+              {hasBothFrames && (
+                <span className="text-[11px] text-[#4F6BFF] dark:text-[#8DA2FF] whitespace-nowrap">
+                  Max 10s
+                </span>
+              )}
+            </div>
+
             <button
               type="submit"
               disabled={loading || !prompt.trim() || (!activeModel && Boolean(user))}
-              className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-sm font-semibold text-white bg-[#0D0D0D] hover:bg-[#262626] dark:bg-white dark:text-[#0D0D0D] dark:hover:bg-[#E5E5E5] disabled:opacity-45 transition-colors whitespace-nowrap shrink-0"
+              className="min-h-[42px] ml-auto inline-flex items-center gap-2 px-5 py-2 rounded-xl text-sm font-semibold text-white bg-[#0D0D0D] hover:bg-[#262626] dark:bg-white dark:text-[#0D0D0D] dark:hover:bg-[#E5E5E5] disabled:opacity-45 transition-colors whitespace-nowrap shrink-0"
             >
               {loading ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -1066,9 +1075,9 @@ export function VideoStudio({
               )}
               <span>
                 {loading
-                  ? 'Rendering video...'
+                  ? 'Rendering...'
                   : extendingClip
-                  ? 'Extend / Edit Video'
+                  ? 'Extend Video'
                   : 'Generate Video'}
               </span>
             </button>

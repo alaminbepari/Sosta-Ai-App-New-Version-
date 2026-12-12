@@ -1,10 +1,10 @@
-import { useCallback, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { useCallback, useEffect, useState } from 'react';
+import { motion } from 'motion/react';
 import { Clapperboard, Image as ImageIcon, Lock, Sparkles } from 'lucide-react';
 import type { AIModelRecord, UserProfile } from '../../shared/types';
 import type { UserQuotaStatus } from '../../shared/quotaPolicy';
 import { getAuthToken } from '../lib/api';
-import { NATIVE_SPRING, nativeTabPanelVariants } from '../lib/motionConfig';
+import { NATIVE_SPRING } from '../lib/motionConfig';
 import { ImageStudio } from './ImageStudio';
 import { VideoStudio, type PendingVideoStartFrame } from './VideoStudio';
 
@@ -95,6 +95,19 @@ export function FlowStudio({
       ? 'videos'
       : 'images';
 
+  const [initialTab] = useState<FlowStudioTab>(effectiveTab);
+  const [mountedTabs, setMountedTabs] = useState<{ images: boolean; videos: boolean }>(() => ({
+    images: effectiveTab === 'images',
+    videos: effectiveTab === 'videos',
+  }));
+  const isImagesActive = effectiveTab === 'images';
+  const isVideosActive = effectiveTab === 'videos';
+  const hasSwitched = effectiveTab !== initialTab || (mountedTabs.images && mountedTabs.videos);
+
+  useEffect(() => {
+    setMountedTabs((prev) => (prev[effectiveTab] ? prev : { ...prev, [effectiveTab]: true }));
+  }, [effectiveTab]);
+
   const handleAnimateInVideo = useCallback(
     async (item: { imageDataUrl: string; prompt: string }) => {
       if (!videoEnabled) return;
@@ -171,16 +184,16 @@ export function FlowStudio({
             <button
               type="button"
               role="tab"
-              aria-selected={effectiveTab === 'images'}
+              aria-selected={isImagesActive}
               data-testid="flow-tab-images"
               onClick={() => onTabChange('images')}
               className={`relative z-10 inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
-                effectiveTab === 'images'
+                isImagesActive
                   ? 'text-white dark:text-[#0D0D0D]'
                   : 'text-[#5C5C5C] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white'
               }`}
             >
-              {effectiveTab === 'images' && (
+              {isImagesActive && (
                 <motion.span
                   layoutId="flow-studio-active-pill"
                   transition={NATIVE_SPRING}
@@ -195,16 +208,16 @@ export function FlowStudio({
             <button
               type="button"
               role="tab"
-              aria-selected={effectiveTab === 'videos'}
+              aria-selected={isVideosActive}
               data-testid="flow-tab-videos"
               onClick={() => onTabChange('videos')}
               className={`relative z-10 inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
-                effectiveTab === 'videos'
+                isVideosActive
                   ? 'text-white dark:text-[#0D0D0D]'
                   : 'text-[#5C5C5C] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white'
               }`}
             >
-              {effectiveTab === 'videos' && (
+              {isVideosActive && (
                 <motion.span
                   layoutId="flow-studio-active-pill"
                   transition={NATIVE_SPRING}
@@ -223,39 +236,58 @@ export function FlowStudio({
         </span>
       </div>
 
-      {/* Unified canvas content with fluid spring tab transitions */}
-      <div className="flex-1 min-h-0 overflow-hidden">
-        <AnimatePresence mode="wait">
+      {/* Section-only smooth horizontal slide + scale + fade transition (zero page reload / zero re-mount) */}
+      <div className="relative flex-1 min-h-0 overflow-hidden">
+        {imageEnabled && mountedTabs.images && (
           <motion.div
-            key={effectiveTab}
-            variants={nativeTabPanelVariants}
-            initial="initial"
-            animate="animate"
-            exit="exit"
-            className="h-full min-h-0"
+            role="tabpanel"
+            aria-hidden={!isImagesActive}
+            initial={hasSwitched ? { opacity: 0, x: -32, scale: 0.99 } : false}
+            animate={
+              isImagesActive
+                ? { opacity: 1, x: 0, scale: 1, display: 'block' }
+                : { opacity: 0, x: -32, scale: 0.99, transitionEnd: { display: 'none' } }
+            }
+            transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+            style={{ pointerEvents: isImagesActive ? 'auto' : 'none' }}
+            className="absolute inset-0 h-full min-h-0 will-change-transform"
           >
-            {effectiveTab === 'images' ? (
-              <ImageStudio
-                user={user}
-                models={models}
-                onCreditsUpdated={onCreditsUpdated}
-                onOpenUpgrade={onOpenUpgrade}
-                onOpenAuth={onOpenAuth}
-                onAnimateInVideo={videoEnabled ? (item) => void handleAnimateInVideo(item) : undefined}
-              />
-            ) : (
-              <VideoStudio
-                user={user}
-                models={models}
-                onCreditsUpdated={onCreditsUpdated}
-                onOpenUpgrade={onOpenUpgrade}
-                onOpenAuth={onOpenAuth}
-                pendingStartFrame={pendingFrame}
-                onPendingStartFrameConsumed={() => setPendingFrame(null)}
-              />
-            )}
+            <ImageStudio
+              user={user}
+              models={models}
+              onCreditsUpdated={onCreditsUpdated}
+              onOpenUpgrade={onOpenUpgrade}
+              onOpenAuth={onOpenAuth}
+              onAnimateInVideo={videoEnabled ? (item) => void handleAnimateInVideo(item) : undefined}
+            />
           </motion.div>
-        </AnimatePresence>
+        )}
+
+        {videoEnabled && mountedTabs.videos && (
+          <motion.div
+            role="tabpanel"
+            aria-hidden={!isVideosActive}
+            initial={hasSwitched ? { opacity: 0, x: 32, scale: 0.99 } : false}
+            animate={
+              isVideosActive
+                ? { opacity: 1, x: 0, scale: 1, display: 'block' }
+                : { opacity: 0, x: 32, scale: 0.99, transitionEnd: { display: 'none' } }
+            }
+            transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+            style={{ pointerEvents: isVideosActive ? 'auto' : 'none' }}
+            className="absolute inset-0 h-full min-h-0 will-change-transform"
+          >
+            <VideoStudio
+              user={user}
+              models={models}
+              onCreditsUpdated={onCreditsUpdated}
+              onOpenUpgrade={onOpenUpgrade}
+              onOpenAuth={onOpenAuth}
+              pendingStartFrame={pendingFrame}
+              onPendingStartFrameConsumed={() => setPendingFrame(null)}
+            />
+          </motion.div>
+        )}
       </div>
     </div>
   );
