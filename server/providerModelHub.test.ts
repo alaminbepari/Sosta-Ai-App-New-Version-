@@ -8,14 +8,19 @@ import {
 } from './providerModelHub';
 import { classifyModelProviderFamily } from '../shared/providerFamilies';
 
-test('OFFICIAL_PROVIDER_PRESETS includes OpenRouter, Google Gemini, OpenAI, and Anthropic Claude', () => {
+test('OFFICIAL_PROVIDER_PRESETS includes OpenRouter, FreeModel, Google Gemini, OpenAI, and Anthropic Claude', () => {
   const slugs = OFFICIAL_PROVIDER_PRESETS.map((p) => p.slug);
   assert.ok(slugs.includes('openrouter'));
+  assert.ok(slugs.includes('freemodel'));
   assert.ok(slugs.includes('google'));
   assert.ok(slugs.includes('openai'));
   assert.ok(slugs.includes('anthropic'));
   assert.ok(slugs.includes('deepseek'));
   assert.ok(slugs.includes('xai'));
+
+  const freemodel = OFFICIAL_PROVIDER_PRESETS.find((p) => p.slug === 'freemodel');
+  assert.equal(freemodel?.baseUrl, 'https://freemodel.in/v1');
+  assert.equal(freemodel?.envKeyName, 'FREEMODEL_API_KEY');
 });
 
 test('searchHubDiscoveredModels filters and ranks multi-route models accurately', () => {

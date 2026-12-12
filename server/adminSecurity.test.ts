@@ -12,7 +12,7 @@ import {
   normalizeAdminPortalPath,
   validateStrongAdminPassword,
 } from '../shared/billingLogic';
-import { isAllowedSameOrigin, isSecureHttpRequest } from './security';
+import { isAllowedSameOrigin, isSecureHttpRequest, verifySameOriginMutation } from './security';
 
 test('TOTP RFC 6238 generates and verifies 6-digit codes across +-1 window', () => {
   const secret = generateTotpSecret();
@@ -156,4 +156,74 @@ test('isAllowedSameOrigin normalizes default ports, allows APP_URL, and blocks c
     }),
     false
   );
+});
+
+test('getClientIp prefers trusted Express req.ip over spoofed leading X-Forwarded-For entries', async () => {
+  const { getClientIp } = await import('./adminSecurity');
+  assert.equal(
+    getClientIp({
+      ip: '::ffff:203.0.113.10',
+      headers: { 'x-forwarded-for': '1.2.3.4, 203.0.113.10' },
+      socket: { remoteAddress: '127.0.0.1' },
+    }),
+    '203.0.113.10'
+  );
+  // Without req.ip, uses rightmost proxy-appended XFF entry instead of spoofable index 0
+  assert.equal(
+    getClientIp({
+      headers: { 'x-forwarded-for': '9.9.9.9, 198.51.100.42' },
+      socket: { remoteAddress: '127.0.0.1' },
+    }),
+    '198.51.100.42'
+  );
+});
+
+test('verifySameOriginMutation allows iframe same-origin POST even when Sec-Fetch-Site is cross-site, and blocks cross-origin attacks', () => {
+  const runMiddleware = (method: string, headers: Record<string, string>) => {
+    let nextCalled = false;
+    let statusCode = 200;
+    let body: unknown = null;
+    const req = { method, headers } as never;
+    const res = {
+      setHeader() {},
+      status(code: number) {
+        statusCode = code;
+        return this;
+      },
+      json(payload: unknown) {
+        body = payload;
+        return this;
+      },
+    } as never;
+    verifySameOriginMutation(req, res, () => {
+      nextCalled = true;
+    });
+    return { nextCalled, statusCode, body };
+  };
+
+  // Embedded inside AI Studio preview iframe: Origin matches app host, while Sec-Fetch-Site is cross-site
+  const iframeSameOrigin = runMiddleware('POST', {
+    host: 'ais-dev-example.run.app',
+    origin: 'https://ais-dev-example.run.app',
+    'sec-fetch-site': 'cross-site',
+  });
+  assert.equal(iframeSameOrigin.nextCalled, true);
+  assert.equal(iframeSameOrigin.statusCode, 200);
+
+  // Genuine cross-origin CSRF POST must be rejected with 403
+  const crossOriginAttack = runMiddleware('POST', {
+    host: 'ais-dev-example.run.app',
+    origin: 'https://evil.example',
+    'sec-fetch-site': 'cross-site',
+  });
+  assert.equal(crossOriginAttack.nextCalled, false);
+  assert.equal(crossOriginAttack.statusCode, 403);
+
+  // Missing Origin & Referer with Sec-Fetch-Site: cross-site must be rejected with 403
+  const headerlessCrossSite = runMiddleware('POST', {
+    host: 'ais-dev-example.run.app',
+    'sec-fetch-site': 'cross-site',
+  });
+  assert.equal(headerlessCrossSite.nextCalled, false);
+  assert.equal(headerlessCrossSite.statusCode, 403);
 });

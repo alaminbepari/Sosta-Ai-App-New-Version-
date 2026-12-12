@@ -763,7 +763,9 @@ adminRouter.get('/model-hub', async (req, res) => {
   const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
 
   const providerRows = db
-    .prepare('SELECT * FROM ai_providers ORDER BY CASE slug WHEN \'openrouter\' THEN 0 WHEN \'google\' THEN 1 WHEN \'openai\' THEN 2 WHEN \'anthropic\' THEN 3 ELSE 10 END, name ASC')
+    .prepare(
+      "SELECT * FROM ai_providers ORDER BY CASE slug WHEN 'openrouter' THEN 0 WHEN 'freemodel' THEN 1 WHEN 'google' THEN 2 WHEN 'openai' THEN 3 WHEN 'anthropic' THEN 4 ELSE 10 END, name ASC"
+    )
     .all() as Array<Record<string, unknown>>;
 
   const providers: HubProviderRow[] = providerRows.map((p) => ({

@@ -105,4 +105,16 @@ export default function PricingPage() {
   assert.ok(bundleText.includes('Welcome Home'));
   assert.ok(bundleText.includes('Pricing Plans'));
   assert.equal(bundleText.includes('Preview placeholder for'), false);
+
+  const indexPath = path.join(
+    os.tmpdir(),
+    'sostaai-preview-sandboxes',
+    'unit-test-nextjs-preview',
+    '.dist',
+    'index.html'
+  );
+  const indexHtml = fs.readFileSync(indexPath, 'utf8');
+  assert.ok(indexHtml.includes('src="./bundle.js?v='), 'Hosted preview must load bundle.js via relative path');
+  assert.equal(indexHtml.includes('src="/p/unit-test-nextjs-preview/bundle.js'), false);
 });
+

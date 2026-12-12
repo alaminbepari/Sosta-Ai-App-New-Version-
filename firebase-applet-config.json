@@ -1,12 +1,12 @@
 {
-  "projectId": "peak-helper-ldrm3",
-  "appId": "1:225610011609:web:f9394662df9a8079fe7fc8",
-  "apiKey": "AIzaSyC1ePopEOFRdchqwsdk1TX6qU-8EjqEMpk",
-  "authDomain": "peak-helper-ldrm3.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-sostaai-20be04d3-cb89-4a70-82be-dc4536dda9cb",
-  "storageBucket": "peak-helper-ldrm3.firebasestorage.app",
-  "messagingSenderId": "225610011609",
+  "projectId": "gen-lang-client-0931761706",
+  "appId": "1:499607169078:web:be5ed680aee93eba099097",
+  "apiKey": "AIzaSyDGMWtRuk2taDwB7tgN_itgmgg23LCd2RM",
+  "authDomain": "gen-lang-client-0931761706.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-sostaaiappnewver-1151f37e-6b9c-4f42-913d-2c449220f25d",
+  "storageBucket": "gen-lang-client-0931761706.firebasestorage.app",
+  "messagingSenderId": "499607169078",
   "measurementId": "",
-  "oAuthClientId": "225610011609-janvq3vq7ll7bmq98ik9l2le02iv1k1d.apps.googleusercontent.com",
+  "oAuthClientId": "499607169078-n04fng05185brjo526a0gok9kc581lrj.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

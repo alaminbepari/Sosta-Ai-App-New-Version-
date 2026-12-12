@@ -5,6 +5,8 @@ import {
   isReasoningCapableModelKey,
   extractTextFromChoiceContent,
   extractReasoningDelta,
+  normalizeDirectGeminiTextModel,
+  mapModelKeyToFreeModel,
 } from './aiRouter';
 
 test('resolveProviderApiKey resolves OPENAI_API_KEY from GPT_Api alias', () => {
@@ -89,3 +91,49 @@ test('extractReasoningDelta reads reasoning, reasoning_content, and reasoning_de
   );
   assert.equal(extractReasoningDelta({ content: 'visible text' }), '');
 });
+
+test('normalizeDirectGeminiTextModel maps OpenRouter/legacy aliases to valid active Gemini models', () => {
+  assert.equal(
+    normalizeDirectGeminiTextModel('google/gemini-3.1-flash-lite-preview'),
+    'gemini-3.5-flash-lite'
+  );
+  assert.equal(normalizeDirectGeminiTextModel('gemini-3.1-flash-lite'), 'gemini-3.5-flash-lite');
+  assert.equal(normalizeDirectGeminiTextModel('google/gemini-3.8-flash'), 'gemini-4-hydrogen');
+  assert.equal(normalizeDirectGeminiTextModel('google/gemini-4-hydrogen'), 'gemini-4-hydrogen');
+  assert.equal(normalizeDirectGeminiTextModel('openai/gpt-6-luna'), 'gemini-4-hydrogen');
+  assert.equal(normalizeDirectGeminiTextModel('gemini-2.0-flash'), 'gemini-4-hydrogen');
+});
+
+test('resolveProviderApiKey resolves FREEMODEL_API_KEY aliases and prioritizes fm_ keys', () => {
+  assert.equal(
+    resolveProviderApiKey('FREEMODEL_API_KEY', {
+      FREE_MODEL_API_KEY: '  "Bearer fm_live_abc123456789"  ',
+    }),
+    'fm_live_abc123456789'
+  );
+  assert.equal(
+    resolveProviderApiKey('FREEMODEL_API_KEY', {
+      FREEMODEL: 'enabled-flag-string',
+      FREEMODEL_KEY: 'fm_real_key_987654321',
+    }),
+    'fm_real_key_987654321'
+  );
+});
+
+test('mapModelKeyToFreeModel maps OpenRouter and direct model IDs to live freemodel.in model IDs', () => {
+  assert.equal(mapModelKeyToFreeModel('openai/gpt-6-luna'), 'gpt-6-luna');
+  assert.equal(mapModelKeyToFreeModel('openai/gpt-6.1-terra-pro'), 'gpt-6.1-terra');
+  assert.equal(mapModelKeyToFreeModel('openai/gpt-6.2-sol-pro'), 'gpt-6.2-sol');
+  assert.equal(mapModelKeyToFreeModel('openai/gpt-6.2-astra-pro'), 'gpt-6.2-astra');
+  assert.equal(mapModelKeyToFreeModel('anthropic/claude-haiku-5.5'), 'claude-haiku-5.5');
+  assert.equal(mapModelKeyToFreeModel('anthropic/claude-sonnet-5.5'), 'claude-sonnet-5-5');
+  assert.equal(mapModelKeyToFreeModel('anthropic/claude-opus-5.5'), 'claude-opus-5-5');
+  assert.equal(mapModelKeyToFreeModel('google/gemini-4-hydrogen'), 'gemini-4-hydrogen');
+  assert.equal(mapModelKeyToFreeModel('google/gemini-4-carbon'), 'gemini-4-carbon');
+  assert.equal(mapModelKeyToFreeModel('google/gemini-4-neon'), 'gemini-4-argon');
+  assert.equal(mapModelKeyToFreeModel('x-ai/grok-4.7'), 'grok-4.7');
+  assert.equal(mapModelKeyToFreeModel('x-ai/grok-4.20'), 'grok-4.6');
+  assert.equal(mapModelKeyToFreeModel('deepseek-v4.1-flash-1017'), 'deepseek-v4.1-flash-1017');
+  assert.equal(mapModelKeyToFreeModel('kimi-k3'), 'kimi-k3');
+});
+

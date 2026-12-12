@@ -138,13 +138,21 @@ export function getClientIp(req: {
   headers?: Record<string, string | string[] | undefined>;
   socket?: { remoteAddress?: string };
 }): string {
+  // Prefer Express's trusted req.ip (respects `trust proxy: 1`), which resists client-spoofed leading XFF entries.
+  const directIp = (req.ip || '').replace(/^::ffff:/, '').trim();
+  if (directIp) return directIp.slice(0, 80);
+
   const xff = req.headers?.['x-forwarded-for'];
-  const rawXff = Array.isArray(xff) ? xff[0] : xff;
+  const rawXff = Array.isArray(xff) ? xff[xff.length - 1] : xff;
   if (rawXff && typeof rawXff === 'string') {
-    const first = rawXff.split(',')[0]?.trim();
-    if (first) return first.slice(0, 80);
+    const parts = rawXff
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    const rightmost = parts[parts.length - 1];
+    if (rightmost) return rightmost.replace(/^::ffff:/, '').slice(0, 80);
   }
-  return (req.ip || req.socket?.remoteAddress || 'unknown').replace(/^::ffff:/, '').slice(0, 80);
+  return (req.socket?.remoteAddress || 'unknown').replace(/^::ffff:/, '').slice(0, 80);
 }
 
 function isLoopbackIp(ip: string): boolean {

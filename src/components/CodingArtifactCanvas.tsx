@@ -40,6 +40,7 @@ import {
   triggerProjectZipDownload,
   triggerSingleFileDownload,
 } from '../lib/artifactExportUtils';
+import { createPreviewSession } from '../lib/api';
 
 export { triggerProjectZipDownload, triggerSingleFileDownload };
 
@@ -403,10 +404,11 @@ export function CodingArtifactCanvas({
     }
   }, [isStreaming, activeTab?.viewMode, activeFile?.content]);
 
-  // Listen to bridge messages from active iframe
+  // Listen to bridge messages strictly from the active preview iframe
   useEffect(() => {
     const onMsg = (ev: MessageEvent) => {
-      if (!ev.data) return;
+      if (!iframeRef.current || ev.source !== iframeRef.current.contentWindow) return;
+      if (!ev.data || typeof ev.data !== 'object') return;
       if (ev.data.type === 'sostaai-artifact-error' && typeof ev.data.message === 'string') {
         setRuntimeError(ev.data.message);
       } else if (
@@ -508,23 +510,14 @@ export function CodingArtifactCanvas({
           sessionIdByArtifactRef.current[tabArtifact.id] ||
           `app-${tabArtifact.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(-14)}`;
 
-        const resp = await fetch('/api/preview/session', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            sessionId: stableSessionId,
-            title: tabArtifact.title,
-            kind: tabArtifact.kind,
-            framework: tabArtifact.framework,
-            entryFilePath: tabArtifact.entryFilePath,
-            files: projectFiles,
-          }),
+        const data: PreviewRuntimeState = await createPreviewSession({
+          sessionId: stableSessionId,
+          title: tabArtifact.title,
+          kind: tabArtifact.kind,
+          framework: tabArtifact.framework,
+          entryFilePath: tabArtifact.entryFilePath,
+          files: projectFiles,
         });
-
-        if (!resp.ok) {
-          throw new Error(`Preview runtime returned HTTP ${resp.status}`);
-        }
-        const data = (await resp.json()) as PreviewRuntimeState;
         if (cancelled) return;
 
         sessionIdByArtifactRef.current[tabArtifact.id] = data.sessionId;

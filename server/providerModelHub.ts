@@ -39,6 +39,18 @@ export const OFFICIAL_PROVIDER_PRESETS: readonly ProviderPreset[] = [
     protocol: 'openrouter',
   },
   {
+    id: 'prov-freemodel',
+    slug: 'freemodel',
+    name: 'FreeModel (freemodel.in)',
+    shortDescription: 'OpenAI-compatible unified API for GPT-6, Claude 5.5, Gemini 4, Grok 4, DeepSeek V4, Kimi & Qwen via freemodel.in',
+    baseUrl: 'https://freemodel.in/v1',
+    envKeyName: 'FREEMODEL_API_KEY',
+    defaultFamilyId: 'chatgpt',
+    defaultTimeoutMs: 90000,
+    defaultRateLimitRpm: 120,
+    protocol: 'openai_compatible',
+  },
+  {
     id: 'prov-google',
     slug: 'google',
     name: 'Google Gemini',
@@ -537,6 +549,51 @@ function getCuratedCatalogForProvider(provider: HubProviderRow): HubDiscoveredMo
     ];
   }
 
+  if (slug === 'freemodel') {
+    const items: Array<{
+      modelKey: string;
+      displayName: string;
+      description: string;
+      capabilities: ModelCapability[];
+      inCost: number;
+      outCost: number;
+      maxIn: number;
+      maxOut: number;
+    }> = [
+      { modelKey: 'gpt-6-luna', displayName: 'GPT-6 Luna', description: 'Fast OpenAI GPT-6 Luna model via FreeModel (freemodel.in).', capabilities: ['chat', 'writing', 'coding', 'vision'], inCost: 0.1, outCost: 0.5, maxIn: 1050000, maxOut: 16384 },
+      { modelKey: 'gpt-6.1-terra', displayName: 'GPT-6.1 Terra', description: 'Balanced OpenAI GPT-6.1 Terra model via FreeModel (freemodel.in).', capabilities: ['chat', 'writing', 'coding', 'vision'], inCost: 1.0, outCost: 5.0, maxIn: 1050000, maxOut: 16384 },
+      { modelKey: 'gpt-6.2-sol', displayName: 'GPT-6.2 Sol', description: 'High-speed frontier OpenAI GPT-6.2 Sol model via FreeModel (freemodel.in).', capabilities: ['chat', 'writing', 'coding', 'vision', 'reasoning'], inCost: 2.0, outCost: 10.0, maxIn: 1050000, maxOut: 32768 },
+      { modelKey: 'gpt-6.2-astra', displayName: 'GPT-6.2 Astra', description: 'Flagship OpenAI GPT-6.2 Astra reasoning model via FreeModel (freemodel.in).', capabilities: ['chat', 'writing', 'coding', 'vision', 'reasoning'], inCost: 8.0, outCost: 40.0, maxIn: 1050000, maxOut: 32768 },
+      { modelKey: 'claude-haiku-5.5', displayName: 'Claude Haiku 5.5', description: 'Fast Anthropic Claude Haiku 5.5 via FreeModel (freemodel.in).', capabilities: ['chat', 'writing', 'coding', 'vision'], inCost: 0.1, outCost: 0.5, maxIn: 200000, maxOut: 16384 },
+      { modelKey: 'claude-sonnet-5-5', displayName: 'Claude Sonnet 5.5', description: 'Anthropic Claude Sonnet 5.5 coding & writing model via FreeModel (freemodel.in).', capabilities: ['chat', 'writing', 'coding', 'vision', 'reasoning'], inCost: 2.0, outCost: 10.0, maxIn: 200000, maxOut: 16384 },
+      { modelKey: 'claude-opus-5-5', displayName: 'Claude Opus 5.5', description: 'Flagship Anthropic Claude Opus 5.5 reasoning model via FreeModel (freemodel.in).', capabilities: ['chat', 'writing', 'coding', 'vision', 'reasoning'], inCost: 4.0, outCost: 20.0, maxIn: 200000, maxOut: 16384 },
+      { modelKey: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen', description: 'Google Gemini 4 Hydrogen multimodal model via FreeModel (freemodel.in).', capabilities: ['chat', 'writing', 'coding', 'vision'], inCost: 1.5, outCost: 7.5, maxIn: 1048576, maxOut: 16384 },
+      { modelKey: 'gemini-4-argon', displayName: 'Gemini 4 Argon', description: 'Google Gemini 4 Argon coding & reasoning model via FreeModel (freemodel.in).', capabilities: ['chat', 'writing', 'coding', 'vision', 'reasoning'], inCost: 3.0, outCost: 15.0, maxIn: 1048576, maxOut: 32768 },
+      { modelKey: 'gemini-4-carbon', displayName: 'Gemini 4 Carbon', description: 'Flagship Google Gemini 4 Carbon model via FreeModel (freemodel.in).', capabilities: ['chat', 'writing', 'coding', 'vision', 'reasoning'], inCost: 4.0, outCost: 20.0, maxIn: 1048576, maxOut: 32768 },
+      { modelKey: 'grok-4.7', displayName: 'Grok 4.7', description: 'xAI Grok 4.7 frontier reasoning model via FreeModel (freemodel.in).', capabilities: ['chat', 'writing', 'coding', 'vision', 'reasoning'], inCost: 2.0, outCost: 10.0, maxIn: 256000, maxOut: 16384 },
+      { modelKey: 'deepseek-v4.1-flash-1017', displayName: 'DeepSeek V4.1 Flash', description: 'Fast DeepSeek V4.1 Flash coding & reasoning model via FreeModel (freemodel.in).', capabilities: ['chat', 'writing', 'coding', 'reasoning'], inCost: 0.25, outCost: 1.0, maxIn: 128000, maxOut: 16384 },
+      { modelKey: 'kimi-k3', displayName: 'Kimi K3', description: 'Moonshot Kimi K3 reasoning model via FreeModel (freemodel.in).', capabilities: ['chat', 'writing', 'coding', 'reasoning'], inCost: 0.5, outCost: 2.0, maxIn: 128000, maxOut: 16384 },
+      { modelKey: 'qwen4-max', displayName: 'Qwen 4 Max', description: 'Alibaba Qwen 4 Max multilingual & coding model via FreeModel (freemodel.in).', capabilities: ['chat', 'writing', 'coding', 'reasoning'], inCost: 0.8, outCost: 3.2, maxIn: 128000, maxOut: 16384 },
+    ];
+    return items.map((item, idx) =>
+      buildDiscoveredModel(
+        provider,
+        {
+          modelKey: item.modelKey,
+          displayName: item.displayName,
+          description: item.description,
+          capabilities: item.capabilities,
+          providerInputCostPer1m: item.inCost,
+          providerOutputCostPer1m: item.outCost,
+          maxInputTokens: item.maxIn,
+          maxOutputTokens: item.maxOut,
+          createdTimestamp: 1765000000 - idx * 1000,
+        },
+        'catalog'
+      )
+    );
+  }
+
   return [];
 }
 
@@ -813,6 +870,112 @@ async function fetchLiveOpenAICompatibleModels(
   }
 }
 
+async function fetchLiveFreeModelModels(
+  provider: HubProviderRow,
+  apiKey?: string
+): Promise<HubDiscoveredModel[]> {
+  const baseUrl = provider.baseUrl.replace(/\/$/, '');
+  const urlCheck = isAllowedProviderBaseUrl(baseUrl);
+  if (!urlCheck.valid) {
+    throw new Error(urlCheck.error || 'Disallowed provider Base URL');
+  }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 7500);
+  try {
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
+    }
+    const response = await fetch(`${baseUrl}/models`, {
+      headers,
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`${provider.name} returned HTTP ${response.status}`);
+    }
+    const payload = (await response.json()) as {
+      data?: Array<{
+        id?: string;
+        name?: string;
+        display_name?: string;
+        description?: string;
+        type?: string;
+        created?: number;
+        context_window?: number;
+        context_length?: number;
+        supports_vision?: boolean;
+        capabilities?: string[];
+        pricing?: {
+          input_per_1k?: number;
+          output_per_1k?: number;
+        };
+      }>;
+    };
+    const results: HubDiscoveredModel[] = [];
+    for (const raw of payload.data || []) {
+      const modelKey = (raw.id || '').trim();
+      if (!modelKey || modelKey.length > 120) continue;
+      if (raw.type && raw.type !== 'chat') continue;
+      const lower = modelKey.toLowerCase();
+      if (
+        lower.includes('embed') ||
+        lower.includes('whisper') ||
+        lower.includes('tts') ||
+        lower.includes('moderation')
+      ) {
+        continue;
+      }
+
+      const rawCaps = Array.isArray(raw.capabilities)
+        ? raw.capabilities.map((c) => String(c).toLowerCase())
+        : [];
+      const caps: ModelCapability[] = ['chat', 'writing', 'coding'];
+      if (raw.supports_vision || rawCaps.includes('vision') || /vision|vl|gpt-6|gemini-4|claude/.test(lower)) {
+        caps.push('vision');
+      }
+      if (rawCaps.includes('reasoning') || /opus|astra|sol|carbon|argon|r1|reason|pro|k3|grok-4/.test(lower)) {
+        caps.push('reasoning');
+      }
+
+      const inPer1k = Number(raw.pricing?.input_per_1k);
+      const outPer1k = Number(raw.pricing?.output_per_1k);
+      const providerInputCostPer1m =
+        Number.isFinite(inPer1k) && inPer1k > 0 ? Number((inPer1k * 1000).toFixed(4)) : 0.2;
+      const providerOutputCostPer1m =
+        Number.isFinite(outPer1k) && outPer1k > 0 ? Number((outPer1k * 1000).toFixed(4)) : 0.8;
+      const contextWindow =
+        Number(raw.context_window) > 0
+          ? Number(raw.context_window)
+          : Number(raw.context_length) > 0
+            ? Number(raw.context_length)
+            : 128000;
+
+      results.push(
+        buildDiscoveredModel(
+          provider,
+          {
+            modelKey,
+            displayName: raw.display_name?.trim() || raw.name?.trim() || titleFromModelId(modelKey),
+            description:
+              raw.description?.trim() ||
+              `${raw.display_name?.trim() || raw.name?.trim() || titleFromModelId(modelKey)} via FreeModel (freemodel.in).`,
+            capabilities: caps,
+            providerInputCostPer1m,
+            providerOutputCostPer1m,
+            maxInputTokens: contextWindow,
+            maxOutputTokens: caps.includes('reasoning') ? 32768 : 16384,
+            createdTimestamp: Number(raw.created || 0),
+          },
+          'live'
+        )
+      );
+    }
+    return results.sort((a, b) => b.createdTimestamp - a.createdTimestamp);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export async function fetchModelsForProviderRoute(
   provider: HubProviderRow,
   forceRefresh = false
@@ -862,6 +1025,38 @@ export async function fetchModelsForProviderRoute(
   }
 
   const apiKey = resolveProviderApiKey(provider.envKeyName);
+
+  // FreeModel (freemodel.in) exposes a public /v1/models catalog with live pricing & capabilities
+  if (slug === 'freemodel') {
+    const keyNotice = apiKey
+      ? undefined
+      : `${provider.envKeyName} is not set in server Secrets yet. Showing live freemodel.in catalog; add ${provider.envKeyName} in Settings > Secrets to run requests.`;
+    try {
+      const liveModels = await fetchLiveFreeModelModels(provider, apiKey);
+      if (liveModels.length > 0) {
+        routeCache.set(provider.id, {
+          models: liveModels,
+          source: 'live',
+          fetchedAt: now,
+          errorNote: keyNotice,
+        });
+        return { models: liveModels, source: 'live', errorNote: keyNotice };
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Live FreeModel sync failed.';
+      const fallback = getCuratedCatalogForProvider(provider);
+      routeCache.set(provider.id, {
+        models: fallback,
+        source: 'catalog',
+        fetchedAt: now,
+        errorNote: msg,
+      });
+      return { models: fallback, source: 'catalog', errorNote: msg };
+    }
+    const fallback = getCuratedCatalogForProvider(provider);
+    return { models: fallback, source: 'catalog', errorNote: keyNotice };
+  }
+
   if (!apiKey) {
     const fallback = getCuratedCatalogForProvider(provider);
     return {
@@ -977,6 +1172,8 @@ export async function probeProviderLiveConnection(provider: HubProviderRow): Pro
   }
 
   const slug = provider.slug.toLowerCase();
+  let method: 'GET' | 'POST' = 'GET';
+  let body: string | undefined;
   let url = `${baseUrl}/models`;
   let headers: Record<string, string> = {
     Accept: 'application/json',
@@ -989,6 +1186,20 @@ export async function probeProviderLiveConnection(provider: HubProviderRow): Pro
   } else if (slug === 'openrouter') {
     url = 'https://openrouter.ai/api/v1/auth/key';
     headers = { Accept: 'application/json', Authorization: `Bearer ${apiKey}` };
+  } else if (slug === 'freemodel') {
+    // FreeModel's /v1/models endpoint is public, so verify the API key against /chat/completions
+    method = 'POST';
+    url = `${baseUrl}/chat/completions`;
+    headers = {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    };
+    body = JSON.stringify({
+      model: 'gpt-6-luna',
+      messages: [{ role: 'user', content: 'hi' }],
+      max_tokens: 1,
+    });
   } else if (slug === 'anthropic') {
     url = `${baseUrl}/models?limit=1`;
     headers = {
@@ -1003,8 +1214,9 @@ export async function probeProviderLiveConnection(provider: HubProviderRow): Pro
   const timer = setTimeout(() => controller.abort(), 10_000);
   try {
     const response = await fetch(url, {
-      method: 'GET',
+      method,
       headers,
+      body,
       signal: controller.signal,
     });
     const latencyMs = Date.now() - startedAt;

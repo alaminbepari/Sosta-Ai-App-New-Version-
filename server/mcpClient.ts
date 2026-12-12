@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
+import fs from 'node:fs';
 import net from 'node:net';
+import path from 'node:path';
 import type { McpConnectorType, McpToolSummary } from '../shared/types';
 import { runLiveWebSearch, runSafeFetchUrl } from './agentTools';
 
@@ -40,13 +42,52 @@ export interface DynamicMcpToolBinding {
   ) => Promise<{ ok: boolean; output: string; detail?: string }>;
 }
 
-const SECRET_SEED =
-  process.env.MCP_SECRET_KEY ||
-  process.env.SESSION_SECRET ||
-  process.env.GEMINI_API_KEY ||
-  'sostaai-mcp-local-vault-key-v1';
+function resolvePrimaryAesKey(): Buffer {
+  const envSeed = (process.env.MCP_SECRET_KEY || process.env.SESSION_SECRET || '').trim();
+  if (envSeed) {
+    return crypto.createHash('sha256').update(envSeed).digest();
+  }
+  // Persist an auto-generated per-instance 256-bit vault key (mode 0600) instead of coupling to
+  // GEMINI_API_KEY or a hardcoded key committed in source code.
+  const dbPath = path.resolve(process.cwd(), process.env.DATABASE_PATH || './data/zelora.db');
+  const keyFilePath = path.join(path.dirname(dbPath), '.mcp-vault.key');
+  try {
+    fs.mkdirSync(path.dirname(keyFilePath), { recursive: true });
+    if (fs.existsSync(keyFilePath)) {
+      const existing = fs.readFileSync(keyFilePath, 'utf8').trim();
+      if (/^[a-f0-9]{64}$/i.test(existing)) {
+        return Buffer.from(existing, 'hex');
+      }
+    }
+    const generated = crypto.randomBytes(32);
+    fs.writeFileSync(keyFilePath, generated.toString('hex'), { encoding: 'utf8', mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32);
+  }
+}
 
-const AES_KEY = crypto.createHash('sha256').update(SECRET_SEED).digest();
+const AES_KEY = resolvePrimaryAesKey();
+
+function getLegacyFallbackAesKeys(): Buffer[] {
+  const keys: Buffer[] = [];
+  const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (geminiKey) {
+    keys.push(crypto.createHash('sha256').update(geminiKey).digest());
+  }
+  keys.push(crypto.createHash('sha256').update('sostaai-mcp-local-vault-key-v1').digest());
+  return keys;
+}
+
+function tryDecryptWithKey(key: Buffer, iv: Buffer, tag: Buffer, data: Buffer): string | null {
+  try {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+  } catch {
+    return null;
+  }
+}
 
 export function encryptMcpSecret(plaintext: string): string {
   const trimmed = plaintext.trim();
@@ -62,16 +103,18 @@ export function decryptMcpSecret(encoded: string): string {
   if (!encoded || !encoded.startsWith('v1:')) return '';
   const parts = encoded.split(':');
   if (parts.length !== 4) return '';
-  try {
-    const iv = Buffer.from(parts[1], 'base64');
-    const tag = Buffer.from(parts[2], 'base64');
-    const data = Buffer.from(parts[3], 'base64');
-    const decipher = crypto.createDecipheriv('aes-256-gcm', AES_KEY, iv);
-    decipher.setAuthTag(tag);
-    return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
-  } catch {
-    return '';
+  const iv = Buffer.from(parts[1], 'base64');
+  const tag = Buffer.from(parts[2], 'base64');
+  const data = Buffer.from(parts[3], 'base64');
+
+  const primary = tryDecryptWithKey(AES_KEY, iv, tag, data);
+  if (primary !== null) return primary;
+
+  for (const legacyKey of getLegacyFallbackAesKeys()) {
+    const legacy = tryDecryptWithKey(legacyKey, iv, tag, data);
+    if (legacy !== null) return legacy;
   }
+  return '';
 }
 
 export function sanitizeMcpSlug(raw: string): string {

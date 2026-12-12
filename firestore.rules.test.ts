@@ -22,9 +22,10 @@ test('Every blueprint collection has an explicit match block in Firestore rules'
   const paths = Object.keys(blueprint.firestore);
   assert.ok(paths.length >= 6);
   for (const collectionPath of paths) {
-    const segment = collectionPath.split('/').slice(-2).join('/');
+    const normalized = collectionPath.replace(/^\/+/, '');
+    const segment = normalized.split('/').slice(-2).join('/');
     assert.ok(
-      rulesText.includes(`match /${segment}`),
+      rulesText.includes(`match /${segment}`) || rulesText.includes(`match /${normalized}`),
       `Missing match block for blueprint path ${collectionPath} (segment /${segment})`
     );
   }
@@ -60,3 +61,9 @@ test('Dirty Dozen Guard #8 & #11: Strict server timestamps and immutable message
   const updateFalseCount = (rulesText.match(/allow update:\s*if false;/g) || []).length;
   assert.ok(updateFalseCount >= 3, 'Expected admins, messages, and imageHistory to disallow updates');
 });
+
+test('Bootstrapped Firestore admin email matches project owner and excludes stale emails', () => {
+  assert.ok(rulesText.includes("request.auth.token.email == 'alaminislambepari7@gmail.com'"));
+  assert.ok(!rulesText.includes('shuvoniloy7@gmail.com'));
+});
+

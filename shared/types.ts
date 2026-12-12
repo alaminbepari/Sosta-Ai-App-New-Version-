@@ -16,6 +16,7 @@ export type ImageResolution = '1K' | '2K' | '4K';
 export type ProviderSlug =
   | 'google'
   | 'openrouter'
+  | 'freemodel'
   | 'openai'
   | 'anthropic'
   | 'deepseek'

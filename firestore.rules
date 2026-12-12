@@ -2,20 +2,12 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Global default-deny safety net
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // -------------------------------------------------------------------------
-    // Phase 3: Global Hardened Primitives
-    // -------------------------------------------------------------------------
-    function isSignedIn() {
-      return request.auth != null;
-    }
-
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return request.auth != null && request.auth.token.email_verified == true;
     }
 
     function isValidId(id) {
@@ -26,501 +18,215 @@ service cloud.firestore {
       return request.resource.data;
     }
 
-    function existing() {
-      return resource.data;
-    }
-
-    function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
-    }
-
     function isVerifiedOwner(userId) {
       return isVerifiedUser() && request.auth.uid == userId;
     }
 
     function isAdmin() {
       return isVerifiedUser() && (
-        request.auth.token.email == 'shuvoniloy7@gmail.com' ||
+        request.auth.token.email == 'alaminislambepari7@gmail.com' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
 
-    // -------------------------------------------------------------------------
-    // Pillar 2: Standalone Validation Blueprints
-    // -------------------------------------------------------------------------
-    function isValidUserProfile(data, userId) {
-      return data.keys().hasAll([
-          'uid', 'email', 'displayName', 'defaultModelId', 'theme', 'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'uid', 'email', 'displayName', 'photoURL', 'defaultModelId', 'theme',
-          'creditsBalance', 'planId', 'planName', 'billingCycle', 'createdAt', 'updatedAt'
-        ])
-        && isValidId(data.uid)
-        && data.uid == userId
-        && data.uid == request.auth.uid
-        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
-        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
-        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1024))
-        && data.defaultModelId is string && data.defaultModelId.size() >= 1 && data.defaultModelId.size() <= 100
-        && data.defaultModelId.matches('^[a-zA-Z0-9_\\-]+$')
-        && data.theme is string && data.theme in ['light', 'dark']
-        && (!('creditsBalance' in data) || (data.creditsBalance is number && data.creditsBalance >= 0 && data.creditsBalance <= 100000000))
-        && (!('planId' in data) || (data.planId is string && data.planId.size() <= 100))
-        && (!('planName' in data) || (data.planName is string && data.planName.size() <= 100))
-        && (!('billingCycle' in data) || (data.billingCycle is string && data.billingCycle in ['monthly', 'yearly']))
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidAdminRecord(data, adminId) {
-      return data.keys().hasAll(['uid', 'email', 'createdAt'])
-        && data.keys().hasOnly(['uid', 'email', 'createdAt'])
-        && isValidId(data.uid)
-        && data.uid == adminId
-        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
-        && data.createdAt is timestamp;
-    }
-
-    function isValidAppConfig(data) {
-      return data.keys().hasAll(['siteName', 'tagline', 'supportEmail', 'updatedAt'])
-        && data.keys().hasOnly([
-          'siteName', 'tagline', 'supportEmail', 'allowRegistration',
-          'defaultFreeCredits', 'modelCount', 'planCount', 'updatedBy', 'updatedAt'
-        ])
-        && data.siteName is string && data.siteName.size() >= 1 && data.siteName.size() <= 80
-        && data.tagline is string && data.tagline.size() <= 200
-        && data.supportEmail is string && data.supportEmail.size() >= 3 && data.supportEmail.size() <= 254
-        && (!('allowRegistration' in data) || data.allowRegistration is bool)
-        && (!('defaultFreeCredits' in data) || (data.defaultFreeCredits is number && data.defaultFreeCredits >= 0 && data.defaultFreeCredits <= 1000000))
-        && (!('modelCount' in data) || (data.modelCount is number && data.modelCount >= 0 && data.modelCount <= 5000))
-        && (!('planCount' in data) || (data.planCount is number && data.planCount >= 0 && data.planCount <= 100))
-        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 254))
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidPaymentConfig(data) {
-      return data.keys().hasAll([
-          'enabled', 'bkashEnabled', 'bkashNumber', 'bkashAccountType',
-          'nagadEnabled', 'nagadNumber', 'nagadAccountType', 'bdtRate', 'instructions', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'enabled', 'bkashEnabled', 'bkashNumber', 'bkashAccountType',
-          'nagadEnabled', 'nagadNumber', 'nagadAccountType', 'bdtRate', 'instructions',
-          'stripeEnabled', 'sslcommerzEnabled', 'bkashTokenizedEnabled', 'updatedBy', 'updatedAt'
-        ])
-        && data.enabled is bool
-        && data.bkashEnabled is bool
-        && data.bkashNumber is string && data.bkashNumber.size() <= 20
-        && data.bkashAccountType is string && data.bkashAccountType in ['personal', 'merchant', 'agent']
-        && data.nagadEnabled is bool
-        && data.nagadNumber is string && data.nagadNumber.size() <= 20
-        && data.nagadAccountType is string && data.nagadAccountType in ['personal', 'merchant', 'agent']
-        && data.bdtRate is number && data.bdtRate >= 50 && data.bdtRate <= 500
-        && data.instructions is string && data.instructions.size() <= 600
-        && (!('stripeEnabled' in data) || data.stripeEnabled is bool)
-        && (!('sslcommerzEnabled' in data) || data.sslcommerzEnabled is bool)
-        && (!('bkashTokenizedEnabled' in data) || data.bkashTokenizedEnabled is bool)
-        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 254))
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidProject(data, userId, projectId) {
-      return data.keys().hasAll(['id', 'userId', 'name', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'userId', 'name', 'createdAt', 'updatedAt'])
-        && isValidId(data.id)
-        && data.id == projectId
-        && isValidId(data.userId)
-        && data.userId == userId
-        && data.userId == request.auth.uid
-        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidConversation(data, userId, conversationId) {
-      return data.keys().hasAll([
-          'id', 'userId', 'projectId', 'title', 'mode', 'modelId', 'isSaved', 'isPinned', 'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'id', 'userId', 'projectId', 'title', 'mode', 'modelId', 'isSaved', 'isPinned', 'createdAt', 'updatedAt'
-        ])
-        && isValidId(data.id)
-        && data.id == conversationId
-        && isValidId(data.userId)
-        && data.userId == userId
-        && data.userId == request.auth.uid
-        && data.projectId is string && data.projectId.size() <= 128
-        && (data.projectId == '' || isValidId(data.projectId))
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
-        && data.mode is string && data.mode in ['chat', 'writing', 'coding', 'file']
-        && data.modelId is string && data.modelId.size() >= 1 && data.modelId.size() <= 100
-        && data.modelId.matches('^[a-zA-Z0-9_\\-]+$')
-        && data.isSaved is bool
-        && data.isPinned is bool
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidMessage(data, userId, conversationId, messageId) {
-      return data.keys().hasAll([
-          'id', 'conversationId', 'userId', 'role', 'content', 'modelId',
-          'inputTokens', 'outputTokens', 'creditsCharged', 'createdAt'
-        ])
-        && data.keys().hasOnly([
-          'id', 'conversationId', 'userId', 'role', 'content', 'modelId',
-          'inputTokens', 'outputTokens', 'creditsCharged', 'createdAt'
-        ])
-        && isValidId(data.id)
-        && data.id == messageId
-        && isValidId(data.conversationId)
-        && data.conversationId == conversationId
-        && isValidId(data.userId)
-        && data.userId == userId
-        && data.userId == request.auth.uid
-        && data.role is string && data.role in ['user', 'assistant']
-        && data.content is string && data.content.size() >= 1 && data.content.size() <= 100000
-        && data.modelId is string && data.modelId.size() <= 100
-        && data.inputTokens is number && data.inputTokens >= 0 && data.inputTokens <= 2000000
-        && data.outputTokens is number && data.outputTokens >= 0 && data.outputTokens <= 2000000
-        && data.creditsCharged is number && data.creditsCharged >= 0 && data.creditsCharged <= 1000000
-        && data.createdAt is timestamp;
-    }
-
-    function isValidImageHistory(data, userId, itemId) {
-      return data.keys().hasAll([
-          'id', 'userId', 'prompt', 'revisedPrompt', 'modelId', 'aspectRatio', 'imageSize', 'creditsUsed', 'createdAt'
-        ])
-        && data.keys().hasOnly([
-          'id', 'userId', 'prompt', 'revisedPrompt', 'modelId', 'aspectRatio', 'imageSize', 'creditsUsed', 'createdAt'
-        ])
-        && isValidId(data.id)
-        && data.id == itemId
-        && isValidId(data.userId)
-        && data.userId == userId
-        && data.userId == request.auth.uid
-        && data.prompt is string && data.prompt.size() >= 1 && data.prompt.size() <= 4000
-        && data.revisedPrompt is string && data.revisedPrompt.size() <= 4000
-        && data.modelId is string && data.modelId.size() >= 1 && data.modelId.size() <= 100
-        && data.modelId.matches('^[a-zA-Z0-9_\\-]+$')
-        && data.aspectRatio is string && data.aspectRatio in ['1:1', '16:9', '9:16', '4:3', '3:4', '4:1', '1:4', '8:1', '1:8']
-        && data.imageSize is string && data.imageSize in ['1K', '2K', '4K']
-        && data.creditsUsed is number && data.creditsUsed >= 0 && data.creditsUsed <= 100000
-        && data.createdAt is timestamp;
-    }
-
-    function isValidVideoHistory(data, userId, itemId) {
-      return data.keys().hasAll([
-          'id', 'userId', 'prompt', 'modelId', 'aspectRatio', 'duration', 'resolution', 'interactionId', 'creditsUsed', 'createdAt'
-        ])
-        && data.keys().hasOnly([
-          'id', 'userId', 'prompt', 'modelId', 'aspectRatio', 'duration', 'resolution', 'interactionId', 'creditsUsed', 'createdAt'
-        ])
-        && isValidId(data.id)
-        && data.id == itemId
-        && isValidId(data.userId)
-        && data.userId == userId
-        && data.userId == request.auth.uid
-        && data.prompt is string && data.prompt.size() >= 1 && data.prompt.size() <= 4000
-        && data.modelId is string && data.modelId.size() >= 1 && data.modelId.size() <= 100
-        && data.modelId.matches('^[a-zA-Z0-9_\\-]+$')
-        && data.aspectRatio is string && data.aspectRatio in ['16:9', '9:16']
-        && data.duration is string && data.duration in ['5s', '8s', '10s', '15s']
-        && data.resolution is string && data.resolution in ['360p', '720p', '1080p']
-        && data.interactionId is string && data.interactionId.size() <= 200
-        && data.creditsUsed is number && data.creditsUsed >= 0 && data.creditsUsed <= 100000
-        && data.createdAt is timestamp;
-    }
-
-    function isValidUsageLog(data, userId, logId) {
-      return data.keys().hasAll([
-          'id', 'userId', 'modelId', 'mode', 'inputTokens', 'outputTokens', 'creditsCharged', 'createdAt'
-        ])
-        && data.keys().hasOnly([
-          'id', 'userId', 'modelId', 'mode', 'inputTokens', 'outputTokens', 'creditsCharged', 'createdAt'
-        ])
-        && isValidId(data.id)
-        && data.id == logId
-        && isValidId(data.userId)
-        && data.userId == userId
-        && data.userId == request.auth.uid
-        && data.modelId is string && data.modelId.size() >= 1 && data.modelId.size() <= 100
-        && data.mode is string && data.mode in ['chat', 'writing', 'coding', 'file', 'image', 'video']
-        && data.inputTokens is number && data.inputTokens >= 0 && data.inputTokens <= 2000000
-        && data.outputTokens is number && data.outputTokens >= 0 && data.outputTokens <= 2000000
-        && data.creditsCharged is number && data.creditsCharged >= 0 && data.creditsCharged <= 1000000
-        && data.createdAt is timestamp;
-    }
-
-    // -------------------------------------------------------------------------
-    // Collection Rules
-    // -------------------------------------------------------------------------
     match /admins/{adminId} {
-      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow get: if isValidId(adminId) && ((request.auth != null && request.auth.uid == adminId) || isAdmin());
       allow list: if isAdmin();
       allow create: if isValidId(adminId)
         && isAdmin()
-        && isValidAdminRecord(incoming(), adminId)
+        && request.resource.data.keys().hasOnly(['uid', 'email', 'createdAt'])
+        && request.resource.data.uid == adminId
+        && request.resource.data.email is string && request.resource.data.email.size() <= 254
         && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isValidId(adminId) && isAdmin();
     }
 
-    // Public branding/catalog/payment summary readable by clients; strictly admin-writable
     match /appConfig/{docId} {
-      allow get: if isValidId(docId) && docId in ['settings', 'catalog', 'payments'];
+      allow get: if docId in ['settings', 'catalog', 'payments'];
       allow list: if false;
-      allow create: if isValidId(docId)
+      allow create: if docId in ['settings', 'catalog', 'payments']
+        && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow update: if docId in ['settings', 'catalog', 'payments']
         && isAdmin()
         && incoming().updatedAt == request.time
-        && (
-          (docId in ['settings', 'catalog'] && isValidAppConfig(incoming())) ||
-          (docId == 'payments' && isValidPaymentConfig(incoming()))
-        );
-      allow update: if isValidId(docId)
-        && isAdmin()
-        && incoming().updatedAt == request.time
-        && (
-          (
-            docId in ['settings', 'catalog']
-            && isValidAppConfig(incoming())
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'siteName', 'tagline', 'supportEmail', 'allowRegistration',
-              'defaultFreeCredits', 'modelCount', 'planCount', 'updatedBy', 'updatedAt'
-            ])
-          ) || (
-            docId == 'payments'
-            && isValidPaymentConfig(incoming())
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'enabled', 'bkashEnabled', 'bkashNumber', 'bkashAccountType',
-              'nagadEnabled', 'nagadNumber', 'nagadAccountType', 'bdtRate', 'instructions',
-              'stripeEnabled', 'sslcommerzEnabled', 'bkashTokenizedEnabled', 'updatedBy', 'updatedAt'
-            ])
-          )
-        );
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'siteName', 'tagline', 'supportEmail', 'allowRegistration',
+          'defaultFreeCredits', 'modelCount', 'planCount',
+          'enabled', 'bkashEnabled', 'bkashNumber', 'bkashAccountType',
+          'nagadEnabled', 'nagadNumber', 'nagadAccountType', 'bdtRate', 'instructions',
+          'stripeEnabled', 'sslcommerzEnabled', 'bkashTokenizedEnabled', 'updatedBy', 'updatedAt'
+        ]);
       allow delete: if false;
     }
 
     match /users/{userId} {
-      // Pillar 6: PII strictly isolated to owner or verified admin
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin();
+      function isValidUserProfile(data) {
+        return data.keys().hasOnly([
+            'uid', 'email', 'displayName', 'photoURL', 'defaultModelId', 'theme',
+            'creditsBalance', 'planId', 'planName', 'billingCycle', 'createdAt', 'updatedAt'
+          ])
+          && data.uid == userId
+          && data.email is string && data.email.size() <= 254
+          && data.displayName is string && data.displayName.size() <= 100
+          && data.defaultModelId is string && data.defaultModelId.size() <= 100
+          && data.theme in ['light', 'dark'];
+      }
 
+      allow get: if isValidId(userId) && ((request.auth != null && request.auth.uid == userId) || isAdmin());
+      allow list: if isAdmin();
       allow create: if isVerifiedOwner(userId)
         && isValidId(userId)
-        && isValidUserProfile(incoming(), userId)
+        && isValidUserProfile(request.resource.data)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
           isAdmin() || (
-            !('creditsBalance' in incoming())
-            && !('planId' in incoming())
-            && !('planName' in incoming())
-            && !('billingCycle' in incoming())
+            !('creditsBalance' in request.resource.data)
+            && !('planId' in request.resource.data)
+            && !('planName' in request.resource.data)
+            && !('billingCycle' in request.resource.data)
           )
         );
-
       allow update: if isVerifiedUser()
         && isValidId(userId)
-        && isValidUserProfile(incoming(), userId)
+        && isValidUserProfile(request.resource.data)
         && (
-          isAdmin() ||
-          (
-            isOwner(userId)
-            && incoming().uid == existing().uid
-            && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly([
+          isAdmin() || (
+            request.auth.uid == userId
+            && request.resource.data.uid == resource.data.uid
+            && request.resource.data.createdAt == resource.data.createdAt
+            && request.resource.data.updatedAt == request.time
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
               'displayName', 'photoURL', 'defaultModelId', 'theme', 'email', 'updatedAt'
             ])
           )
         );
-
       allow delete: if isValidId(userId) && (isVerifiedOwner(userId) || isAdmin());
+    }
 
-      // Projects Subcollection (Master Gate checks parent user doc)
-      match /projects/{projectId} {
-        allow get: if isValidId(userId)
-          && isValidId(projectId)
-          && (isOwner(userId) || isAdmin())
-          && exists(/databases/$(database)/documents/users/$(userId));
-
-        allow list: if isVerifiedOwner(userId)
-          && resource.data.userId == request.auth.uid;
-
-        allow create: if isVerifiedOwner(userId)
-          && isValidId(userId)
-          && isValidId(projectId)
-          && isValidProject(incoming(), userId, projectId)
-          && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time
-          && exists(/databases/$(database)/documents/users/$(userId));
-
-        allow update: if isVerifiedUser()
-          && isValidId(userId)
-          && isValidId(projectId)
-          && isValidProject(incoming(), userId, projectId)
-          && exists(/databases/$(database)/documents/users/$(userId))
-          && (
-            isAdmin() ||
-            (
-              isOwner(userId)
-              && incoming().id == existing().id
-              && incoming().userId == existing().userId
-              && incoming().createdAt == existing().createdAt
-              && incoming().updatedAt == request.time
-              && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt'])
-            )
-          );
-
-        allow delete: if isValidId(userId)
-          && isValidId(projectId)
-          && (isVerifiedOwner(userId) || isAdmin())
-          && exists(/databases/$(database)/documents/users/$(userId));
+    match /users/{userId}/projects/{projectId} {
+      function isValidProject(data) {
+        return data.keys().hasOnly(['id', 'userId', 'name', 'createdAt', 'updatedAt'])
+          && data.id == projectId && data.userId == userId
+          && data.name is string && data.name.size() >= 1 && data.name.size() <= 80;
       }
 
-      // Conversations Subcollection (Master Gate checks parent user doc)
-      match /conversations/{conversationId} {
-        allow get: if isValidId(userId)
-          && isValidId(conversationId)
-          && (isOwner(userId) || isAdmin())
-          && exists(/databases/$(database)/documents/users/$(userId));
+      allow get: if isValidId(projectId) && ((request.auth != null && request.auth.uid == userId) || isAdmin());
+      allow list: if isVerifiedOwner(userId) && resource.data.userId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(projectId)
+        && isValidProject(request.resource.data)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(projectId)
+        && isValidProject(request.resource.data)
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'updatedAt']);
+      allow delete: if isValidId(projectId) && (isVerifiedOwner(userId) || isAdmin());
+    }
 
-        allow list: if isVerifiedOwner(userId)
-          && resource.data.userId == request.auth.uid;
-
-        allow create: if isVerifiedOwner(userId)
-          && isValidId(userId)
-          && isValidId(conversationId)
-          && isValidConversation(incoming(), userId, conversationId)
-          && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time
-          && exists(/databases/$(database)/documents/users/$(userId));
-
-        allow update: if isVerifiedUser()
-          && isValidId(userId)
-          && isValidId(conversationId)
-          && isValidConversation(incoming(), userId, conversationId)
-          && exists(/databases/$(database)/documents/users/$(userId))
-          && (
-            isAdmin() ||
-            (
-              isOwner(userId)
-              && incoming().id == existing().id
-              && incoming().userId == existing().userId
-              && incoming().createdAt == existing().createdAt
-              && incoming().updatedAt == request.time
-              && incoming().diff(existing()).affectedKeys().hasOnly([
-                'title', 'projectId', 'modelId', 'isSaved', 'isPinned', 'updatedAt'
-              ])
-            )
-          );
-
-        allow delete: if isValidId(userId)
-          && isValidId(conversationId)
-          && (isVerifiedOwner(userId) || isAdmin())
-          && exists(/databases/$(database)/documents/users/$(userId));
-
-        // Messages Subcollection (Master Gate checks parent conversation ownership)
-        match /messages/{messageId} {
-          allow get: if isValidId(userId)
-            && isValidId(conversationId)
-            && isValidId(messageId)
-            && (isOwner(userId) || isAdmin())
-            && get(/databases/$(database)/documents/users/$(userId)/conversations/$(conversationId)).data.userId == userId;
-
-          allow list: if isVerifiedOwner(userId)
-            && resource.data.userId == request.auth.uid
-            && resource.data.conversationId == conversationId;
-
-          allow create: if isVerifiedOwner(userId)
-            && isValidId(userId)
-            && isValidId(conversationId)
-            && isValidId(messageId)
-            && isValidMessage(incoming(), userId, conversationId, messageId)
-            && incoming().createdAt == request.time
-            && get(/databases/$(database)/documents/users/$(userId)/conversations/$(conversationId)).data.userId == request.auth.uid;
-
-          allow update: if false;
-
-          allow delete: if isValidId(userId)
-            && isValidId(conversationId)
-            && isValidId(messageId)
-            && (isVerifiedOwner(userId) || isAdmin())
-            && get(/databases/$(database)/documents/users/$(userId)/conversations/$(conversationId)).data.userId == userId;
-        }
+    match /users/{userId}/conversations/{conversationId} {
+      function isValidConversation(data) {
+        return data.keys().hasOnly([
+            'id', 'userId', 'projectId', 'title', 'mode', 'modelId', 'isSaved', 'isPinned', 'createdAt', 'updatedAt'
+          ])
+          && data.id == conversationId && data.userId == userId
+          && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+          && data.mode in ['chat', 'writing', 'coding', 'file']
+          && data.isSaved is bool && data.isPinned is bool;
       }
 
-      // Image Generation Prompt History Subcollection (lightweight metadata only)
-      match /imageHistory/{itemId} {
-        allow get: if isValidId(userId)
-          && isValidId(itemId)
-          && (isOwner(userId) || isAdmin())
-          && exists(/databases/$(database)/documents/users/$(userId));
+      allow get: if isValidId(conversationId) && ((request.auth != null && request.auth.uid == userId) || isAdmin());
+      allow list: if isVerifiedOwner(userId) && resource.data.userId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(conversationId)
+        && isValidConversation(request.resource.data)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(conversationId)
+        && isValidConversation(request.resource.data)
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'title', 'projectId', 'modelId', 'isSaved', 'isPinned', 'updatedAt'
+        ]);
+      allow delete: if isValidId(conversationId) && (isVerifiedOwner(userId) || isAdmin());
+    }
 
-        allow list: if isVerifiedOwner(userId)
-          && resource.data.userId == request.auth.uid;
-
-        allow create: if isVerifiedOwner(userId)
-          && isValidId(userId)
-          && isValidId(itemId)
-          && isValidImageHistory(incoming(), userId, itemId)
-          && incoming().createdAt == request.time
-          && exists(/databases/$(database)/documents/users/$(userId));
-
-        allow update: if false;
-
-        allow delete: if isValidId(userId)
-          && isValidId(itemId)
-          && (isVerifiedOwner(userId) || isAdmin())
-          && exists(/databases/$(database)/documents/users/$(userId));
+    match /users/{userId}/conversations/{conversationId}/messages/{messageId} {
+      function isValidMessage(data) {
+        return data.keys().hasOnly([
+            'id', 'conversationId', 'userId', 'role', 'content', 'modelId',
+            'inputTokens', 'outputTokens', 'creditsCharged', 'createdAt'
+          ])
+          && data.id == messageId && data.conversationId == conversationId && data.userId == userId
+          && data.role in ['user', 'assistant']
+          && data.content is string && data.content.size() >= 1 && data.content.size() <= 100000;
       }
 
-      // Video Generation Prompt History Subcollection (lightweight metadata only)
-      match /videoHistory/{itemId} {
-        allow get: if isValidId(userId)
-          && isValidId(itemId)
-          && (isOwner(userId) || isAdmin())
-          && exists(/databases/$(database)/documents/users/$(userId));
+      allow get: if isValidId(messageId) && ((request.auth != null && request.auth.uid == userId) || isAdmin());
+      allow list: if isVerifiedOwner(userId)
+        && resource.data.userId == request.auth.uid
+        && resource.data.conversationId == conversationId;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(messageId)
+        && isValidMessage(request.resource.data)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(messageId) && (isVerifiedOwner(userId) || isAdmin());
+    }
 
-        allow list: if isVerifiedOwner(userId)
-          && resource.data.userId == request.auth.uid;
-
-        allow create: if isVerifiedOwner(userId)
-          && isValidId(userId)
-          && isValidId(itemId)
-          && isValidVideoHistory(incoming(), userId, itemId)
-          && incoming().createdAt == request.time
-          && exists(/databases/$(database)/documents/users/$(userId));
-
-        allow update: if false;
-
-        allow delete: if isValidId(userId)
-          && isValidId(itemId)
-          && (isVerifiedOwner(userId) || isAdmin())
-          && exists(/databases/$(database)/documents/users/$(userId));
+    match /users/{userId}/imageHistory/{itemId} {
+      function isValidImageHistory(data) {
+        return data.keys().hasOnly([
+            'id', 'userId', 'prompt', 'revisedPrompt', 'modelId', 'aspectRatio', 'imageSize', 'creditsUsed', 'createdAt'
+          ])
+          && data.id == itemId && data.userId == userId
+          && data.prompt is string && data.prompt.size() >= 1 && data.prompt.size() <= 4000;
       }
 
-      // Append-Only User Usage Logs Subcollection
-      match /usageLogs/{logId} {
-        allow get: if isValidId(userId)
-          && isValidId(logId)
-          && (isOwner(userId) || isAdmin())
-          && exists(/databases/$(database)/documents/users/$(userId));
+      allow get: if isValidId(itemId) && ((request.auth != null && request.auth.uid == userId) || isAdmin());
+      allow list: if isVerifiedOwner(userId) && resource.data.userId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(itemId)
+        && isValidImageHistory(request.resource.data)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(itemId) && (isVerifiedOwner(userId) || isAdmin());
+    }
 
-        allow list: if isVerifiedOwner(userId)
-          && resource.data.userId == request.auth.uid;
+    match /users/{userId}/videoHistory/{itemId} {
+      allow get: if isValidId(itemId) && ((request.auth != null && request.auth.uid == userId) || isAdmin());
+      allow list: if isVerifiedOwner(userId) && resource.data.userId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(itemId)
+        && request.resource.data.keys().hasOnly([
+          'id', 'userId', 'prompt', 'modelId', 'aspectRatio', 'duration', 'resolution', 'interactionId', 'creditsUsed', 'createdAt'
+        ])
+        && request.resource.data.id == itemId && request.resource.data.userId == userId
+        && request.resource.data.prompt is string && request.resource.data.prompt.size() <= 4000
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(itemId) && (isVerifiedOwner(userId) || isAdmin());
+    }
 
-        allow create: if isVerifiedOwner(userId)
-          && isValidId(userId)
-          && isValidId(logId)
-          && isValidUsageLog(incoming(), userId, logId)
-          && incoming().createdAt == request.time
-          && exists(/databases/$(database)/documents/users/$(userId));
-
-        allow update: if false;
-        allow delete: if false;
-      }
+    match /users/{userId}/usageLogs/{logId} {
+      allow get: if isValidId(logId) && ((request.auth != null && request.auth.uid == userId) || isAdmin());
+      allow list: if isVerifiedOwner(userId) && resource.data.userId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(logId)
+        && request.resource.data.keys().hasOnly([
+          'id', 'userId', 'modelId', 'mode', 'inputTokens', 'outputTokens', 'creditsCharged', 'createdAt'
+        ])
+        && request.resource.data.id == logId && request.resource.data.userId == userId
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
     }
   }
 }

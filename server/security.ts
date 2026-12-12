@@ -235,24 +235,41 @@ export function verifySameOriginMutation(req: Request, res: Response, next: Next
   }
 
   const origin = req.headers.origin;
-  if (!origin) {
-    next();
+  let candidateOrigin = typeof origin === 'string' ? origin.trim() : '';
+  if (!candidateOrigin && typeof req.headers.referer === 'string' && req.headers.referer.trim()) {
+    try {
+      candidateOrigin = new URL(req.headers.referer.trim()).origin;
+    } catch {
+      res.status(403).json({ error: 'Malformed request referer blocked by security policy.' });
+      return;
+    }
+  }
+
+  if (candidateOrigin) {
+    const allowed = isAllowedSameOrigin({
+      origin: candidateOrigin,
+      hostHeader: String(req.headers.host || ''),
+      forwardedHost: String(req.headers['x-forwarded-host'] || ''),
+      appUrl: process.env.APP_URL,
+    });
+
+    if (allowed) {
+      next();
+      return;
+    }
+
+    res.status(403).json({ error: 'Cross-origin request blocked by security policy.' });
     return;
   }
 
-  const allowed = isAllowedSameOrigin({
-    origin: String(origin),
-    hostHeader: String(req.headers.host || ''),
-    forwardedHost: String(req.headers['x-forwarded-host'] || ''),
-    appUrl: process.env.APP_URL,
-  });
-
-  if (allowed) {
-    next();
+  // Only when neither Origin nor Referer is sent, block explicit cross-site Fetch Metadata
+  const secFetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+  if (secFetchSite === 'cross-site') {
+    res.status(403).json({ error: 'Cross-site request blocked by security policy.' });
     return;
   }
 
-  res.status(403).json({ error: 'Cross-origin request blocked by security policy.' });
+  next();
 }
 
 export function extractBearerToken(req: Request): string | null {

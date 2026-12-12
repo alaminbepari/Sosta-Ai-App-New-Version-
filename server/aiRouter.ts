@@ -1,4 +1,4 @@
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import type { AgentToolName } from '../shared/agentPipeline';
 import type { AgentToolDefinition } from './agentTools';
 import type {
@@ -55,6 +55,13 @@ const PROVIDER_ENV_ALIASES: Record<string, string[]> = {
     'OPENROUTER_KEY',
     'OPENROUTER',
   ],
+  FREEMODEL_API_KEY: [
+    'FREEMODEL_API_KEY',
+    'FREE_MODEL_API_KEY',
+    'FREEMODEL_KEY',
+    'FREEMODEL_IN_API_KEY',
+    'FREEMODEL',
+  ],
   GEMINI_API_KEY: [
     'GEMINI_API_KEY',
     'GOOGLE_API_KEY',
@@ -89,6 +96,119 @@ const PROVIDER_ENV_ALIASES: Record<string, string[]> = {
   TOGETHER_API_KEY: ['TOGETHER_API_KEY', 'TOGETHER_KEY'],
   PERPLEXITY_API_KEY: ['PERPLEXITY_API_KEY', 'PPLX_API_KEY'],
 };
+
+export const FREEMODEL_BASE_URL = 'https://freemodel.in/v1';
+
+const FREEMODEL_EXACT_LIVE_IDS = new Set([
+  'gpt-6-luna',
+  'gpt-6.1-terra',
+  'gpt-6.2-sol',
+  'gpt-6.2-astra',
+  'gpt-5.6-terra',
+  'claude-haiku-5.5',
+  'claude-sonnet-5-5',
+  'claude-sonnet-5',
+  'claude-opus-5-5',
+  'gemini-4-hydrogen',
+  'gemini-4-argon',
+  'gemini-4-carbon',
+  'grok-4.6',
+  'grok-4.7',
+  'grok-4.5',
+  'deepseek-v4.1-flash-1017',
+  'deepseek-v4-pro',
+  'deepseek-v4-flash',
+  'deepseek-v4-flash-vision-exp',
+  'kimi-k3',
+  'kimi-k3.1-pro',
+  'qwen4-max',
+  'qwen3.8-flash',
+  'glm-5.3',
+  'glm-5.3-flash',
+  'glm-5.4',
+  'minimax-m3.1-flash',
+  'mimo-v2.6-flash',
+]);
+
+/**
+ * Maps OpenRouter / vendor-prefixed model keys to active FreeModel (freemodel.in) model IDs.
+ */
+export function mapModelKeyToFreeModel(modelKey: string): string {
+  const cleaned = modelKey.trim().replace(/:(free|extended|nitro|floor)$/i, '');
+  if (!cleaned) return 'gpt-6-luna';
+  const lower = cleaned.toLowerCase();
+
+  if (FREEMODEL_EXACT_LIVE_IDS.has(lower)) {
+    return lower;
+  }
+
+  const unprefixed = lower.includes('/') ? lower.slice(lower.indexOf('/') + 1) : lower;
+  if (FREEMODEL_EXACT_LIVE_IDS.has(unprefixed)) {
+    return unprefixed;
+  }
+
+  // OpenAI / ChatGPT family
+  if (lower.startsWith('openai/') || unprefixed.startsWith('gpt-')) {
+    if (unprefixed.startsWith('gpt-6.2-astra')) return 'gpt-6.2-astra';
+    if (unprefixed.startsWith('gpt-6.2-sol')) return 'gpt-6.2-sol';
+    if (unprefixed.startsWith('gpt-6.1-terra')) return 'gpt-6.1-terra';
+    if (unprefixed.startsWith('gpt-5.6')) return 'gpt-5.6-terra';
+    return 'gpt-6-luna';
+  }
+
+  // Anthropic / Claude family (FreeModel uses hyphenated 5-5 for Sonnet/Opus)
+  if (lower.startsWith('anthropic/') || unprefixed.startsWith('claude-')) {
+    if (unprefixed.includes('haiku')) return 'claude-haiku-5.5';
+    if (unprefixed.includes('opus') || unprefixed.includes('fable') || unprefixed.includes('mythos')) {
+      return 'claude-opus-5-5';
+    }
+    if (unprefixed === 'claude-sonnet-5') return 'claude-sonnet-5';
+    return 'claude-sonnet-5-5';
+  }
+
+  // Google / Gemini family
+  if (lower.startsWith('google/') || unprefixed.startsWith('gemini-')) {
+    if (unprefixed.includes('carbon')) return 'gemini-4-carbon';
+    if (unprefixed.includes('argon') || unprefixed.includes('neon') || unprefixed.includes('pro')) {
+      return 'gemini-4-argon';
+    }
+    return 'gemini-4-hydrogen';
+  }
+
+  // xAI / Grok family
+  if (lower.startsWith('x-ai/') || unprefixed.startsWith('grok-')) {
+    if (unprefixed.includes('4.7')) return 'grok-4.7';
+    if (unprefixed.includes('4.5')) return 'grok-4.5';
+    return 'grok-4.6';
+  }
+
+  // DeepSeek family
+  if (lower.startsWith('deepseek/') || unprefixed.startsWith('deepseek')) {
+    if (unprefixed.includes('vision')) return 'deepseek-v4-flash-vision-exp';
+    if (unprefixed.includes('pro') || unprefixed.includes('r1') || unprefixed.includes('reason')) {
+      return 'deepseek-v4-pro';
+    }
+    return 'deepseek-v4.1-flash-1017';
+  }
+
+  // Moonshot Kimi / Qwen / GLM / MiniMax
+  if (unprefixed.includes('kimi')) {
+    return unprefixed.includes('pro') || unprefixed.includes('3.1') ? 'kimi-k3.1-pro' : 'kimi-k3';
+  }
+  if (unprefixed.includes('qwen')) {
+    return unprefixed.includes('max') ? 'qwen4-max' : 'qwen3.8-flash';
+  }
+  if (unprefixed.includes('glm')) {
+    if (unprefixed.includes('5.4')) return 'glm-5.4';
+    if (unprefixed.includes('flash')) return 'glm-5.3-flash';
+    return 'glm-5.3';
+  }
+  if (unprefixed.includes('minimax')) {
+    return 'minimax-m3.1-flash';
+  }
+
+  return 'gpt-6-luna';
+}
 
 function cleanApiKeyValue(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
@@ -137,6 +257,12 @@ export function resolveProviderApiKey(
   if (envKeyName === 'OPENROUTER_API_KEY') {
     const openRouterKey = matchedValues.find((v) => v.startsWith('sk-or-'));
     if (openRouterKey) return openRouterKey;
+  }
+
+  // For FreeModel (freemodel.in), prioritize a genuine fm_ key if multiple aliases exist
+  if (envKeyName === 'FREEMODEL_API_KEY') {
+    const freeModelKey = matchedValues.find((v) => v.startsWith('fm_'));
+    if (freeModelKey) return freeModelKey;
   }
 
   return matchedValues[0];
@@ -209,8 +335,31 @@ function getGeminiClient(apiVersion?: 'v1' | 'v1beta'): GoogleGenAI {
 
 const GEMINI_TEXT_FALLBACK_ORDER = [
   'gemini-4-hydrogen',
-  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash-lite',
 ];
+
+export function normalizeDirectGeminiTextModel(modelKey: string): string {
+  const stripped = (modelKey || '').trim().replace(/^google\//i, '');
+  const lower = stripped.toLowerCase();
+  if (!lower || !lower.startsWith('gemini-')) {
+    return 'gemini-4-hydrogen';
+  }
+  if (
+    lower === 'gemini-3.1-flash-lite' ||
+    lower === 'gemini-3.1-flash-lite-preview' ||
+    lower === 'gemini-3.5-flash-lite'
+  ) {
+    return 'gemini-3.5-flash-lite';
+  }
+  if (lower === 'gemini-3.8-flash') {
+    return 'gemini-4-hydrogen';
+  }
+  // Never pass prohibited deprecated Gemini 1.5 / 2.0 models
+  if (/^gemini-(1\.5|2\.0|pro\b)/i.test(lower)) {
+    return 'gemini-4-hydrogen';
+  }
+  return stripped;
+}
 
 const REASONING_MODEL_KEY_REGEX =
   /(nemotron|thinking|reason|qwq|qwen3|deepseek-r1|deepseek\/r1|\bo1\b|\bo3\b|\bo4\b|gpt-5|gpt-6|gemini-2\.5|gemini-3|gemini-4|claude-(3\.7|4|5)|grok-4|glm-4\.5|glm-5|minimax-m)/i;
@@ -277,13 +426,20 @@ async function streamGoogleGeminiOnce(
   }>,
   params: StreamCompletionParams
 ): Promise<StreamCompletionResult> {
+  const isGemini4 = /^gemini-4-/i.test(modelKey);
+  const supportsLowThinking =
+    modelKey === 'gemini-4-hydrogen' || modelKey === 'gemini-4-neon';
   const stream = await ai.models.generateContentStream({
     model: modelKey,
     contents,
     config: {
       systemInstruction: params.systemInstruction,
-      ...(Number.isFinite(params.maxOutputTokens) && params.maxOutputTokens > 0
+      // Omit maxOutputTokens on Gemini 4 models so thinking tokens never starve visible output
+      ...(!isGemini4 && Number.isFinite(params.maxOutputTokens) && params.maxOutputTokens >= 1024
         ? { maxOutputTokens: Math.floor(params.maxOutputTokens) }
+        : {}),
+      ...(supportsLowThinking && params.reasoningEffort === 'low'
+        ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
         : {}),
     },
   });
@@ -352,9 +508,10 @@ async function streamGoogleGemini(params: StreamCompletionParams): Promise<Strea
       };
     });
 
+  const primaryModel = normalizeDirectGeminiTextModel(params.modelKey);
   const candidateModels = [
-    params.modelKey,
-    ...GEMINI_TEXT_FALLBACK_ORDER.filter((m) => m !== params.modelKey),
+    primaryModel,
+    ...GEMINI_TEXT_FALLBACK_ORDER.filter((m) => m !== primaryModel),
   ];
 
   let lastErr: unknown;
@@ -368,12 +525,22 @@ async function streamGoogleGemini(params: StreamCompletionParams): Promise<Strea
         throw err;
       }
       const raw = err instanceof Error ? err.message : String(err);
-      const isQuotaOrUnavailable =
-        raw.includes('429') ||
-        raw.includes('RESOURCE_EXHAUSTED') ||
-        raw.includes('503') ||
-        raw.includes('404');
-      if (!isQuotaOrUnavailable || i === candidateModels.length - 1) {
+      const lowerRaw = raw.toLowerCase();
+      const isInvalidApiKey =
+        lowerRaw.includes('api_key_invalid') || lowerRaw.includes('api key not valid');
+      const isModelOrQuotaFallbackable =
+        !isInvalidApiKey &&
+        (raw.includes('429') ||
+          raw.includes('RESOURCE_EXHAUSTED') ||
+          raw.includes('503') ||
+          raw.includes('UNAVAILABLE') ||
+          raw.includes('404') ||
+          raw.includes('NOT_FOUND') ||
+          lowerRaw.includes('not found') ||
+          lowerRaw.includes('is not supported') ||
+          raw.includes('403') ||
+          raw.includes('PERMISSION_DENIED'));
+      if (!isModelOrQuotaFallbackable || i === candidateModels.length - 1) {
         throw new Error(formatProviderError(err));
       }
     }
@@ -414,7 +581,12 @@ async function streamOpenAICompatible(
       const imageAttachments = (m.attachments ?? []).filter((a) => a.kind === 'image' && a.dataBase64);
       const isBreakpoint = idx === cacheBreakpointIdx && combinedText.length > 0;
 
-      if (imageAttachments.length > 0 && (params.providerSlug === 'openai' || params.providerSlug === 'openrouter')) {
+      if (
+        imageAttachments.length > 0 &&
+        (params.providerSlug === 'openai' ||
+          params.providerSlug === 'openrouter' ||
+          params.providerSlug === 'freemodel')
+      ) {
         return {
           role: m.role,
           content: [
@@ -885,18 +1057,29 @@ async function streamAnthropic(
 export async function routeStreamingCompletion(
   params: StreamCompletionParams
 ): Promise<StreamCompletionResult> {
-  const isOpenRouterGeminiModel =
-    params.providerSlug === 'openrouter' &&
-    params.modelKey.trim().toLowerCase().startsWith('google/gemini');
+  const isOpenRouterProvider = params.providerSlug === 'openrouter';
+  const freeModelApiKey = resolveProviderApiKey('FREEMODEL_API_KEY');
   const hasDirectGeminiKey = Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
 
   const apiKey = resolveProviderApiKey(params.envKeyName);
   if (!apiKey) {
-    if (isOpenRouterGeminiModel && hasDirectGeminiKey) {
+    if (isOpenRouterProvider && freeModelApiKey) {
+      return await streamOpenAICompatible(
+        {
+          ...params,
+          providerSlug: 'freemodel',
+          baseUrl: FREEMODEL_BASE_URL,
+          envKeyName: 'FREEMODEL_API_KEY',
+          modelKey: mapModelKeyToFreeModel(params.modelKey),
+        },
+        freeModelApiKey
+      );
+    }
+    if (isOpenRouterProvider && hasDirectGeminiKey) {
       return await streamGoogleGemini({
         ...params,
         providerSlug: 'google',
-        modelKey: params.modelKey.replace(/^google\//i, ''),
+        modelKey: normalizeDirectGeminiTextModel(params.modelKey),
       });
     }
     console.error(`[AI Router] Missing ${params.envKeyName} for ${params.providerSlug}`);
@@ -925,17 +1108,30 @@ export async function routeStreamingCompletion(
       }
       const msg = err instanceof Error ? err.message : String(err);
       const isOpenRouterAuthOrLimit =
-        isOpenRouterGeminiModel &&
-        hasDirectGeminiKey &&
+        isOpenRouterProvider &&
+        (Boolean(freeModelApiKey) || hasDirectGeminiKey) &&
         (msg.includes('(401)') ||
+          msg.includes('(402)') ||
           msg.toLowerCase().includes('invalid, revoked, or expired') ||
           msg.toLowerCase().includes('user not found') ||
           msg.toLowerCase().includes('credit or monthly spending limit'));
       if (isOpenRouterAuthOrLimit) {
+        if (freeModelApiKey) {
+          return await streamOpenAICompatible(
+            {
+              ...params,
+              providerSlug: 'freemodel',
+              baseUrl: FREEMODEL_BASE_URL,
+              envKeyName: 'FREEMODEL_API_KEY',
+              modelKey: mapModelKeyToFreeModel(params.modelKey),
+            },
+            freeModelApiKey
+          );
+        }
         return await streamGoogleGemini({
           ...params,
           providerSlug: 'google',
-          modelKey: params.modelKey.replace(/^google\//i, ''),
+          modelKey: normalizeDirectGeminiTextModel(params.modelKey),
         });
       }
       const isTransient = msg.includes('429') || msg.includes('503') || msg.includes('502');
@@ -1518,12 +1714,15 @@ export async function enhanceVideoPromptWithOpenRouter(params: {
   motionIntensity?: 'subtle' | 'normal' | 'dynamic';
   aspectRatio?: '16:9' | '9:16';
 }): Promise<{ enhancedPrompt: string }> {
-  const apiKey = resolveProviderApiKey('OPENROUTER_API_KEY');
+  const openRouterKey = resolveProviderApiKey('OPENROUTER_API_KEY');
+  const freeModelKey = resolveProviderApiKey('FREEMODEL_API_KEY');
+  const apiKey = openRouterKey || freeModelKey;
   if (!apiKey) {
     throw new Error(
-      'OPENROUTER_API_KEY is not configured on this server. Add your OpenRouter API key to enhance prompts.'
+      'OPENROUTER_API_KEY or FREEMODEL_API_KEY is not configured on this server. Add an API key in Settings > Secrets to enhance prompts.'
     );
   }
+  const useFreeModel = !openRouterKey && Boolean(freeModelKey);
 
   const hints = [
     params.style ? `Style preference: ${params.style}` : null,
@@ -1548,11 +1747,16 @@ export async function enhanceVideoPromptWithOpenRouter(params: {
     .filter(Boolean)
     .join('\n\n');
 
-  const candidateAttempts: Array<{ modelKey: string; timeoutMs: number }> = [
-    { modelKey: 'openai/gpt-6-luna', timeoutMs: 18_000 },
-    { modelKey: 'openrouter/free', timeoutMs: 18_000 },
-    { modelKey: 'google/gemini-3.1-flash-lite-preview', timeoutMs: 18_000 },
-  ];
+  const candidateAttempts: Array<{ modelKey: string; timeoutMs: number }> = useFreeModel
+    ? [
+        { modelKey: 'gpt-6-luna', timeoutMs: 18_000 },
+        { modelKey: 'gemini-4-hydrogen', timeoutMs: 18_000 },
+      ]
+    : [
+        { modelKey: 'openai/gpt-6-luna', timeoutMs: 18_000 },
+        { modelKey: 'openrouter/free', timeoutMs: 18_000 },
+        { modelKey: 'google/gemini-3.1-flash-lite-preview', timeoutMs: 18_000 },
+      ];
 
   let lastErrorMsg = 'Could not enhance prompt right now.';
 
@@ -1560,9 +1764,9 @@ export async function enhanceVideoPromptWithOpenRouter(params: {
     try {
       const result = await streamOpenAICompatible(
         {
-          providerSlug: 'openrouter',
-          baseUrl: 'https://openrouter.ai/api/v1',
-          envKeyName: 'OPENROUTER_API_KEY',
+          providerSlug: useFreeModel ? 'freemodel' : 'openrouter',
+          baseUrl: useFreeModel ? FREEMODEL_BASE_URL : 'https://openrouter.ai/api/v1',
+          envKeyName: useFreeModel ? 'FREEMODEL_API_KEY' : 'OPENROUTER_API_KEY',
           modelKey: candidate.modelKey,
           systemInstruction,
           messages: [{ role: 'user', content: userPrompt }],
@@ -1943,7 +2147,9 @@ async function completeOpenAiWithTools(
   }
 
   const supportsOpenAiImages =
-    params.providerSlug === 'openai' || params.providerSlug === 'openrouter';
+    params.providerSlug === 'openai' ||
+    params.providerSlug === 'openrouter' ||
+    params.providerSlug === 'freemodel';
 
   const formatMessages = (xmlFallbackMode: boolean, stripImages = false) => {
     const sysText = xmlFallbackMode
@@ -2386,21 +2592,23 @@ async function completeGeminiWithTools(params: ToolTurnParams): Promise<ToolTurn
     parametersJsonSchema: t.parameters,
   }));
 
+  const primaryModel = normalizeDirectGeminiTextModel(params.modelKey);
   const candidateModels = [
-    params.modelKey,
-    ...GEMINI_TEXT_FALLBACK_ORDER.filter((m) => m !== params.modelKey),
+    primaryModel,
+    ...GEMINI_TEXT_FALLBACK_ORDER.filter((m) => m !== primaryModel),
   ];
 
   let lastErr: unknown;
   for (let i = 0; i < candidateModels.length; i++) {
     const modelToTry = candidateModels[i];
+    const isGemini4 = /^gemini-4-/i.test(modelToTry);
     try {
       const response = await ai.models.generateContent({
         model: modelToTry,
         contents: contents as Parameters<typeof ai.models.generateContent>[0]['contents'],
         config: {
           systemInstruction: params.systemInstruction,
-          ...(Number.isFinite(params.maxOutputTokens) && params.maxOutputTokens > 0
+          ...(!isGemini4 && Number.isFinite(params.maxOutputTokens) && params.maxOutputTokens >= 1024
             ? { maxOutputTokens: Math.floor(params.maxOutputTokens) }
             : {}),
           ...(functionDeclarations.length > 0
@@ -2440,8 +2648,21 @@ async function completeGeminiWithTools(params: ToolTurnParams): Promise<ToolTurn
       lastErr = err;
       if (params.signal.aborted) throw err;
       const raw = err instanceof Error ? err.message : String(err);
+      const lowerRaw = raw.toLowerCase();
+      const isInvalidApiKey =
+        lowerRaw.includes('api_key_invalid') || lowerRaw.includes('api key not valid');
       const isRetryable =
-        raw.includes('429') || raw.includes('503') || raw.includes('404');
+        !isInvalidApiKey &&
+        (raw.includes('429') ||
+          raw.includes('RESOURCE_EXHAUSTED') ||
+          raw.includes('503') ||
+          raw.includes('UNAVAILABLE') ||
+          raw.includes('404') ||
+          raw.includes('NOT_FOUND') ||
+          lowerRaw.includes('not found') ||
+          lowerRaw.includes('is not supported') ||
+          raw.includes('403') ||
+          raw.includes('PERMISSION_DENIED'));
       if (!isRetryable || i === candidateModels.length - 1) {
         throw new Error(formatProviderError(err));
       }
@@ -2455,18 +2676,29 @@ async function completeGeminiWithTools(params: ToolTurnParams): Promise<ToolTurn
  * Google Gemini, Anthropic, and compatible providers (with XML fallback for unsupported endpoints).
  */
 export async function completeTurnWithTools(params: ToolTurnParams): Promise<ToolTurnResult> {
-  const isOpenRouterGeminiModel =
-    params.providerSlug === 'openrouter' &&
-    params.modelKey.trim().toLowerCase().startsWith('google/gemini');
+  const isOpenRouterProvider = params.providerSlug === 'openrouter';
+  const freeModelApiKey = resolveProviderApiKey('FREEMODEL_API_KEY');
   const hasDirectGeminiKey = Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
   const apiKey = resolveProviderApiKey(params.envKeyName);
 
   if (!apiKey) {
-    if (isOpenRouterGeminiModel && hasDirectGeminiKey) {
+    if (isOpenRouterProvider && freeModelApiKey) {
+      return completeOpenAiWithTools(
+        {
+          ...params,
+          providerSlug: 'freemodel',
+          baseUrl: FREEMODEL_BASE_URL,
+          envKeyName: 'FREEMODEL_API_KEY',
+          modelKey: mapModelKeyToFreeModel(params.modelKey),
+        },
+        freeModelApiKey
+      );
+    }
+    if (isOpenRouterProvider && hasDirectGeminiKey) {
       return completeGeminiWithTools({
         ...params,
         providerSlug: 'google',
-        modelKey: params.modelKey.replace(/^google\//i, ''),
+        modelKey: normalizeDirectGeminiTextModel(params.modelKey),
       });
     }
     console.error(`[AI Router] Missing ${params.envKeyName} for ${params.providerSlug}`);
@@ -2481,7 +2713,40 @@ export async function completeTurnWithTools(params: ToolTurnParams): Promise<Too
   if (params.providerSlug === 'anthropic') {
     return completeAnthropicWithTools(params, apiKey);
   }
-  return completeOpenAiWithTools(params, apiKey);
+  try {
+    return await completeOpenAiWithTools(params, apiKey);
+  } catch (err) {
+    if (params.signal.aborted) throw err;
+    const msg = err instanceof Error ? err.message : String(err);
+    const isOpenRouterAuthOrLimit =
+      isOpenRouterProvider &&
+      (Boolean(freeModelApiKey) || hasDirectGeminiKey) &&
+      (msg.includes('(401)') ||
+        msg.includes('(402)') ||
+        msg.toLowerCase().includes('invalid, revoked, or expired') ||
+        msg.toLowerCase().includes('user not found') ||
+        msg.toLowerCase().includes('credit or monthly spending limit'));
+    if (isOpenRouterAuthOrLimit) {
+      if (freeModelApiKey) {
+        return completeOpenAiWithTools(
+          {
+            ...params,
+            providerSlug: 'freemodel',
+            baseUrl: FREEMODEL_BASE_URL,
+            envKeyName: 'FREEMODEL_API_KEY',
+            modelKey: mapModelKeyToFreeModel(params.modelKey),
+          },
+          freeModelApiKey
+        );
+      }
+      return completeGeminiWithTools({
+        ...params,
+        providerSlug: 'google',
+        modelKey: normalizeDirectGeminiTextModel(params.modelKey),
+      });
+    }
+    throw err;
+  }
 }
 
 

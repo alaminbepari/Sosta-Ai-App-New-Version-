@@ -354,6 +354,11 @@ const KNOWN_DYNAMIC_VENDOR_META: Record<
     shortLabel: 'Granite',
     subtitle: 'IBM Granite models via OpenRouter',
   },
+  freemodel: {
+    label: 'FreeModel',
+    shortLabel: 'FreeModel',
+    subtitle: 'Multi-provider AI models via FreeModel (freemodel.in)',
+  },
 };
 
 const VALID_FAMILY_SLUG_REGEX = /^[a-z0-9][a-z0-9_-]{0,48}$/;
@@ -570,7 +575,7 @@ export function classifyModelProviderFamily(
   // Keyword heuristics for direct or unprefixed model IDs
   if (/\bdeepseek\b/.test(key) || /\bdeepseek\b/.test(name)) return 'deepseek';
   if (/\bllama\b/.test(key) || /\bllama\b/.test(name)) return 'meta-llama';
-  if (/\bqwen\b/.test(key) || /\bqwen\b/.test(name)) return 'qwen';
+  if (/^qwen\d|\bqwen\b/.test(key) || /\bqwen\b/.test(name)) return 'qwen';
   if (/\bmistral\b|\bmixtral\b|\bcodestral\b/.test(key) || /\bmistral\b/.test(name)) {
     return 'mistralai';
   }
@@ -578,6 +583,7 @@ export function classifyModelProviderFamily(
   if (/\bcommand\b|\bcohere\b/.test(key) || /\bcohere\b/.test(name)) return 'cohere';
   if (/\bkimi\b|\bmoonshot\b/.test(key) || /\bkimi\b/.test(name)) return 'moonshotai';
   if (/\bminimax\b/.test(key) || /\bminimax\b/.test(name)) return 'minimax';
+  if (/\bglm\b/.test(key) || /\bglm\b/.test(name)) return 'z-ai';
 
   if (slug && slug !== 'openrouter' && slug !== 'custom') {
     const normalizedSlug = normalizeVendorSlug(slug);

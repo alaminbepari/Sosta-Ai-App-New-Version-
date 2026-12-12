@@ -1498,7 +1498,7 @@ authRouter.post('/password-reset/request', authRateLimit, async (req, res) => {
   }
 
   let normalizedTarget = '';
-  let userRow: { id: string; status: string } | undefined;
+  let userRow: { id: string; role: 'user' | 'admin'; status: string; totp_enabled: number } | undefined;
 
   if (parsed.data.channel === 'email') {
     const email = parsed.data.target.trim().toLowerCase();
@@ -1508,8 +1508,8 @@ authRouter.post('/password-reset/request', authRateLimit, async (req, res) => {
     }
     normalizedTarget = email;
     userRow = db
-      .prepare('SELECT id, status FROM users WHERE email = ?')
-      .get(email) as { id: string; status: string } | undefined;
+      .prepare('SELECT id, role, status, totp_enabled FROM users WHERE email = ?')
+      .get(email) as { id: string; role: 'user' | 'admin'; status: string; totp_enabled: number } | undefined;
   } else {
     const phoneCheck = validatePhoneInput(parsed.data.target);
     if (!phoneCheck.valid) {
@@ -1518,8 +1518,8 @@ authRouter.post('/password-reset/request', authRateLimit, async (req, res) => {
     }
     normalizedTarget = phoneCheck.normalized;
     userRow = db
-      .prepare('SELECT id, status FROM users WHERE phone = ?')
-      .get(phoneCheck.normalized) as { id: string; status: string } | undefined;
+      .prepare('SELECT id, role, status, totp_enabled FROM users WHERE phone = ?')
+      .get(phoneCheck.normalized) as { id: string; role: 'user' | 'admin'; status: string; totp_enabled: number } | undefined;
   }
 
   if (!userRow) {
@@ -1538,6 +1538,13 @@ authRouter.post('/password-reset/request', authRateLimit, async (req, res) => {
   }
 
   const settings = getSystemSettings();
+  if (userRow.role === 'admin' && settings.adminGoogleOnly === 'true') {
+    res.status(403).json({
+      error: 'Administrator password reset is disabled while Google-only admin sign-in is enabled.',
+    });
+    return;
+  }
+
   try {
     const challenge = await createAndSendOtpChallenge({
       channel: parsed.data.channel,
@@ -1578,13 +1585,15 @@ authRouter.post('/password-reset/confirm', authRateLimit, (req, res) => {
   }
 
   let normalizedTarget = '';
-  let userRow: { id: string; role: 'user' | 'admin'; status: string } | undefined;
+  let userRow: { id: string; role: 'user' | 'admin'; status: string; totp_enabled: number } | undefined;
 
   if (parsed.data.channel === 'email') {
     normalizedTarget = parsed.data.target.trim().toLowerCase();
     userRow = db
-      .prepare('SELECT id, role, status FROM users WHERE email = ?')
-      .get(normalizedTarget) as { id: string; role: 'user' | 'admin'; status: string } | undefined;
+      .prepare('SELECT id, role, status, totp_enabled FROM users WHERE email = ?')
+      .get(normalizedTarget) as
+      | { id: string; role: 'user' | 'admin'; status: string; totp_enabled: number }
+      | undefined;
   } else {
     const phoneCheck = validatePhoneInput(parsed.data.target);
     if (!phoneCheck.valid) {
@@ -1593,8 +1602,10 @@ authRouter.post('/password-reset/confirm', authRateLimit, (req, res) => {
     }
     normalizedTarget = phoneCheck.normalized;
     userRow = db
-      .prepare('SELECT id, role, status FROM users WHERE phone = ?')
-      .get(normalizedTarget) as { id: string; role: 'user' | 'admin'; status: string } | undefined;
+      .prepare('SELECT id, role, status, totp_enabled FROM users WHERE phone = ?')
+      .get(normalizedTarget) as
+      | { id: string; role: 'user' | 'admin'; status: string; totp_enabled: number }
+      | undefined;
   }
 
   if (!userRow || userRow.status === 'suspended') {
@@ -1603,6 +1614,13 @@ authRouter.post('/password-reset/confirm', authRateLimit, (req, res) => {
   }
 
   if (userRow.role === 'admin') {
+    const settings = getSystemSettings();
+    if (settings.adminGoogleOnly === 'true') {
+      res.status(403).json({
+        error: 'Administrator password reset is disabled while Google-only admin sign-in is enabled.',
+      });
+      return;
+    }
     const strongCheck = validateStrongAdminPassword(parsed.data.newPassword);
     if (!strongCheck.valid) {
       res.status(400).json({ error: strongCheck.error });
@@ -1629,6 +1647,17 @@ authRouter.post('/password-reset/confirm', authRateLimit, (req, res) => {
     userRow.id
   );
   revokeUserSessions(userRow.id);
+
+  // Never auto-issue an admin session via password reset; enforce Admin Portal (PIN/2FA) sign-in.
+  if (userRow.role === 'admin') {
+    res.json({
+      passwordResetOnly: true,
+      requiresAdminPortal: true,
+      message:
+        'Administrator password updated. All previous sessions were revoked — please sign in through your Admin Portal.',
+    });
+    return;
+  }
 
   const session = createSession(userRow.id, { role: userRow.role });
   const user = loadUserProfile(userRow.id);

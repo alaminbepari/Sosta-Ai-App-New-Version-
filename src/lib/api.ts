@@ -402,13 +402,13 @@ export const api = {
     code: string;
     newPassword: string;
   }) =>
-    requestJson<{ token: string; expiresAt: string; user: UserProfile }>(
-      '/api/auth/password-reset/confirm',
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }
-    ),
+    requestJson<
+      | { token: string; expiresAt: string; user: UserProfile }
+      | { passwordResetOnly: true; requiresAdminPortal?: boolean; message: string }
+    >('/api/auth/password-reset/confirm', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   exportAccountData: () => requestJson<Record<string, unknown>>('/api/auth/account/export'),
 
@@ -1776,3 +1776,23 @@ export async function streamGuestChatRequest(
   }
 }
 
+export async function createPreviewSession(payload: {
+  sessionId?: string;
+  title: string;
+  kind: 'html' | 'react' | 'svg' | 'code';
+  framework?: string;
+  entryFilePath?: string;
+  files: Array<{ path: string; language: string; content: string }>;
+}): Promise<{
+  sessionId: string;
+  url: string;
+  routes: string[];
+  compileError?: string;
+  compileTimeMs?: number;
+}> {
+  return requestJson('/api/preview/session', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    silentAuth: true,
+  });
+}

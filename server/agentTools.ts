@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import { isAllowedProviderBaseUrl } from '../shared/billingLogic';
 import type { AgentToolName } from '../shared/agentPipeline';
 import { db } from './db';
@@ -667,6 +669,61 @@ export async function runLiveWebSearch(
   return { source: 'none', results: [] };
 }
 
+function isPrivateOrReservedAddress(ip: string): boolean {
+  const normalized = ip.trim().toLowerCase().replace(/^::ffff:/, '');
+  if (!normalized) return true;
+  if (net.isIPv4(normalized)) {
+    const parts = normalized.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(normalized)) {
+    return (
+      normalized === '::1' ||
+      normalized === '::' ||
+      normalized.startsWith('fc') ||
+      normalized.startsWith('fd') ||
+      normalized.startsWith('fe8') ||
+      normalized.startsWith('fe9') ||
+      normalized.startsWith('fea') ||
+      normalized.startsWith('feb') ||
+      normalized.startsWith('ff')
+    );
+  }
+  return true;
+}
+
+async function verifyPublicHostnameDns(rawUrl: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (!host) return { ok: false, error: 'Invalid target hostname.' };
+    if (net.isIP(host)) {
+      return isPrivateOrReservedAddress(host)
+        ? { ok: false, error: 'Blocked private or reserved IP address.' }
+        : { ok: true };
+    }
+    const records = await dns.lookup(host, { all: true });
+    if (!records || records.length === 0) {
+      return { ok: false, error: 'Unable to resolve target hostname.' };
+    }
+    for (const rec of records) {
+      if (isPrivateOrReservedAddress(rec.address)) {
+        return { ok: false, error: 'Target hostname resolves to a private or internal network address.' };
+      }
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Failed to verify target hostname DNS.' };
+  }
+}
+
 export async function runSafeFetchUrl(
   rawUrl: string,
   signal?: AbortSignal
@@ -691,6 +748,14 @@ export async function runSafeFetchUrl(
           ok: false,
           url: rawUrl,
           error: 'Blocked redirect to non-public or non-HTTPS address.',
+        };
+      }
+      const dnsCheck = await verifyPublicHostnameDns(currentUrl);
+      if (!dnsCheck.ok) {
+        return {
+          ok: false,
+          url: rawUrl,
+          error: dnsCheck.error || 'Blocked private or internal network target.',
         };
       }
       const nextResp = await fetch(currentUrl, {

@@ -30,6 +30,7 @@ const DYNAMIC_BRAND_COLORS: Record<string, string> = {
   nvidia: 'bg-[#76B900] text-white',
   amazon: 'bg-[#FF9900] text-[#111827]',
   microsoft: 'bg-[#00A4EF] text-white',
+  freemodel: 'bg-[#059669] text-white',
 };
 
 function getBrandAccentClass(family: string): string {

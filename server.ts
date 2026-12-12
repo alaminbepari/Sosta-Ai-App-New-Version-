@@ -153,7 +153,7 @@ async function startServer() {
 
   // Fallback origin route for hosted proxies if dedicated preview port isn't reachable
   app.use('/preview-site', (req, res, next) => {
-    if (serveSandboxDistRequest(req.url || '/', res)) {
+    if (serveSandboxDistRequest(req.url || '/', res, { enforceSameOriginSandbox: true })) {
       return;
     }
     next();

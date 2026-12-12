@@ -1,4 +1,6 @@
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
 import { getActivePreviewPort, sanitizeSandboxSessionId } from './previewRuntime';
@@ -224,6 +226,37 @@ export function buildLocalPreviewTargetUrl(sessionId: string, rawRoute?: string)
   return `http://127.0.0.1:${port}/p/${cleanSession}${suffix}`;
 }
 
+function isPrivateOrReservedIp(ip: string): boolean {
+  const normalized = ip.trim().toLowerCase().replace(/^::ffff:/, '');
+  if (!normalized) return true;
+  if (net.isIPv4(normalized)) {
+    const parts = normalized.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(normalized)) {
+    return (
+      normalized === '::1' ||
+      normalized === '::' ||
+      normalized.startsWith('fc') ||
+      normalized.startsWith('fd') ||
+      normalized.startsWith('fe8') ||
+      normalized.startsWith('fe9') ||
+      normalized.startsWith('fea') ||
+      normalized.startsWith('feb') ||
+      normalized.startsWith('ff')
+    );
+  }
+  return true;
+}
+
 async function createGuardedContext(
   browser: Browser,
   viewport: VisualSingleViewport,
@@ -238,9 +271,42 @@ async function createGuardedContext(
     ignoreHTTPSErrors: false,
   });
 
+  const dnsAllowedCache = new Map<string, boolean>();
+
   await ctx.route('**/*', async (route) => {
     const reqUrl = route.request().url();
     if (isBlockedPrivateUrl(reqUrl, allowedPreviewPort)) {
+      await route.abort('blockedbyclient');
+      return;
+    }
+    try {
+      const parsed = new URL(reqUrl);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+        const isAllowedLocalPreview = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+        if (!isAllowedLocalPreview) {
+          let allowed = dnsAllowedCache.get(host);
+          if (allowed === undefined) {
+            if (net.isIP(host)) {
+              allowed = !isPrivateOrReservedIp(host);
+            } else {
+              try {
+                const records = await dns.lookup(host, { all: true });
+                allowed =
+                  records.length > 0 && records.every((rec) => !isPrivateOrReservedIp(rec.address));
+              } catch {
+                allowed = false;
+              }
+            }
+            dnsAllowedCache.set(host, allowed);
+          }
+          if (!allowed) {
+            await route.abort('blockedbyclient');
+            return;
+          }
+        }
+      }
+    } catch {
       await route.abort('blockedbyclient');
       return;
     }

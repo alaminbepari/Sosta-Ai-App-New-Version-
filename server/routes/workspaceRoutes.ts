@@ -55,6 +55,7 @@ import { runWritingAgentPipeline } from '../writingAgent';
 import { runSmartBrainDecision } from '../../shared/smartBrain';
 import { getSmartBrainCachedReply, setSmartBrainCachedReply } from '../smartBrainCache';
 import { buildPreviewSession, getActivePreviewPort } from '../previewRuntime';
+import { getClientIp } from '../adminSecurity';
 import {
   db,
   getAutomatedGatewayConfig,
@@ -209,17 +210,30 @@ function mapModelRow(
 ): AIModelRecord {
   const providerSlug = String(r.provider_slug) as AIModelRecord['providerSlug'];
   const envKeyName = String(r.env_key_name);
+  const capabilities = JSON.parse(String(r.capabilities_json || '["chat"]')) as string[];
+  const modelKey = String(r.model_key);
+  const supportsFreeModelFallback =
+    providerSlug === 'openrouter' &&
+    isProviderEnvConfigured('FREEMODEL_API_KEY') &&
+    capabilities.includes('chat');
+  const supportsDirectGeminiFallback =
+    providerSlug === 'openrouter' &&
+    isProviderEnvConfigured('GEMINI_API_KEY') &&
+    (capabilities.includes('chat') || modelKey.toLowerCase().startsWith('google/gemini'));
   const model: AIModelRecord = {
     id: String(r.id),
     providerId: String(r.provider_id),
     providerSlug,
     providerName: String(r.provider_name),
-    providerConfigured: isProviderEnvConfigured(envKeyName),
+    providerConfigured:
+      isProviderEnvConfigured(envKeyName) ||
+      supportsFreeModelFallback ||
+      supportsDirectGeminiFallback,
     providerActive: Boolean(r.provider_active),
-    modelKey: String(r.model_key),
+    modelKey,
     displayName: String(r.display_name),
     description: String(r.description ?? ''),
-    capabilities: JSON.parse(String(r.capabilities_json || '["chat"]')),
+    capabilities: capabilities as AIModelRecord['capabilities'],
     creditCostBase: Number(r.credit_cost_base),
     creditCostPer1kTokens: Number(r.credit_cost_per_1k_tokens),
     providerInputCostPer1m: Number(r.provider_input_cost_per_1m),
@@ -323,10 +337,7 @@ function composeSystemInstruction(
 // Guest Trial Chat Helpers (Server-enforced 5 free chats before login/signup; chat-only mode)
 function getGuestTrackingKeys(req: import('express').Request): string[] {
   const keys: string[] = [];
-  const rawIp =
-    (typeof req.headers['x-forwarded-for'] === 'string'
-      ? req.headers['x-forwarded-for'].split(',')[0].trim()
-      : req.ip) || 'unknown';
+  const rawIp = getClientIp(req);
   const ipHash = crypto.createHash('sha256').update(`zelora-guest-ip:${rawIp}`).digest('hex').slice(0, 32);
   keys.push(`ip:${ipHash}`);
 
@@ -643,7 +654,13 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
   }
 
   const requestedModelId = parsed.data.modelId?.trim();
-  const fallbackModelId = runtime.defaultNewUserModelId || 'mdl-or-gpt6-luna';
+  const hasOpenRouterKey = isProviderEnvConfigured('OPENROUTER_API_KEY');
+  const hasFreeModelKey = isProviderEnvConfigured('FREEMODEL_API_KEY');
+  const hasGeminiKey = isProviderEnvConfigured('GEMINI_API_KEY');
+  const fallbackModelId =
+    !hasOpenRouterKey && !hasFreeModelKey && hasGeminiKey
+      ? 'mdl-or-gemini-31-flash-lite'
+      : runtime.defaultNewUserModelId || 'mdl-or-gpt6-luna';
 
   const loadModelForGuest = (id: string) =>
     db
@@ -2332,6 +2349,10 @@ const voiceTranscribeSchema = z.object({
   mimeType: z.string().min(3).max(120).optional(),
 });
 
+function getGuestVoiceKeys(req: import('express').Request): string[] {
+  return getGuestTrackingKeys(req).map((k) => `voice:${k}`);
+}
+
 function enforceVoiceAuthOrGuestQuota(
   req: import('express').Request,
   res: import('express').Response
@@ -2346,13 +2367,26 @@ function enforceVoiceAuthOrGuestQuota(
     return true;
   }
   const activeGuestLimit = runtime.guestChatLimit ?? GUEST_FREE_CHAT_LIMIT;
-  const used = getGuestChatCount(getGuestTrackingKeys(req));
+  const chatKeys = getGuestTrackingKeys(req);
+  const used = getGuestChatCount(chatKeys);
   const quota = evaluateGuestChatQuota(used, activeGuestLimit);
   if (!quota.allowed) {
     res.status(401).json({
       code: 'GUEST_LIMIT_REACHED',
       error: `Free guest limit reached (${activeGuestLimit} chats). Log in or sign up for free to continue using Voice.`,
       ...quota,
+    });
+    return true;
+  }
+  // Separately meter guest voice API calls (max 2 voice calls per free guest chat) so guests cannot
+  // invoke unlimited paid transcription/TTS requests with 0 chat turns.
+  const maxGuestVoiceCalls = Math.max(2, activeGuestLimit * 2);
+  const voiceKeys = getGuestVoiceKeys(req);
+  const voiceUsed = getGuestChatCount(voiceKeys);
+  if (voiceUsed >= maxGuestVoiceCalls) {
+    res.status(401).json({
+      code: 'GUEST_LIMIT_REACHED',
+      error: 'Free guest voice trial limit reached. Log in or sign up for free to continue using Voice.',
     });
     return true;
   }
@@ -2400,6 +2434,9 @@ workspaceRouter.post('/voice/transcribe', optionalAuth, voiceRateLimit, async (r
           prompt:
             'Automatically detect the spoken language(s) and transcribe this audio verbatim in its exact original language without translating or adding commentary. Output only the spoken transcript. If there is only silence or background noise with no speech, output an empty string.',
         });
+    if (!req.authUser) {
+      incrementGuestChatCount(getGuestVoiceKeys(req));
+    }
     const langInfo = detectLanguageMetadata(result.transcript);
     res.json({
       transcript: result.transcript,
@@ -2441,7 +2478,7 @@ workspaceRouter.post('/voice/speak', optionalAuth, voiceRateLimit, async (req, r
     return;
   }
 
-  if (!isProviderActiveBySlug('google') || !resolveProviderApiKey('GEMINI_API_KEY')) {
+  if (!resolveProviderApiKey('GEMINI_API_KEY')) {
     res.status(503).json({
       error: 'Neural speech output requires an active Google Gemini provider; using browser speech fallback.',
     });
@@ -2453,6 +2490,9 @@ workspaceRouter.post('/voice/speak', optionalAuth, voiceRateLimit, async (req, r
       text: cleanText,
       voiceName: parsed.data.voiceName ?? 'Kore',
     });
+    if (!req.authUser) {
+      incrementGuestChatCount(getGuestVoiceKeys(req));
+    }
     res.json({
       audioBase64: result.audioBase64,
       mimeType: result.mimeType,
@@ -3822,7 +3862,21 @@ const previewSessionSchema = z.object({
     .max(40),
 });
 
-workspaceRouter.post('/preview/session', previewBuildRateLimiter, async (req, res) => {
+workspaceRouter.post('/preview/session', optionalAuth, previewBuildRateLimiter, async (req, res) => {
+  if (!req.authUser) {
+    const runtime = getRuntimeConfig();
+    const guestHeader =
+      typeof req.headers['x-guest-id'] === 'string' ? req.headers['x-guest-id'].trim() : '';
+    const hasValidGuestHeader = /^[a-zA-Z0-9_-]{8,80}$/.test(guestHeader);
+    const activeGuestLimit = runtime.guestChatLimit ?? GUEST_FREE_CHAT_LIMIT;
+    if (!runtime.guestChatEnabled || activeGuestLimit <= 0 || !hasValidGuestHeader) {
+      res.status(401).json({
+        error: 'Sign in or start a guest chat session to build live previews.',
+      });
+      return;
+    }
+  }
+
   const parsed = previewSessionSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid preview project payload.' });

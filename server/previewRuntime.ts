@@ -727,7 +727,7 @@ ${PREVIEW_BRIDGE_INLINE}
 </head>
 <body>
 <div id="root"></div>
-<script src="/p/${sessionId}/bundle.js?v=${Date.now()}"></script>
+<script src="./bundle.js?v=${Date.now()}"></script>
 </body>
 </html>`;
 
@@ -746,13 +746,23 @@ ${PREVIEW_BRIDGE_INLINE}
   };
 }
 
-export function serveSandboxDistRequest(reqPath: string, res: http.ServerResponse): boolean {
+export function serveSandboxDistRequest(
+  reqPath: string,
+  res: http.ServerResponse,
+  options?: { enforceSameOriginSandbox?: boolean }
+): boolean {
   // Matches /p/<sessionId>/<file?>
-  const match = /^\/p\/([a-zA-Z0-9_-]{4,48})(?:\/(.*))?$/.exec(reqPath.split('?')[0]);
+  const cleanPath = reqPath.split('?')[0];
+  const match = /^\/p\/([a-zA-Z0-9_-]{4,48})(?:\/(.*))?$/.exec(cleanPath);
   if (!match) return false;
 
   const sessionId = match[1];
-  const filePart = (match[2] || '').replace(/\.\./g, '') || 'index.html';
+  const rawFilePart = (match[2] || '').replace(/\.\./g, '');
+  // Resolve relative ./bundle.js even when navigated to nested SPA routes like /p/<id>/pricing/bundle.js
+  const filePart =
+    rawFilePart === 'bundle.js' || rawFilePart.endsWith('/bundle.js')
+      ? 'bundle.js'
+      : rawFilePart || 'index.html';
   const distDir = path.resolve(SANDBOX_ROOT, sessionId, '.dist');
   let targetFile = path.resolve(distDir, filePart);
 
@@ -789,10 +799,25 @@ export function serveSandboxDistRequest(reqPath: string, res: http.ServerRespons
       ? 'image/svg+xml'
       : 'text/html; charset=utf-8';
 
-  res.writeHead(200, {
+  const headers: Record<string, string> = {
     'Content-Type': contentType,
     'Cache-Control': 'no-cache, no-store, must-revalidate',
-  });
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+  };
+
+  // Isolate user-generated HTML/SVG previews in an opaque origin when served from the app's own domain
+  // so opening a preview directly in a browser tab can never read SostaAI cookies or call /api/*.
+  if (options?.enforceSameOriginSandbox) {
+    if (contentType.startsWith('text/html') || contentType.startsWith('image/svg+xml')) {
+      headers['Content-Security-Policy'] =
+        'sandbox allow-scripts allow-forms allow-modals allow-popups';
+    } else {
+      headers['Access-Control-Allow-Origin'] = '*';
+    }
+  }
+
+  res.writeHead(200, headers);
   fs.createReadStream(targetFile).pipe(res);
   return true;
 }

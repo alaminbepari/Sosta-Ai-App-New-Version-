@@ -636,8 +636,8 @@ function seedInitialCatalog(): void {
       [
         'mdl-gemini-flash-lite',
         'prov-google',
-        'gemini-3.1-flash-lite',
-        'Gemini 3.1 Flash Lite',
+        'gemini-3.5-flash-lite',
+        'Gemini 3.5 Flash Lite',
         'Ultra-low latency model optimized for rapid drafts, formatting, and high-volume tasks.',
         JSON.stringify(['chat', 'writing', 'coding', 'vision']),
         1,
@@ -1539,7 +1539,12 @@ function seedInitialCatalog(): void {
     ).run('openrouterOnlyProvidersV1', 'true', now);
   }
 
-  // Keep only OpenRouter, Google Gemini, and OpenAI (GPT) API providers
+  // Ensure core API providers exist (OpenRouter, FreeModel, Google Gemini, OpenAI)
+  db.prepare(`
+    INSERT OR IGNORE INTO ai_providers (
+      id, slug, name, base_url, env_key_name, is_active, timeout_ms, max_retries, rate_limit_rpm, updated_at
+    ) VALUES ('prov-freemodel', 'freemodel', 'FreeModel (freemodel.in)', 'https://freemodel.in/v1', 'FREEMODEL_API_KEY', 1, 90000, 2, 120, ?)
+  `).run(now);
   db.prepare(`
     INSERT OR IGNORE INTO ai_providers (
       id, slug, name, base_url, env_key_name, is_active, timeout_ms, max_retries, rate_limit_rpm, updated_at
@@ -1550,9 +1555,17 @@ function seedInitialCatalog(): void {
       id, slug, name, base_url, env_key_name, is_active, timeout_ms, max_retries, rate_limit_rpm, updated_at
     ) VALUES ('prov-openai', 'openai', 'OpenAI', 'https://api.openai.com/v1', 'OPENAI_API_KEY', 0, 60000, 2, 90, ?)
   `).run(now);
-  db.prepare(
-    "DELETE FROM ai_providers WHERE slug NOT IN ('openrouter', 'google', 'openai')"
-  ).run();
+  const legacyProviderCleanupDone = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'legacyProviderCleanupV1'")
+    .get() as { value: string } | undefined;
+  if (!legacyProviderCleanupDone) {
+    db.prepare(
+      "DELETE FROM ai_providers WHERE slug NOT IN ('openrouter', 'freemodel', 'google', 'openai')"
+    ).run();
+    db.prepare(
+      'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+    ).run('legacyProviderCleanupV1', 'true', now);
+  }
 
   // One-time migration: Route all chat families (ChatGPT, Gemini, Claude, Grok) cleanly via OpenRouter and remove Free Model suite
   const fourFamiliesMigrated = db

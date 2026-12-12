@@ -395,6 +395,13 @@ export function AuthView({
         code: otpCode.trim(),
         newPassword: resetNewPassword,
       });
+      if ('passwordResetOnly' in res) {
+        setResetNewPassword('');
+        setOtpCode('');
+        setStep('landing');
+        setNotice(res.message || 'Password updated. Please sign in to continue.');
+        return;
+      }
       setAuthToken(res.token);
       onAuthenticated(res.user);
     } catch (err) {
