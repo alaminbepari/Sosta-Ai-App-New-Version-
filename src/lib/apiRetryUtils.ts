@@ -19,6 +19,7 @@ export const POST_ONLY_API_PATHS = new Set([
   '/auth/phone-login',
   '/auth/phone-register',
   '/auth/identify',
+  '/auth/session/refresh',
   '/auth/password-reset/request',
   '/auth/password-reset/confirm',
   '/admin/manual-payment-config',

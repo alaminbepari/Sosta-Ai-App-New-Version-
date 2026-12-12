@@ -162,6 +162,7 @@ export default defineConfig(async ({command}) => {
         'react',
         'react-dom',
         'react-dom/client',
+        'react-is',
         'react/jsx-runtime',
         'react/jsx-dev-runtime',
         'lucide-react',

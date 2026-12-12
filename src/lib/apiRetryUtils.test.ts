@@ -104,6 +104,7 @@ test('isMethodDowngradedApiPath identifies GET requests to POST-only API endpoin
   assert.equal(isMethodDowngradedApiPath('GET', '/chat/stream'), true);
   assert.equal(isMethodDowngradedApiPath('GET', '/chat/guest-stream/'), true);
   assert.equal(isMethodDowngradedApiPath('GET', '/voice/transcribe'), true);
+  assert.equal(isMethodDowngradedApiPath('GET', '/auth/session/refresh'), true);
   assert.equal(isMethodDowngradedApiPath('POST', '/chat/stream'), false);
   assert.equal(isMethodDowngradedApiPath('GET', '/unknown-route'), false);
 });

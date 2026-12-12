@@ -61,6 +61,8 @@ let authToken: string | null = null;
 let hasActiveSession = false;
 let googleSignInDepth = 0;
 let onUnauthorizedHandler: ((message: string) => void) | null = null;
+let sessionRecoveryHandler: (() => Promise<string | null>) | null = null;
+let inflightSessionRecovery: Promise<string | null> | null = null;
 const guestClientId: string =
   typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
@@ -100,6 +102,35 @@ export function isSessionActive(): boolean {
 
 export function setOnUnauthorizedHandler(handler: ((message: string) => void) | null): void {
   onUnauthorizedHandler = handler;
+}
+
+export function setSessionRecoveryHandler(handler: (() => Promise<string | null>) | null): void {
+  sessionRecoveryHandler = handler;
+}
+
+export async function recoverSessionTokenSingleFlight(): Promise<string | null> {
+  if (!sessionRecoveryHandler) return null;
+  if (inflightSessionRecovery) {
+    return inflightSessionRecovery;
+  }
+  const recoveryPromise = Promise.resolve()
+    .then(() => sessionRecoveryHandler!())
+    .then((token) => {
+      if (typeof token === 'string' && token.length > 0) {
+        authToken = token;
+        hasActiveSession = true;
+        return token;
+      }
+      return null;
+    })
+    .catch(() => null)
+    .finally(() => {
+      if (inflightSessionRecovery === recoveryPromise) {
+        inflightSessionRecovery = null;
+      }
+    });
+  inflightSessionRecovery = recoveryPromise;
+  return recoveryPromise;
 }
 
 const CREDENTIAL_CHECK_PATHS = new Set([
@@ -147,15 +178,20 @@ async function warmUpProxySession(signal?: AbortSignal | null): Promise<void> {
 
 async function requestJson<T>(
   path: string,
-  init: RequestInit & { silentAuth?: boolean } = {}
+  init: RequestInit & { silentAuth?: boolean; skipSessionRecovery?: boolean } = {}
 ): Promise<T> {
-  const { silentAuth, ...fetchInit } = init;
+  const { silentAuth, skipSessionRecovery, ...fetchInit } = init;
   const method = (fetchInit.method || 'GET').toUpperCase();
+  let attemptedProxyRetry = false;
+  let attemptedSessionRecovery = false;
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     const headers = new Headers(fetchInit.headers);
     if (!headers.has('Content-Type') && fetchInit.body && typeof fetchInit.body === 'string') {
       headers.set('Content-Type', 'application/json');
+    }
+    if (method !== 'GET' && method !== 'HEAD' && !headers.has('X-Requested-With')) {
+      headers.set('X-Requested-With', 'fetch');
     }
     if (authToken) {
       headers.set('Authorization', `Bearer ${authToken}`);
@@ -194,7 +230,7 @@ async function requestJson<T>(
           : `HTTP ${res.status}`);
 
       if (
-        attempt === 0 &&
+        !attemptedProxyRetry &&
         shouldRetryRedirectedMutation({
           method,
           status: res.status,
@@ -205,12 +241,31 @@ async function requestJson<T>(
           isHtmlResponse,
         })
       ) {
+        attemptedProxyRetry = true;
         await warmUpProxySession(fetchInit.signal);
         continue;
       }
 
+      if (
+        res.status === 401 &&
+        !attemptedSessionRecovery &&
+        !skipSessionRecovery &&
+        !CREDENTIAL_CHECK_PATHS.has(path) &&
+        !fetchInit.signal?.aborted &&
+        (authToken || hasActiveSession) &&
+        (!errObj.code || errObj.code === 'SESSION_INVALID')
+      ) {
+        attemptedSessionRecovery = true;
+        const recoveredToken = await recoverSessionTokenSingleFlight();
+        if (recoveredToken) {
+          authToken = recoveredToken;
+          hasActiveSession = true;
+          continue;
+        }
+      }
+
       const errMsg = formatProxyRecoveryError(rawErrMsg, errObj.code, isHtmlResponse);
-      if (!res.ok) {
+      if (!res.ok && !fetchInit.signal?.aborted) {
         handleSessionExpiredIfApplicable(path, res.status, errMsg, errObj.code, silentAuth);
       }
       const err = new Error(errMsg);
@@ -346,26 +401,45 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  firebaseLogin: (payload: {
-    idToken: string;
-    adminPortal?: boolean;
-    accessPin?: string;
-    totpCode?: string;
-  }) =>
+  firebaseLogin: (
+    payload: {
+      idToken: string;
+      adminPortal?: boolean;
+      accessPin?: string;
+      totpCode?: string;
+    },
+    options?: { silentAuth?: boolean }
+  ) =>
     requestJson<
       | { requiresTotp: true }
       | { token: string; expiresAt: string; user: UserProfile; requiresTotp?: false }
     >('/api/auth/firebase', {
       method: 'POST',
       body: JSON.stringify(payload),
+      silentAuth: options?.silentAuth,
     }),
 
-  logout: () => requestJson<{ ok: boolean }>('/api/auth/logout', { method: 'POST', silentAuth: true }),
+  logout: () =>
+    requestJson<{ ok: boolean }>('/api/auth/logout', {
+      method: 'POST',
+      silentAuth: true,
+      skipSessionRecovery: true,
+    }),
 
   me: (options?: { silentAuth?: boolean }) =>
     requestJson<{ user: UserProfile | null; authenticated?: boolean }>('/api/auth/me', {
       silentAuth: options?.silentAuth,
     }),
+
+  refreshSession: (options?: { silentAuth?: boolean }) =>
+    requestJson<{ token: string; expiresAt: string; user: UserProfile }>(
+      '/api/auth/session/refresh',
+      {
+        method: 'POST',
+        silentAuth: options?.silentAuth ?? true,
+        skipSessionRecovery: true,
+      }
+    ),
 
   updateProfile: (payload: { name?: string; defaultModelId?: string }) =>
     requestJson<{ user: UserProfile }>('/api/auth/profile', {
@@ -811,12 +885,15 @@ export const api = {
     }),
 
   adminTestProvider: (id: string) =>
-    requestJson<{ ok: boolean; latencyMs: number; message: string; status?: number }>(
-      `/api/admin/providers/${encodeURIComponent(id)}/test`,
-      {
-        method: 'POST',
-      }
-    ),
+    requestJson<{
+      ok: boolean;
+      isConfigured?: boolean;
+      latencyMs: number;
+      message: string;
+      status?: number;
+    }>(`/api/admin/providers/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+    }),
 
   adminModelHub: (params?: { routeId?: string; q?: string; limit?: number; refresh?: boolean }) => {
     const qs = new URLSearchParams();
@@ -1515,25 +1592,34 @@ export async function streamChatRequest(
   callbacks: StreamChatCallbacks,
   signal: AbortSignal
 ): Promise<void> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  if (authToken) {
-    headers.Authorization = `Bearer ${authToken}`;
+  if (!authToken && hasActiveSession && !signal.aborted) {
+    await recoverSessionTokenSingleFlight();
   }
 
-  const doStreamFetch = () =>
-    fetch('/api/chat/stream', {
+  const doStreamFetch = () => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Guest-Id': guestClientId,
+      'X-Requested-With': 'fetch',
+    };
+    if (authToken) {
+      headers.Authorization = `Bearer ${authToken}`;
+    }
+    return fetch('/api/chat/stream', {
       method: 'POST',
       credentials: 'include',
+      cache: 'no-store',
       headers,
       body: JSON.stringify(payload),
       signal,
     });
+  };
 
   let res = await doStreamFetch();
+  let attemptedProxyRetry = false;
+  let attemptedSessionRecovery = false;
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     const contentType = res.headers.get('content-type') || '';
     const isHtml = /text\/html/i.test(contentType);
     if (res.ok && !isHtml) {
@@ -1551,7 +1637,7 @@ export async function streamChatRequest(
     const rawErrMsg = errBody.error || `Request failed (${res.status})`;
 
     if (
-      attempt === 0 &&
+      !attemptedProxyRetry &&
       shouldRetryRedirectedMutation({
         method: 'POST',
         status: res.status,
@@ -1562,13 +1648,32 @@ export async function streamChatRequest(
         isHtmlResponse: isHtmlBody,
       })
     ) {
+      attemptedProxyRetry = true;
       await warmUpProxySession(signal);
       res = await doStreamFetch();
       continue;
     }
 
+    if (
+      res.status === 401 &&
+      !attemptedSessionRecovery &&
+      !signal.aborted &&
+      (!errBody.code || errBody.code === 'SESSION_INVALID')
+    ) {
+      attemptedSessionRecovery = true;
+      const recoveredToken = await recoverSessionTokenSingleFlight();
+      if (recoveredToken) {
+        authToken = recoveredToken;
+        hasActiveSession = true;
+        res = await doStreamFetch();
+        continue;
+      }
+    }
+
     const errMsg = formatProxyRecoveryError(rawErrMsg, errBody.code, isHtmlBody);
-    handleSessionExpiredIfApplicable('/api/chat/stream', res.status, errMsg, errBody.code);
+    if (!signal.aborted) {
+      handleSessionExpiredIfApplicable('/api/chat/stream', res.status, errMsg, errBody.code);
+    }
     callbacks.onError(errMsg);
     return;
   }

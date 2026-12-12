@@ -127,3 +127,82 @@ test('probeProviderLiveConnection blocks private/loopback URLs (SSRF guard)', as
     else process.env.TEST_SSRF_KEY = prevKey;
   }
 });
+
+test('probeProviderLiveConnection for FreeModel uses max_tokens >= 16 and falls back if first probe model returns 400', async () => {
+  const prevKey = process.env.FREEMODEL_API_KEY;
+  const prevFetch = globalThis.fetch;
+  process.env.FREEMODEL_API_KEY = 'fm_test_valid_length_key_12345';
+  const calls: Array<{ model?: string; max_tokens?: number }> = [];
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body || '{}')) as {
+      model?: string;
+      max_tokens?: number;
+    };
+    calls.push(body);
+    if (calls.length === 1) {
+      return new Response(JSON.stringify({ error: { message: 'Temporary model error' } }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ id: 'chatcmpl-1', choices: [] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const res = await probeProviderLiveConnection({
+      id: 'prov-freemodel',
+      slug: 'freemodel',
+      name: 'FreeModel (freemodel.in)',
+      baseUrl: 'https://freemodel.in/v1',
+      envKeyName: 'FREEMODEL_API_KEY',
+      isActive: true,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.isConfigured, true);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].max_tokens, 16);
+    assert.equal(calls[1].model, 'gemini-4-hydrogen');
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevKey === undefined) delete process.env.FREEMODEL_API_KEY;
+    else process.env.FREEMODEL_API_KEY = prevKey;
+  }
+});
+
+test('probeProviderLiveConnection for FreeModel stops immediately on 401 and surfaces safe detail', async () => {
+  const prevKey = process.env.FREEMODEL_API_KEY;
+  const prevFetch = globalThis.fetch;
+  process.env.FREEMODEL_API_KEY = 'fm_test_bad_key_12345';
+  let callCount = 0;
+  globalThis.fetch = (async () => {
+    callCount += 1;
+    return new Response(
+      JSON.stringify({ error: { message: 'Invalid API key fm_test_bad_key_12345 provided.' } }),
+      { status: 401, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const res = await probeProviderLiveConnection({
+      id: 'prov-freemodel',
+      slug: 'freemodel',
+      name: 'FreeModel (freemodel.in)',
+      baseUrl: 'https://freemodel.in/v1',
+      envKeyName: 'FREEMODEL_API_KEY',
+      isActive: true,
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.isConfigured, true);
+    assert.equal(res.status, 401);
+    assert.equal(callCount, 1);
+    assert.doesNotMatch(res.message, /fm_test_bad_key_12345/);
+    assert.match(res.message, /\[redacted\]/);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevKey === undefined) delete process.env.FREEMODEL_API_KEY;
+    else process.env.FREEMODEL_API_KEY = prevKey;
+  }
+});

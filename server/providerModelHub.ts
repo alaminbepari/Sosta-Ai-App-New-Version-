@@ -1146,8 +1146,44 @@ export function searchHubDiscoveredModels(
     .map((s) => s.item);
 }
 
+function extractSafeProbeErrorDetail(rawText: string): string {
+  const trimmed = rawText.trim();
+  if (!trimmed) return '';
+  let extracted = trimmed;
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      error?: { message?: unknown } | unknown;
+      message?: unknown;
+      detail?: unknown;
+    };
+    if (
+      parsed.error &&
+      typeof parsed.error === 'object' &&
+      'message' in parsed.error &&
+      typeof parsed.error.message === 'string'
+    ) {
+      extracted = parsed.error.message;
+    } else if (typeof parsed.error === 'string') {
+      extracted = parsed.error;
+    } else if (typeof parsed.message === 'string') {
+      extracted = parsed.message;
+    } else if (typeof parsed.detail === 'string') {
+      extracted = parsed.detail;
+    }
+  } catch {
+    // plain text error response
+  }
+  const clean = extracted
+    .replace(/\b(?:fm|sk|AIza)[A-Za-z0-9_-]{8,}\b/g, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean || clean.startsWith('<')) return '';
+  return clean.slice(0, 180);
+}
+
 export async function probeProviderLiveConnection(provider: HubProviderRow): Promise<{
   ok: boolean;
+  isConfigured: boolean;
   latencyMs: number;
   status?: number;
   message: string;
@@ -1156,6 +1192,7 @@ export async function probeProviderLiveConnection(provider: HubProviderRow): Pro
   if (!apiKey) {
     return {
       ok: false,
+      isConfigured: false,
       latencyMs: 0,
       message: `${provider.envKeyName} is not set in server environment secrets.`,
     };
@@ -1166,14 +1203,107 @@ export async function probeProviderLiveConnection(provider: HubProviderRow): Pro
   if (!urlCheck.valid) {
     return {
       ok: false,
+      isConfigured: true,
       latencyMs: 0,
       message: urlCheck.error || 'Provider Base URL is not allowed.',
     };
   }
 
   const slug = provider.slug.toLowerCase();
-  let method: 'GET' | 'POST' = 'GET';
-  let body: string | undefined;
+
+  if (slug === 'freemodel') {
+    // FreeModel's /v1/models endpoint is public, so verify the API key against /chat/completions.
+    // Use max_tokens: 16 (safe minimum across GPT/Claude/Gemini upstreams; max_tokens: 1 triggers HTTP 400 on some models)
+    // and fall back across fast catalog models if one model has a non-auth upstream 400/5xx issue.
+    const url = `${baseUrl}/chat/completions`;
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    };
+    const probePayloads: Array<Record<string, unknown>> = [
+      {
+        model: 'gpt-6-luna',
+        messages: [{ role: 'user', content: 'hi' }],
+        max_tokens: 16,
+      },
+      {
+        model: 'gemini-4-hydrogen',
+        messages: [{ role: 'user', content: 'hi' }],
+        max_tokens: 16,
+      },
+      {
+        model: 'deepseek-v4-flash',
+        messages: [{ role: 'user', content: 'hi' }],
+      },
+    ];
+
+    const startedAt = Date.now();
+    let lastStatus: number | undefined;
+    let lastDetail = '';
+
+    for (const payload of probePayloads) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10_000);
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+        const latencyMs = Date.now() - startedAt;
+        if (response.ok) {
+          return {
+            ok: true,
+            isConfigured: true,
+            latencyMs,
+            status: response.status,
+            message: `${provider.name} connected successfully (${latencyMs} ms).`,
+          };
+        }
+        lastStatus = response.status;
+        const errText = await response.text().catch(() => '');
+        lastDetail = extractSafeProbeErrorDetail(errText);
+        // Stop immediately on auth or billing failures — retrying another model won't fix a bad/unfunded key
+        if (response.status === 401 || response.status === 402 || response.status === 403) {
+          return {
+            ok: false,
+            isConfigured: true,
+            latencyMs,
+            status: response.status,
+            message: lastDetail
+              ? `${provider.name} rejected the key (HTTP ${response.status}): ${lastDetail}`
+              : `${provider.name} rejected the API key (HTTP ${response.status}).`,
+          };
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          isConfigured: true,
+          latencyMs: Date.now() - startedAt,
+          message:
+            err instanceof Error && err.name === 'AbortError'
+              ? `${provider.name} timed out after 10s.`
+              : `${provider.name} connection check failed.`,
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    const totalLatency = Date.now() - startedAt;
+    return {
+      ok: false,
+      isConfigured: true,
+      latencyMs: totalLatency,
+      status: lastStatus,
+      message: lastDetail
+        ? `${provider.name} returned HTTP ${lastStatus ?? 'error'}: ${lastDetail}`
+        : `${provider.name} returned HTTP ${lastStatus ?? 'error'}.`,
+    };
+  }
+
   let url = `${baseUrl}/models`;
   let headers: Record<string, string> = {
     Accept: 'application/json',
@@ -1186,20 +1316,6 @@ export async function probeProviderLiveConnection(provider: HubProviderRow): Pro
   } else if (slug === 'openrouter') {
     url = 'https://openrouter.ai/api/v1/auth/key';
     headers = { Accept: 'application/json', Authorization: `Bearer ${apiKey}` };
-  } else if (slug === 'freemodel') {
-    // FreeModel's /v1/models endpoint is public, so verify the API key against /chat/completions
-    method = 'POST';
-    url = `${baseUrl}/chat/completions`;
-    headers = {
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    };
-    body = JSON.stringify({
-      model: 'gpt-6-luna',
-      messages: [{ role: 'user', content: 'hi' }],
-      max_tokens: 1,
-    });
   } else if (slug === 'anthropic') {
     url = `${baseUrl}/models?limit=1`;
     headers = {
@@ -1214,29 +1330,36 @@ export async function probeProviderLiveConnection(provider: HubProviderRow): Pro
   const timer = setTimeout(() => controller.abort(), 10_000);
   try {
     const response = await fetch(url, {
-      method,
+      method: 'GET',
       headers,
-      body,
       signal: controller.signal,
     });
     const latencyMs = Date.now() - startedAt;
     if (response.ok) {
       return {
         ok: true,
+        isConfigured: true,
         latencyMs,
         status: response.status,
         message: `${provider.name} connected successfully (${latencyMs} ms).`,
       };
     }
+    const errText = await response.text().catch(() => '');
+    const detail = extractSafeProbeErrorDetail(errText);
+    const isAuthFailure = response.status === 401 || response.status === 403;
     return {
       ok: false,
+      isConfigured: true,
       latencyMs,
       status: response.status,
-      message: `${provider.name} rejected the key or returned HTTP ${response.status}.`,
+      message: detail
+        ? `${provider.name} ${isAuthFailure ? 'rejected the key' : 'returned'} (HTTP ${response.status}): ${detail}`
+        : `${provider.name} ${isAuthFailure ? 'rejected the key' : 'returned'} HTTP ${response.status}.`,
     };
   } catch (err) {
     return {
       ok: false,
+      isConfigured: true,
       latencyMs: Date.now() - startedAt,
       message:
         err instanceof Error && err.name === 'AbortError'

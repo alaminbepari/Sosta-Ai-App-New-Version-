@@ -63,7 +63,7 @@ test('Dirty Dozen Guard #8 & #11: Strict server timestamps and immutable message
 });
 
 test('Bootstrapped Firestore admin email matches project owner and excludes stale emails', () => {
-  assert.ok(rulesText.includes("request.auth.token.email == 'alaminislambepari7@gmail.com'"));
-  assert.ok(!rulesText.includes('shuvoniloy7@gmail.com'));
+  assert.ok(rulesText.includes("request.auth.token.email == 'shuvoniloy7@gmail.com'"));
+  assert.ok(!rulesText.includes('alaminislambepari7@gmail.com'));
 });
 

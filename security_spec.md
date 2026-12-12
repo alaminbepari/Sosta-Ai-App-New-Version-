@@ -9,7 +9,7 @@
 
 ## 2. The "Dirty Dozen" Adversarial Payloads (Must Return PERMISSION_DENIED)
 1. **Shadow Field Injection on User Profile Create**: `{ uid, email, displayName, defaultModelId, theme, createdAt, updatedAt, isAdmin: true, role: "admin" }` -> Rejected by `hasOnly(...)`.
-2. **Email Spoofing Admin Escalation**: Auth token with `email: "alaminislambepari7@gmail.com"` and `email_verified: false` attempting to read another user's profile -> Rejected by `request.auth.token.email_verified == true`.
+2. **Email Spoofing Admin Escalation**: Auth token with `email: "shuvoniloy7@gmail.com"` and `email_verified: false` attempting to read another user's profile -> Rejected by `request.auth.token.email_verified == true`.
 3. **Cross-Tenant PII Read**: Authenticated user B (`uid: "userB"`) calling `get(/users/userA)` -> Rejected by `isOwner(userId) || isAdmin()`.
 4. **Blanket User Listing**: Non-admin user calling `list(/users)` -> Rejected by `allow list: if isAdmin()`.
 5. **Identity Spoofing on Project Create**: User A creating `/users/userA/projects/proj1` with `userId: "userB"` -> Rejected by `data.userId == request.auth.uid`.

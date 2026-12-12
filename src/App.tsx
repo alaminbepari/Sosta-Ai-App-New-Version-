@@ -19,9 +19,11 @@ import {
   getAuthToken,
   isGoogleSignInInProgress,
   isSessionActive,
+  recoverSessionTokenSingleFlight,
   setAuthToken,
   setOnUnauthorizedHandler,
   setSessionActive,
+  setSessionRecoveryHandler,
 } from './lib/api';
 import { setGlobalProviderFamilyBranding } from './lib/providerFamilyUtils';
 import { auth } from './lib/firebase';
@@ -236,15 +238,28 @@ export default function App() {
     return () => unsub();
   }, [loadBranding]);
 
-  // Restore active session from HttpOnly cookie on page load/refresh
+  // Restore active session from HttpOnly cookie on page load/refresh and mint an in-memory Bearer token
   useEffect(() => {
     let active = true;
     const restorePromise = api
       .me({ silentAuth: true })
-      .then((res) => {
+      .then(async (res) => {
         if (active && res.user) {
           setSessionActive(true);
           setUser(res.user);
+          if (!getAuthToken()) {
+            try {
+              const refreshed = await api.refreshSession({ silentAuth: true });
+              if (active && refreshed?.token) {
+                setAuthToken(refreshed.token);
+                if (refreshed.user) {
+                  setUser(refreshed.user);
+                }
+              }
+            } catch {
+              // Keep cookie session active; silent recovery handler retries if a mutation hits 401
+            }
+          }
           return true;
         }
         return false;
@@ -276,6 +291,9 @@ export default function App() {
             if (res.user) {
               setSessionActive(true);
               setUser(res.user);
+              if (!getAuthToken()) {
+                void recoverSessionTokenSingleFlight();
+              }
             }
           })
           .catch(() => {});
@@ -288,6 +306,63 @@ export default function App() {
   useEffect(() => {
     isAdminPortalRef.current = isAdminPortal;
   }, [isAdminPortal]);
+
+  const userRef = useRef(user);
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
+  useEffect(() => {
+    setSessionRecoveryHandler(async () => {
+      // Preserve Admin Portal 2FA / Access PIN security boundary
+      if (isAdminPortalRef.current || isAdminPortalPath(window.location.pathname)) {
+        return null;
+      }
+
+      try {
+        const refreshed = await api.refreshSession({ silentAuth: true });
+        if (refreshed?.token) {
+          setAuthToken(refreshed.token);
+          if (refreshed.user) {
+            setUser(refreshed.user);
+          }
+          return refreshed.token;
+        }
+      } catch {
+        // Cookie or previous Bearer token unavailable — try Firebase Auth re-exchange below
+      }
+
+      const fbUser = auth.currentUser;
+      if (fbUser && fbUser.emailVerified && !isGoogleSignInInProgress()) {
+        try {
+          const idToken = await fbUser.getIdToken(true);
+          const res = await api.firebaseLogin({ idToken }, { silentAuth: true });
+          if ('token' in res && res.token && res.user) {
+            setAuthToken(res.token);
+            setSessionActive(true);
+            setUser(res.user);
+            return res.token;
+          }
+        } catch {
+          // Backend policy rejected (e.g. suspended or Admin 2FA required)
+        }
+      }
+
+      return null;
+    });
+
+    const onVisibilityResume = () => {
+      if (document.visibilityState === 'visible' && userRef.current && !getAuthToken()) {
+        void recoverSessionTokenSingleFlight();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityResume);
+
+    return () => {
+      setSessionRecoveryHandler(null);
+      document.removeEventListener('visibilitychange', onVisibilityResume);
+    };
+  }, []);
 
   // Track Firebase Auth state and sync verified Google users with Firestore + backend session
   useEffect(() => {

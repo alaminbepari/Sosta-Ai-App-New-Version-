@@ -132,7 +132,7 @@ import {
   saveFirestorePaymentConfig,
 } from '../lib/firestoreSync';
 
-const OWNER_ADMIN_EMAIL = 'alaminislambepari7@gmail.com';
+const OWNER_ADMIN_EMAIL = 'shuvoniloy7@gmail.com';
 const ALL_CAPABILITIES: ModelCapability[] = [
   'chat',
   'writing',
@@ -680,6 +680,13 @@ export function AdminDashboard({
     setProviderTestResults((prev) => ({ ...prev, [prov.id]: { loading: true } }));
     try {
       const res = await api.adminTestProvider(prov.id);
+      if (typeof res.isConfigured === 'boolean') {
+        setProviders((prev) =>
+          prev.map((item) =>
+            item.id === prov.id ? { ...item, isConfigured: res.isConfigured! } : item
+          )
+        );
+      }
       setProviderTestResults((prev) => ({
         ...prev,
         [prov.id]: {

@@ -43,7 +43,7 @@ import {
   verifyTotpCode,
 } from '../adminSecurity';
 
-const OWNER_ADMIN_EMAIL = 'alaminislambepari7@gmail.com';
+const OWNER_ADMIN_EMAIL = 'shuvoniloy7@gmail.com';
 
 export const authRouter = Router();
 
@@ -57,6 +57,12 @@ const adminAuthRateLimit = createRateLimiter({
   windowMs: 60_000,
   maxRequests: 12,
   keyPrefix: 'admin-auth',
+});
+
+const sessionRefreshRateLimit = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 60,
+  keyPrefix: 'session-refresh',
 });
 
 function resolveDefaultFreeCredits(
@@ -1374,6 +1380,16 @@ authRouter.get('/me', (req, res) => {
 
   const user = loadUserProfile(row.id);
   res.json({ user, authenticated: true });
+});
+
+authRouter.post('/session/refresh', sessionRefreshRateLimit, requireAuth, (req, res) => {
+  const authUser = req.authUser!;
+  const nowIso = new Date().toISOString();
+  db.prepare('DELETE FROM sessions WHERE user_id = ? AND expires_at <= ?').run(authUser.id, nowIso);
+  const session = createSession(authUser.id, { role: authUser.role, revokeExisting: false });
+  const user = loadUserProfile(authUser.id);
+  setSessionCookie(req, res, session.token, session.maxAgeSec);
+  res.json({ token: session.token, expiresAt: session.expiresAt, user });
 });
 
 const updateProfileSchema = z.object({

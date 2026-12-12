@@ -102,26 +102,27 @@ import { ChatInterface, type GuestQuotaState } from './ChatInterface';
 import type { LegalDocType } from './LegalPageView';
 import { MobileSwipeDrawer } from './MobileSwipeDrawer';
 import { PWAInstallButton } from './PWAInstallButton';
-import { lazyWithRetry } from '../lib/lazyWithRetry';
+import { lazyWithRetry, scheduleBackgroundPreload } from '../lib/lazyWithRetry';
 
-const FlowStudio = lazyWithRetry(() =>
-  import('./FlowStudio').then((m) => ({ default: m.FlowStudio }))
-);
+const loadFlowStudio = () => import('./FlowStudio').then((m) => ({ default: m.FlowStudio }));
+const loadAccountViews = () => import('./AccountViews');
+const loadConnectorsDirectoryView = () =>
+  import('./ConnectorsDirectoryView').then((m) => ({ default: m.ConnectorsDirectoryView }));
+const loadMotionVideoStudio = () =>
+  import('./MotionVideoStudio').then((m) => ({ default: m.MotionVideoStudio }));
+
+const FlowStudio = lazyWithRetry(loadFlowStudio);
 const SettingsProfileView = lazyWithRetry(() =>
-  import('./AccountViews').then((m) => ({ default: m.SettingsProfileView }))
+  loadAccountViews().then((m) => ({ default: m.SettingsProfileView }))
 );
 const SubscriptionBillingView = lazyWithRetry(() =>
-  import('./AccountViews').then((m) => ({ default: m.SubscriptionBillingView }))
+  loadAccountViews().then((m) => ({ default: m.SubscriptionBillingView }))
 );
 const UsageCreditsView = lazyWithRetry(() =>
-  import('./AccountViews').then((m) => ({ default: m.UsageCreditsView }))
+  loadAccountViews().then((m) => ({ default: m.UsageCreditsView }))
 );
-const ConnectorsDirectoryView = lazyWithRetry(() =>
-  import('./ConnectorsDirectoryView').then((m) => ({ default: m.ConnectorsDirectoryView }))
-);
-const MotionVideoStudio = lazyWithRetry(() =>
-  import('./MotionVideoStudio').then((m) => ({ default: m.MotionVideoStudio }))
-);
+const ConnectorsDirectoryView = lazyWithRetry(loadConnectorsDirectoryView);
+const MotionVideoStudio = lazyWithRetry(loadMotionVideoStudio);
 
 const LazyViewFallback = (
   <div className="h-full flex flex-col items-center justify-center gap-3 p-8 text-sm text-[#6B6B6B] dark:text-[#A1A1AA]">
@@ -328,6 +329,16 @@ export function UserWorkspace({
       setLastSettingsTab(section);
     }
   }, [activePane, section]);
+
+  // Preload lazy workspace panes during idle time so switching menus is instant and shares the initial module graph
+  useEffect(() => {
+    return scheduleBackgroundPreload([
+      loadAccountViews,
+      loadConnectorsDirectoryView,
+      loadFlowStudio,
+      loadMotionVideoStudio,
+    ]);
+  }, []);
 
   // Reset cached private panes cleanly when signing in, signing out, or switching accounts
   const prevAccountIdRef = useRef<string>(user?.id || 'guest');

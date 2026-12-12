@@ -659,15 +659,22 @@ async function streamOpenAICompatible(
         )
       : formattedMessages;
 
+    const effectiveModelKey =
+      params.providerSlug === 'freemodel'
+        ? mapModelKeyToFreeModel(params.modelKey)
+        : params.modelKey;
+    const effectiveMaxTokens =
+      params.providerSlug === 'freemodel' ? Math.max(16, maxTokens) : maxTokens;
+
     const payload: Record<string, unknown> = {
-      model: params.modelKey,
+      model: effectiveModelKey,
       messages: messagesToSend,
       stream: true,
     };
     if (usesCompletionTokensParam) {
-      payload.max_completion_tokens = maxTokens;
+      payload.max_completion_tokens = effectiveMaxTokens;
     } else {
-      payload.max_tokens = maxTokens;
+      payload.max_tokens = effectiveMaxTokens;
     }
     if (params.providerSlug === 'openai' || params.providerSlug === 'openrouter') {
       payload.stream_options = { include_usage: true };

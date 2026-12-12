@@ -272,24 +272,31 @@ export function verifySameOriginMutation(req: Request, res: Response, next: Next
   next();
 }
 
-export function extractBearerToken(req: Request): string | null {
+function extractSessionCandidates(req: Request): { bearerToken: string | null; cookieToken: string | null } {
+  let bearerToken: string | null = null;
   const header = req.headers.authorization;
   if (header && header.startsWith('Bearer ')) {
     const token = header.slice(7).trim();
-    if (token.length > 10) return token;
+    if (token.length > 10) {
+      bearerToken = token;
+    }
   }
   const cookies = parseCookieHeader(req.headers.cookie);
-  const cookieToken = cookies[SESSION_COOKIE_NAME]?.trim();
-  return cookieToken && cookieToken.length > 10 ? cookieToken : null;
+  const rawCookie = cookies[SESSION_COOKIE_NAME]?.trim();
+  const cookieToken = rawCookie && rawCookie.length > 10 ? rawCookie : null;
+  return { bearerToken, cookieToken };
 }
 
-export function requireAuth(req: Request, res: Response, next: NextFunction): void {
-  const token = extractBearerToken(req);
-  if (!token) {
-    res.status(401).json({ code: 'SESSION_INVALID', error: 'Authentication required. Please sign in.' });
-    return;
-  }
+export function extractBearerToken(req: Request): string | null {
+  const { bearerToken, cookieToken } = extractSessionCandidates(req);
+  return bearerToken ?? cookieToken;
+}
 
+function lookupSessionUser(token: string): {
+  row?: AuthenticatedUserRow & { expires_at: string };
+  tokenHash: string;
+  expired: boolean;
+} {
   const tokenHash = hashSessionToken(token);
   const row = db
     .prepare(
@@ -302,49 +309,81 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
     .get(tokenHash) as (AuthenticatedUserRow & { expires_at: string }) | undefined;
 
   if (!row) {
-    clearSessionCookie(req, res);
-    res.status(401).json({ code: 'SESSION_INVALID', error: 'Invalid or expired session. Please sign in again.' });
-    return;
+    return { tokenHash, expired: false };
   }
 
   if (Date.parse(row.expires_at) <= Date.now()) {
     db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
-    clearSessionCookie(req, res);
-    res.status(401).json({ code: 'SESSION_INVALID', error: 'Session expired. Please sign in again.' });
+    return { tokenHash, expired: true };
+  }
+
+  return { row, tokenHash, expired: false };
+}
+
+export function requireAuth(req: Request, res: Response, next: NextFunction): void {
+  const { bearerToken, cookieToken } = extractSessionCandidates(req);
+  if (!bearerToken && !cookieToken) {
+    res.status(401).json({ code: 'SESSION_INVALID', error: 'Authentication required. Please sign in.' });
     return;
   }
 
-  if (row.status === 'suspended') {
+  let matched: { row?: AuthenticatedUserRow & { expires_at: string }; tokenHash: string; expired: boolean } | null = null;
+  let cookieInvalidOrExpired = false;
+
+  if (bearerToken) {
+    const resBearer = lookupSessionUser(bearerToken);
+    if (resBearer.row) {
+      matched = resBearer;
+    } else if (cookieToken === bearerToken) {
+      cookieInvalidOrExpired = true;
+    }
+  }
+
+  if (!matched && cookieToken && cookieToken !== bearerToken) {
+    const resCookie = lookupSessionUser(cookieToken);
+    if (resCookie.row) {
+      matched = resCookie;
+    } else {
+      cookieInvalidOrExpired = true;
+    }
+  }
+
+  if (!matched || !matched.row) {
+    if (cookieInvalidOrExpired) {
+      clearSessionCookie(req, res);
+    }
+    res.status(401).json({
+      code: 'SESSION_INVALID',
+      error: matched?.expired
+        ? 'Session expired. Please sign in again.'
+        : 'Invalid or expired session. Please sign in again.',
+    });
+    return;
+  }
+
+  if (matched.row.status === 'suspended') {
     res.status(403).json({ error: 'Your account has been suspended. Contact support for assistance.' });
     return;
   }
 
-  req.authUser = row;
-  req.sessionTokenHash = tokenHash;
+  req.authUser = matched.row;
+  req.sessionTokenHash = matched.tokenHash;
   next();
 }
 
 export function optionalAuth(req: Request, _res: Response, next: NextFunction): void {
-  const token = extractBearerToken(req);
-  if (!token) {
-    next();
-    return;
-  }
+  const { bearerToken, cookieToken } = extractSessionCandidates(req);
+  const candidates = [bearerToken, cookieToken].filter(
+    (token, idx, arr): token is string => Boolean(token) && arr.indexOf(token) === idx
+  );
 
-  const tokenHash = hashSessionToken(token);
-  const row = db
-    .prepare(
-      `SELECT u.id, u.email, u.name, u.role, u.status, u.credits_balance, u.plan_id,
-              u.billing_cycle, u.cycle_renews_at, u.default_model_id, u.created_at, s.expires_at
-       FROM sessions s
-       JOIN users u ON u.id = s.user_id
-       WHERE s.token_hash = ?`
-    )
-    .get(tokenHash) as (AuthenticatedUserRow & { expires_at: string }) | undefined;
-
-  if (row && Date.parse(row.expires_at) > Date.now() && row.status !== 'suspended') {
-    req.authUser = row;
-    req.sessionTokenHash = tokenHash;
+  for (const token of candidates) {
+    const resLookup = lookupSessionUser(token);
+    if (resLookup.row && resLookup.row.status !== 'suspended') {
+      req.authUser = resLookup.row;
+      req.sessionTokenHash = resLookup.tokenHash;
+      return next();
+    }
   }
   next();
 }

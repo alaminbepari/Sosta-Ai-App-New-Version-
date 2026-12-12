@@ -99,7 +99,7 @@ import {
   validateBdMobileNumber,
 } from '../../shared/manualPaymentLogic';
 
-const OWNER_ADMIN_EMAIL = 'alaminislambepari7@gmail.com';
+const OWNER_ADMIN_EMAIL = 'shuvoniloy7@gmail.com';
 
 export const adminRouter = Router();
 adminRouter.use((_req, res, next) => {
