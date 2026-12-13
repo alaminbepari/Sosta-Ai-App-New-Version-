@@ -4677,11 +4677,23 @@ export async function handleMcpOAuthCallback(req: Request, res: Response): Promi
 // AI Motion Video Studio (GPT Script -> Gemini Voiceover + Claude Storyboard -> Canvas Code)
 // ---------------------------------------------------------------------------
 const motionVisualStyleSchema = z.enum([
+  '2.5D Cinema',
+  'SaaS 3D Showcase',
   'Kinetic Typography',
   'Tech Explainer',
   'Infographic',
   'Dark Neon',
 ]);
+const motionDimensionSchema = z.enum(['2D', '2.5D']);
+const motionCameraSchema = z.enum([
+  'zoom-in',
+  'zoom-out',
+  'pan-left',
+  'pan-right',
+  'orbit-tilt',
+  'static',
+]);
+const motionTransitionSchema = z.enum(['fade', 'slide', 'zoom-blur', 'flip-3d', 'wipe']);
 const motionAspectRatioSchema = z.enum(['16:9', '9:16', '1:1']);
 const motionDurationSchema = z.union([
   z.literal(15),
@@ -4718,7 +4730,7 @@ const motionFootageFramesArraySchema = z
 const motionWavAudioDataUrlSchema = z
   .string()
   .max(4_500_000)
-  .regex(/^data:audio\/wav;base64,[A-Za-z0-9+/=]+$/)
+  .regex(/^data:audio\/(wav|mpeg|mp3|ogg|webm);base64,[A-Za-z0-9+/=]+$/)
   .optional();
 
 const motionVoiceoverSceneSchema = z.object({
@@ -4757,6 +4769,20 @@ const motionStoryboardSceneSchema = z.object({
     'callout-finale',
   ]),
   metricHighlight: z.string().max(32).optional(),
+  badgeLabel: z.string().max(48).optional(),
+  bulletPoints: z.array(z.string().max(100)).max(4).optional(),
+  chartValues: z
+    .array(
+      z.object({
+        label: z.string().max(18),
+        value: z.number().min(0).max(100000),
+      })
+    )
+    .max(6)
+    .optional(),
+  cameraMotion: motionCameraSchema.optional(),
+  transitionStyle: motionTransitionSchema.optional(),
+  depthIntensity: z.number().min(0).max(1).optional(),
   voiceoverText: z.string().max(520).optional(),
   audioDataUrl: motionWavAudioDataUrlSchema,
   audioDurationSec: z.number().min(0.2).max(35).optional(),
@@ -4769,6 +4795,9 @@ const motionStoryboardPayloadSchema = z.object({
   aspectRatio: motionAspectRatioSchema,
   totalDurationSec: z.number().min(2).max(240),
   targetDurationSec: motionDurationSchema.optional(),
+  motionDimension: motionDimensionSchema.optional(),
+  depthIntensity: z.number().min(0).max(1).optional(),
+  showCaptions: z.boolean().optional(),
   voiceName: motionVoiceNameSchema.optional(),
   includeVoiceover: z.boolean().optional(),
   hasVideoFootage: z.boolean().optional(),
@@ -4794,6 +4823,10 @@ const directProduceMotionVideoBodySchema = z.object({
   visualStyle: motionVisualStyleSchema,
   aspectRatio: motionAspectRatioSchema,
   durationSec: motionDurationSchema,
+  motionDimension: motionDimensionSchema.optional(),
+  voiceName: motionVoiceNameSchema.optional(),
+  includeVoiceover: z.boolean().optional(),
+  showCaptions: z.boolean().optional(),
   referenceImages: motionReferenceImagesArraySchema,
   hasVideoFootage: z.boolean().optional(),
   footageDurationSec: z.number().min(0.5).max(3600).optional(),
@@ -4928,14 +4961,20 @@ workspaceRouter.get('/motion-video/config', requireAuth, (req, res) => {
     allowedPlanSlugs: cfg.allowedPlanSlugs,
     maxDurationSec: isAdmin ? 120 : cfg.maxDurationSec,
     scriptModelName,
-    voiceoverEnabled: cfg.voiceoverEnabled && Boolean(resolveProviderApiKey('GEMINI_API_KEY')),
+    voiceoverEnabled:
+      cfg.voiceoverEnabled &&
+      Boolean(
+        resolveProviderApiKey('GEMINI_API_KEY') ||
+          resolveProviderApiKey('OPENAI_API_KEY') ||
+          resolveProviderApiKey('ELEVENLABS_API_KEY')
+      ),
     defaultVoiceName: cfg.defaultVoiceName,
     storyboardModelName,
     renderCodeModelName,
   });
 });
 
-// Fast Direct Step 1 -> Step 2: Voiceover input + optional footage + multiple images -> silent background TTS + synced Storyboard & Animation
+// Fast Direct Step 1 -> Step 2: Voiceover input + optional footage + multiple images -> multi-provider TTS + 2D/2.5D Remotion Storyboard
 workspaceRouter.post('/motion-video/direct-produce', requireAuth, aiRateLimit, async (req, res) => {
   if (enforceMaintenanceGate(req, res)) return;
   const parsed = directProduceMotionVideoBodySchema.safeParse(req.body ?? {});
@@ -4961,6 +5000,10 @@ workspaceRouter.post('/motion-video/direct-produce', requireAuth, aiRateLimit, a
       visualStyle: parsed.data.visualStyle,
       aspectRatio: parsed.data.aspectRatio,
       durationSec: parsed.data.durationSec,
+      motionDimension: parsed.data.motionDimension,
+      voiceName: parsed.data.voiceName,
+      includeVoiceover: parsed.data.includeVoiceover,
+      showCaptions: parsed.data.showCaptions,
       referenceImages: parsed.data.referenceImages,
       hasVideoFootage: parsed.data.hasVideoFootage,
       footageDurationSec: parsed.data.footageDurationSec,

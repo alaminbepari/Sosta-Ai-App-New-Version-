@@ -6,14 +6,20 @@ import {
   isValidMotionReferenceImageDataUrl,
   rebalanceSceneDurations,
   rebalanceScriptDurations,
+  VALID_MOTION_CAMERAS,
+  VALID_MOTION_TRANSITIONS,
   VALID_MOTION_VOICES,
   type MotionAspectRatio,
+  type MotionCameraStyle,
+  type MotionChartPoint,
   type MotionColorTheme,
+  type MotionDimensionMode,
   type MotionDurationSec,
   type MotionProduceResult,
   type MotionSceneLayout,
   type MotionStoryboard,
   type MotionStoryboardScene,
+  type MotionTransitionStyle,
   type MotionVisualStyle,
   type MotionVoiceName,
   type MotionVoiceoverScene,
@@ -23,6 +29,7 @@ import type { AttachmentPayload, ProviderSlug } from '../shared/types';
 import { db, getMotionVideoConfig } from './db';
 import {
   isProviderEnvConfigured,
+  resolveProviderApiKey,
   routeStreamingCompletion,
   synthesizeSpeechWithGemini,
 } from './aiRouter';
@@ -192,25 +199,63 @@ function isMotionTextCapableModel(m: { modelKey: string; displayName: string }):
   return !NON_TEXT_MOTION_MODEL_RE.test(`${m.modelKey} ${m.displayName}`);
 }
 
+const FREEMODEL_FREE_TIER_ORDER = [
+  'claude-haiku-5.5',
+  'gpt-6.2-astra',
+  'claude-sonnet-5',
+  'glm-5.3-flash',
+  'deepseek-v4.1-flash-1017',
+  'grok-4.7',
+] as const;
+
+const FREEMODEL_AUTO_SKIP_RE = /^(claude-sonnet-5-5|claude-opus-5-5|gpt-6-luna)$/i;
+
 function buildDirectEnvMotionModels(stage: MotionPipelineStage): ResolvedMotionClaudeModel[] {
   const direct: ResolvedMotionClaudeModel[] = [];
 
   if (isProviderEnvConfigured('FREEMODEL_API_KEY')) {
-    // GPT-6 Luna is consistently fast and reliable on FreeModel; keep Claude Sonnet 5.5 as secondary fallback.
+    // Use FreeModel's verified free-tier fast models so free-tier API keys never hit 403 paid-model errors or slow timeouts.
     direct.push(
       {
-        id: 'direct-freemodel-gpt6-luna',
-        displayName: 'GPT-6 Luna (FreeModel)',
-        modelKey: 'gpt-6-luna',
+        id: 'direct-freemodel-claude-haiku-5-5',
+        displayName: 'Claude Haiku 5.5 (FreeModel)',
+        modelKey: 'claude-haiku-5.5',
         providerSlug: 'freemodel',
         baseUrl: FREEMODEL_BASE_URL,
         envKeyName: 'FREEMODEL_API_KEY',
         maxOutputTokens: 6144,
       },
       {
-        id: 'direct-freemodel-claude-sonnet',
-        displayName: 'Claude Sonnet 5.5 (FreeModel)',
-        modelKey: 'claude-sonnet-5-5',
+        id: 'direct-freemodel-gpt6-2-astra',
+        displayName: 'GPT-6.2 Astra (FreeModel)',
+        modelKey: 'gpt-6.2-astra',
+        providerSlug: 'freemodel',
+        baseUrl: FREEMODEL_BASE_URL,
+        envKeyName: 'FREEMODEL_API_KEY',
+        maxOutputTokens: 6144,
+      },
+      {
+        id: 'direct-freemodel-claude-sonnet-5',
+        displayName: 'Claude Sonnet 5 (FreeModel)',
+        modelKey: 'claude-sonnet-5',
+        providerSlug: 'freemodel',
+        baseUrl: FREEMODEL_BASE_URL,
+        envKeyName: 'FREEMODEL_API_KEY',
+        maxOutputTokens: 6144,
+      },
+      {
+        id: 'direct-freemodel-glm-5-3-flash',
+        displayName: 'GLM-5.3 Flash (FreeModel)',
+        modelKey: 'glm-5.3-flash',
+        providerSlug: 'freemodel',
+        baseUrl: FREEMODEL_BASE_URL,
+        envKeyName: 'FREEMODEL_API_KEY',
+        maxOutputTokens: 6144,
+      },
+      {
+        id: 'direct-freemodel-deepseek-v4-1-flash',
+        displayName: 'DeepSeek V4.1 Flash (FreeModel)',
+        modelKey: 'deepseek-v4.1-flash-1017',
         providerSlug: 'freemodel',
         baseUrl: FREEMODEL_BASE_URL,
         envKeyName: 'FREEMODEL_API_KEY',
@@ -368,13 +413,13 @@ function pickBestModelInGroup(
   const isClaude = (m: ResolvedMotionClaudeModel) =>
     /claude|anthropic/i.test(`${m.modelKey} ${m.displayName} ${m.providerSlug}`);
 
-  // On FreeModel, GPT-6 Luna is fastest and most reliable across every stage
+  // On FreeModel, prefer verified fast free-tier models (avoid paid-only 403 models and slow endpoints)
   if (group[0].providerSlug === 'freemodel') {
-    return (
-      group.find((m) => /gpt-6-luna/i.test(m.modelKey)) ||
-      group.find((m) => /gpt-?6|gpt-?5|sonnet/i.test(m.modelKey)) ||
-      group[0]
-    );
+    for (const preferredKey of FREEMODEL_FREE_TIER_ORDER) {
+      const match = group.find((m) => m.modelKey.toLowerCase() === preferredKey);
+      if (match) return match;
+    }
+    return group.find((m) => !FREEMODEL_AUTO_SKIP_RE.test(m.modelKey)) || undefined;
   }
 
   if (stage === 'script') {
@@ -534,8 +579,11 @@ export function resolveMotionModelCandidatesForStage(
 
   // Round 3: secondary backup models from DB providers & direct env fallbacks
   for (const group of providerGroups) {
+    const isFreeModelGroup = group[0]?.providerSlug === 'freemodel';
     const secondary = group.find(
-      (m) => !seen.has(`${m.providerSlug}:${m.baseUrl.toLowerCase()}:${m.modelKey.toLowerCase()}`)
+      (m) =>
+        (!isFreeModelGroup || !FREEMODEL_AUTO_SKIP_RE.test(m.modelKey)) &&
+        !seen.has(`${m.providerSlug}:${m.baseUrl.toLowerCase()}:${m.modelKey.toLowerCase()}`)
     );
     addCandidate(secondary);
   }
@@ -705,6 +753,9 @@ export function normalizeStoryboardPayload(params: {
   aspectRatio: MotionAspectRatio;
   durationSec: number;
   preserveExactSceneDurations?: boolean;
+  motionDimension?: MotionDimensionMode;
+  showCaptions?: boolean;
+  depthIntensity?: number;
   voiceName?: MotionVoiceName;
   includeVoiceover?: boolean;
 }): MotionStoryboard {
@@ -731,6 +782,35 @@ export function normalizeStoryboardPayload(params: {
       : fallbackTheme.mutedText,
   };
 
+  const rawDim = String(params.raw?.motionDimension || params.motionDimension || '').trim();
+  const motionDimension: MotionDimensionMode =
+    rawDim === '2D' || rawDim === '2.5D'
+      ? rawDim
+      : params.motionDimension ?? '2.5D';
+
+  const depthIntensity =
+    typeof params.depthIntensity === 'number' && Number.isFinite(params.depthIntensity)
+      ? Math.max(0, Math.min(1, Number(params.depthIntensity.toFixed(2))))
+      : motionDimension === '2.5D'
+      ? 0.85
+      : 0;
+
+  const showCaptions =
+    typeof params.showCaptions === 'boolean'
+      ? params.showCaptions
+      : typeof params.raw?.showCaptions === 'boolean'
+      ? params.raw.showCaptions
+      : true;
+
+  const defaultCameras: MotionCameraStyle[] =
+    motionDimension === '2.5D'
+      ? ['orbit-tilt', 'zoom-in', 'pan-right', 'zoom-out', 'orbit-tilt']
+      : ['zoom-in', 'pan-right', 'zoom-out', 'pan-left', 'zoom-in'];
+  const defaultTransitions: MotionTransitionStyle[] =
+    motionDimension === '2.5D'
+      ? ['zoom-blur', 'flip-3d', 'slide', 'wipe', 'zoom-blur']
+      : ['fade', 'slide', 'wipe', 'fade', 'slide'];
+
   const rawScenes = Array.isArray(params.raw?.scenes) ? params.raw.scenes : [];
   const parsedScenes: MotionStoryboardScene[] = rawScenes.slice(0, 20).map((item, idx) => {
     const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
@@ -747,6 +827,37 @@ export function normalizeStoryboardPayload(params: {
     const cleanDur = Number.isFinite(rawDur)
       ? Math.max(1.5, Math.min(30, Number(rawDur.toFixed(2))))
       : 5;
+
+    const camRaw = String(obj.cameraMotion || '').trim() as MotionCameraStyle;
+    const cameraMotion: MotionCameraStyle = VALID_MOTION_CAMERAS.has(camRaw)
+      ? camRaw
+      : defaultCameras[idx % defaultCameras.length];
+
+    const transRaw = String(obj.transitionStyle || '').trim() as MotionTransitionStyle;
+    const transitionStyle: MotionTransitionStyle = VALID_MOTION_TRANSITIONS.has(transRaw)
+      ? transRaw
+      : defaultTransitions[idx % defaultTransitions.length];
+
+    const bulletPoints = Array.isArray(obj.bulletPoints)
+      ? (obj.bulletPoints as unknown[])
+          .filter((b): b is string => typeof b === 'string' && b.trim().length > 0)
+          .map((b) => b.trim().slice(0, 80))
+          .slice(0, 4)
+      : undefined;
+
+    const chartValues: MotionChartPoint[] | undefined = Array.isArray(obj.chartValues)
+      ? (obj.chartValues as unknown[])
+          .map((pt) => {
+            if (!pt || typeof pt !== 'object') return null;
+            const rec = pt as Record<string, unknown>;
+            const label = typeof rec.label === 'string' ? rec.label.trim().slice(0, 14) : '';
+            const val = Number(rec.value);
+            if (!label || !Number.isFinite(val)) return null;
+            return { label, value: Math.max(1, Math.min(10000, Number(val.toFixed(1)))) };
+          })
+          .filter((x): x is MotionChartPoint => Boolean(x))
+          .slice(0, 6)
+      : undefined;
 
     return {
       id:
@@ -773,6 +884,18 @@ export function normalizeStoryboardPayload(params: {
         typeof obj.metricHighlight === 'string' && obj.metricHighlight.trim()
           ? obj.metricHighlight.trim().slice(0, 28)
           : undefined,
+      badgeLabel:
+        typeof obj.badgeLabel === 'string' && obj.badgeLabel.trim()
+          ? obj.badgeLabel.trim().slice(0, 42)
+          : undefined,
+      bulletPoints: bulletPoints && bulletPoints.length > 0 ? bulletPoints : undefined,
+      chartValues: chartValues && chartValues.length >= 2 ? chartValues : undefined,
+      cameraMotion,
+      transitionStyle,
+      depthIntensity:
+        typeof obj.depthIntensity === 'number' && Number.isFinite(obj.depthIntensity)
+          ? Math.max(0, Math.min(1, Number(obj.depthIntensity.toFixed(2))))
+          : undefined,
       voiceoverText:
         typeof obj.voiceoverText === 'string' && obj.voiceoverText.trim()
           ? obj.voiceoverText.trim().slice(0, 500)
@@ -787,6 +910,7 @@ export function normalizeStoryboardPayload(params: {
           topic: params.topic,
           durationSec: params.durationSec,
           colorTheme,
+          motionDimension,
         });
 
   const finalScenes = params.preserveExactSceneDurations
@@ -805,7 +929,7 @@ export function normalizeStoryboardPayload(params: {
   const conceptSummary =
     typeof params.raw?.conceptSummary === 'string' && params.raw.conceptSummary.trim()
       ? params.raw.conceptSummary.trim().slice(0, 280)
-      : `${params.visualStyle} motion graphics explainer (${params.aspectRatio}, ${computedTotal}s).`;
+      : `${params.visualStyle} (${motionDimension}) motion graphics explainer (${params.aspectRatio}, ${computedTotal}s).`;
 
   return {
     videoTitle,
@@ -813,6 +937,9 @@ export function normalizeStoryboardPayload(params: {
     visualStyle: params.visualStyle,
     aspectRatio: params.aspectRatio,
     totalDurationSec: computedTotal,
+    motionDimension,
+    depthIntensity,
+    showCaptions,
     voiceName: params.voiceName,
     includeVoiceover: params.includeVoiceover,
     colorTheme,
@@ -911,7 +1038,9 @@ function buildResilientScenesFromText(params: {
   topic: string;
   durationSec: number;
   colorTheme: MotionColorTheme;
+  motionDimension?: MotionDimensionMode;
 }): MotionStoryboardScene[] {
+  const is25D = (params.motionDimension ?? '2.5D') === '2.5D';
   const targetCount = params.durationSec <= 15 ? 3 : params.durationSec <= 30 ? 4 : 6;
   const beats = splitTextIntoMotionBeats(params.topic, targetCount);
 
@@ -925,10 +1054,12 @@ function buildResilientScenesFromText(params: {
         subtitle: params.topic.trim().slice(0, 140) || 'Opening kinetic showcase.',
         voiceoverText: params.topic.trim().slice(0, 320) || 'Welcome to our story.',
         visualAnimation:
-          'Bold title mask reveal with expanding accent underline and ambient glow.',
+          '2.5D perspective headline mask reveal with glowing accent underline and depth parallax.',
         accentColor: params.colorTheme.accent,
         layoutStyle: 'hero-kinetic',
         metricHighlight: extractMetricFromBeat(params.topic),
+        cameraMotion: is25D ? 'orbit-tilt' : 'zoom-in',
+        transitionStyle: is25D ? 'zoom-blur' : 'fade',
       },
       {
         id: 'scene-2',
@@ -938,10 +1069,18 @@ function buildResilientScenesFromText(params: {
         subtitle: params.topic.trim().slice(0, 140) || 'Every detail built for clarity and momentum.',
         voiceoverText: params.topic.trim().slice(0, 320),
         visualAnimation:
-          'Split-screen motion card with animated rising bar metrics and crisp slide reveals.',
+          '2.5D tilted KPI card with animated rising bar chart and crisp kinetic caption sync.',
         accentColor: params.colorTheme.primary,
         layoutStyle: 'split-stat',
         metricHighlight: extractMetricFromBeat(params.topic) || '3x Faster',
+        chartValues: [
+          { label: 'Step 1', value: 38 },
+          { label: 'Step 2', value: 62 },
+          { label: 'Step 3', value: 84 },
+          { label: 'Peak', value: 98 },
+        ],
+        cameraMotion: is25D ? 'zoom-in' : 'pan-right',
+        transitionStyle: is25D ? 'flip-3d' : 'slide',
       },
       {
         id: 'scene-3',
@@ -951,14 +1090,22 @@ function buildResilientScenesFromText(params: {
         subtitle: 'Bring your vision to life with studio-grade motion.',
         voiceoverText: params.topic.trim().slice(0, 200),
         visualAnimation:
-          'Centered finale callout with expanding radial rings and clean kinetic lockup.',
+          'Centered finale callout with expanding radial perspective rings and kinetic lockup.',
         accentColor: params.colorTheme.accent,
         layoutStyle: 'callout-finale',
+        cameraMotion: 'zoom-in',
+        transitionStyle: 'zoom-blur',
       },
     ];
   }
 
   const middleLayouts: MotionSceneLayout[] = ['split-stat', 'feature-grid', 'timeline-flow'];
+  const cams: MotionCameraStyle[] = is25D
+    ? ['orbit-tilt', 'zoom-in', 'pan-right', 'zoom-out']
+    : ['zoom-in', 'pan-right', 'pan-left', 'zoom-out'];
+  const trans: MotionTransitionStyle[] = is25D
+    ? ['zoom-blur', 'flip-3d', 'slide', 'wipe']
+    : ['fade', 'slide', 'wipe', 'fade'];
   const perSceneDur = Math.max(2, Number((params.durationSec / beats.length).toFixed(2)));
 
   return beats.map((beat, idx) => {
@@ -978,13 +1125,15 @@ function buildResilientScenesFromText(params: {
       subtitle: beat.slice(0, 160),
       voiceoverText: beat.slice(0, 400),
       visualAnimation: isFirst
-        ? 'Bold kinetic headline sweep with glowing accent reveal.'
+        ? '2.5D kinetic headline sweep with glowing accent reveal.'
         : isLast
-        ? 'Centered callout finale with expanding radial burst.'
-        : 'Staggered typography entrance with sleek geometric card motion.',
+        ? 'Centered callout finale with expanding radial perspective rings.'
+        : 'Staggered typography entrance with floating 2.5D geometric cards.',
       accentColor: idx % 2 === 0 ? params.colorTheme.accent : params.colorTheme.primary,
       layoutStyle,
       metricHighlight: extractMetricFromBeat(beat),
+      cameraMotion: cams[idx % cams.length],
+      transitionStyle: trans[idx % trans.length],
     };
   });
 }
@@ -1089,12 +1238,14 @@ async function runStagePrompt(params: {
         lastError = stageTimedOut
           ? new Error(`${model.displayName} timed out during ${params.stage} stage.`)
           : err;
-        const errMsg = lastError instanceof Error ? lastError.message : String(lastError);
+        const errMsg = (lastError instanceof Error ? lastError.message : String(lastError))
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 260);
         console.warn(
           `[MotionVideo] Stage "${params.stage}" failed on ${model.providerSlug}/${model.modelKey}${
             modeIdx === 0 && hasAttachments ? ' (with attachments)' : ''
-          }:`,
-          errMsg
+          }: ${errMsg}`
         );
         // Only retry without attachments if the first attempt had attachments and did NOT time out or fail auth
         const shouldRetryTextOnly =
@@ -1294,7 +1445,129 @@ Apply the requested changes cleanly and return the updated full voiceover script
 // BACKGROUND GEMINI VOICEOVER TTS + CLAUDE SYNCED STORYBOARD & ANIMATION
 // ============================================================================
 
-async function synthesizeSceneVoiceoversWithGemini(params: {
+export function isAnyServerTtsConfigured(): boolean {
+  return (
+    isProviderEnvConfigured('GEMINI_API_KEY') ||
+    isProviderEnvConfigured('OPENAI_API_KEY') ||
+    isProviderEnvConfigured('ELEVENLABS_API_KEY')
+  );
+}
+
+function mapMotionVoiceToOpenAi(voiceName: MotionVoiceName): string {
+  switch (voiceName) {
+    case 'Puck':
+      return 'echo';
+    case 'Charon':
+      return 'onyx';
+    case 'Fenrir':
+      return 'fable';
+    case 'Zephyr':
+      return 'nova';
+    case 'Kore':
+    default:
+      return 'alloy';
+  }
+}
+
+function mapMotionVoiceToElevenLabsId(voiceName: MotionVoiceName): string {
+  switch (voiceName) {
+    case 'Puck':
+      return 'TxGEqnHWrfWFTfGW9XjX'; // Josh
+    case 'Charon':
+      return 'VR6AewLTigWG4xSOukaG'; // Arnold
+    case 'Fenrir':
+      return 'ErXwobaYiN019PkySvjV'; // Antoni
+    case 'Zephyr':
+      return 'EXAVITQu4vr4xnSDxMaL'; // Bella
+    case 'Kore':
+    default:
+      return '21m00Tcm4TlvDq8ikWAM'; // Rachel
+  }
+}
+
+async function synthesizeClipWithOpenAiTts(params: {
+  text: string;
+  voiceName: MotionVoiceName;
+  signal: AbortSignal;
+}): Promise<{ audioDataUrl: string; audioDurationSec: number }> {
+  const apiKey = resolveProviderApiKey('OPENAI_API_KEY');
+  if (!apiKey) throw new Error('OPENAI_API_KEY not configured');
+  const res = await fetch('https://api.openai.com/v1/audio/speech', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      model: 'gpt-4o-mini-tts',
+      voice: mapMotionVoiceToOpenAi(params.voiceName),
+      input: params.text,
+      response_format: 'wav',
+    }),
+    signal: params.signal,
+  });
+  if (!res.ok) {
+    // Fallback to tts-1 if gpt-4o-mini-tts isn't enabled on account
+    const fallbackRes = await fetch('https://api.openai.com/v1/audio/speech', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'tts-1',
+        voice: mapMotionVoiceToOpenAi(params.voiceName),
+        input: params.text,
+        response_format: 'wav',
+      }),
+      signal: params.signal,
+    });
+    if (!fallbackRes.ok) {
+      throw new Error(`OpenAI TTS HTTP ${fallbackRes.status}`);
+    }
+    const arr = Buffer.from(await fallbackRes.arrayBuffer());
+    const { wavBase64, durationSec } = ensureWavBufferAndDuration(arr.toString('base64'));
+    return { audioDataUrl: `data:audio/wav;base64,${wavBase64}`, audioDurationSec: durationSec };
+  }
+  const arr = Buffer.from(await res.arrayBuffer());
+  const { wavBase64, durationSec } = ensureWavBufferAndDuration(arr.toString('base64'));
+  return { audioDataUrl: `data:audio/wav;base64,${wavBase64}`, audioDurationSec: durationSec };
+}
+
+async function synthesizeClipWithElevenLabsTts(params: {
+  text: string;
+  voiceName: MotionVoiceName;
+  signal: AbortSignal;
+}): Promise<{ audioDataUrl: string; audioDurationSec: number }> {
+  const apiKey = resolveProviderApiKey('ELEVENLABS_API_KEY');
+  if (!apiKey) throw new Error('ELEVENLABS_API_KEY not configured');
+  const voiceId = mapMotionVoiceToElevenLabsId(params.voiceName);
+  const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`, {
+    method: 'POST',
+    headers: {
+      'xi-api-key': apiKey,
+      'Content-Type': 'application/json',
+      Accept: 'audio/mpeg',
+    },
+    body: JSON.stringify({
+      text: params.text,
+      model_id: 'eleven_multilingual_v2',
+    }),
+    signal: params.signal,
+  });
+  if (!res.ok) {
+    throw new Error(`ElevenLabs TTS HTTP ${res.status}`);
+  }
+  const arr = Buffer.from(await res.arrayBuffer());
+  const words = params.text.split(/\s+/).filter(Boolean).length;
+  const estDuration = Math.max(1.8, Number((words / 2.4).toFixed(2)));
+  return {
+    audioDataUrl: `data:audio/mpeg;base64,${arr.toString('base64')}`,
+    audioDurationSec: estDuration,
+  };
+}
+
+async function synthesizeSceneVoiceoversMultiProvider(params: {
   scenes: MotionVoiceoverScene[];
   voiceName: MotionVoiceName;
   includeVoiceover: boolean;
@@ -1317,10 +1590,14 @@ async function synthesizeSceneVoiceoversWithGemini(params: {
     };
   }
 
-  if (!isProviderEnvConfigured('GEMINI_API_KEY')) {
+  const hasGemini = isProviderEnvConfigured('GEMINI_API_KEY');
+  const hasOpenAi = isProviderEnvConfigured('OPENAI_API_KEY');
+  const hasElevenLabs = isProviderEnvConfigured('ELEVENLABS_API_KEY');
+
+  if (!hasGemini && !hasOpenAi && !hasElevenLabs) {
     return {
       clips,
-      engineLabel: 'Silent Fallback',
+      engineLabel: 'Browser Voice Ready',
     };
   }
 
@@ -1328,38 +1605,85 @@ async function synthesizeSceneVoiceoversWithGemini(params: {
     ? params.voiceName
     : adminCfg.defaultVoiceName;
 
+  let usedProviderName = 'Studio Voice';
+
   // Synthesize in batches of 2 for speed without hitting rate-limit spikes
   for (let i = 0; i < params.scenes.length; i += 2) {
     if (params.signal.aborted) break;
     const batch = params.scenes.slice(i, i + 2);
     await Promise.all(
       batch.map(async (scene) => {
-        const cleanSpoken = scene.voiceoverText.replace(/[*_`#[\]()]/g, ' ').replace(/\s+/g, ' ').trim();
+        const cleanSpoken = scene.voiceoverText
+          .replace(/[*_`#[\]()]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
         if (!cleanSpoken) return;
-        try {
+        const snippet = cleanSpoken.slice(0, 600);
+
+        const tryProvider = async (
+          label: string,
+          runner: () => Promise<{ audioDataUrl: string; audioDurationSec: number }>
+        ): Promise<boolean> => {
           let ttsTimer: ReturnType<typeof setTimeout> | null = null;
-          const tts = await Promise.race([
-            synthesizeSpeechWithGemini({
-              text: cleanSpoken.slice(0, 600),
+          try {
+            const out = await Promise.race([
+              runner(),
+              new Promise<never>((_, reject) => {
+                ttsTimer = setTimeout(() => reject(new Error(`${label} TTS timed out`)), 18_000);
+              }),
+            ]).finally(() => {
+              if (ttsTimer) clearTimeout(ttsTimer);
+            });
+            const sceneDurationSec = Math.max(2, Number((out.audioDurationSec + 0.35).toFixed(2)));
+            clips.set(scene.id, {
+              audioDataUrl: out.audioDataUrl,
+              audioDurationSec: out.audioDurationSec,
+              sceneDurationSec,
+            });
+            usedProviderName = label;
+            return true;
+          } catch (err) {
+            console.warn(
+              `[MotionVideo] ${label} TTS failed for ${scene.id}:`,
+              err instanceof Error ? err.message : String(err)
+            );
+            return false;
+          }
+        };
+
+        if (hasGemini) {
+          const ok = await tryProvider('Gemini Voice', async () => {
+            const tts = await synthesizeSpeechWithGemini({
+              text: snippet,
               voiceName: safeVoice,
-            }),
-            new Promise<never>((_, reject) => {
-              ttsTimer = setTimeout(() => reject(new Error('TTS clip timed out')), 18_000);
-            }),
-          ]).finally(() => {
-            if (ttsTimer) clearTimeout(ttsTimer);
+            });
+            const { wavBase64, durationSec } = ensureWavBufferAndDuration(tts.audioBase64);
+            return {
+              audioDataUrl: `data:audio/wav;base64,${wavBase64}`,
+              audioDurationSec: durationSec,
+            };
           });
-          const { wavBase64, durationSec } = ensureWavBufferAndDuration(tts.audioBase64);
-          const sceneDurationSec = Math.max(2, Number((durationSec + 0.35).toFixed(2)));
-          clips.set(scene.id, {
-            audioDataUrl: `data:audio/wav;base64,${wavBase64}`,
-            audioDurationSec: durationSec,
-            sceneDurationSec,
-          });
-        } catch (err) {
-          console.warn(
-            `[MotionVideo] Background TTS failed for ${scene.id}:`,
-            err instanceof Error ? err.message : String(err)
+          if (ok) return;
+        }
+
+        if (hasOpenAi) {
+          const ok = await tryProvider('OpenAI Voice', () =>
+            synthesizeClipWithOpenAiTts({
+              text: snippet,
+              voiceName: safeVoice,
+              signal: params.signal,
+            })
+          );
+          if (ok) return;
+        }
+
+        if (hasElevenLabs) {
+          await tryProvider('ElevenLabs Voice', () =>
+            synthesizeClipWithElevenLabsTts({
+              text: snippet,
+              voiceName: safeVoice,
+              signal: params.signal,
+            })
           );
         }
       })
@@ -1368,12 +1692,14 @@ async function synthesizeSceneVoiceoversWithGemini(params: {
 
   return {
     clips,
-    engineLabel: clips.size > 0 ? `Studio Voice (${safeVoice})` : 'Silent',
+    engineLabel: clips.size > 0 ? `${usedProviderName} (${safeVoice})` : 'Browser Voice Ready',
   };
 }
 
 export async function produceVoiceAndAnimation(params: {
   script: MotionVoiceoverScript;
+  motionDimension?: MotionDimensionMode;
+  showCaptions?: boolean;
   referenceImageDataUrl?: string;
   referenceImages?: string[];
   hasVideoFootage?: boolean;
@@ -1391,9 +1717,11 @@ export async function produceVoiceAndAnimation(params: {
   const attachments = [...footageAttachments, ...refAttachments];
   const refCount = refAttachments.length;
   const hasFootage = Boolean(params.hasVideoFootage);
+  const motionDimension: MotionDimensionMode = params.motionDimension ?? '2.5D';
+  const showCaptions = params.showCaptions ?? true;
 
-  // 1) Synthesize per-scene background voiceover audio and measure exact durations
-  const voiceResult = await synthesizeSceneVoiceoversWithGemini({
+  // 1) Synthesize per-scene background voiceover audio (Gemini / OpenAI / ElevenLabs) and measure exact durations
+  const voiceResult = await synthesizeSceneVoiceoversMultiProvider({
     scenes: params.script.scenes,
     voiceName: params.script.voiceName,
     includeVoiceover: params.script.includeVoiceover,
@@ -1416,8 +1744,8 @@ export async function produceVoiceAndAnimation(params: {
     timedScenesBlueprint.reduce((sum, s) => sum + s.durationSec, 0).toFixed(2)
   );
 
-  // 2) Claude designs the full synchronized Visual Storyboard matching each voiceover line
-  const storyboardSystemInstruction = `You are a world-class Motion Graphics Director.
+  // 2) AI Director designs the synchronized 2D / 2.5D Remotion Storyboard matching each voiceover line
+  const storyboardSystemInstruction = `You are a world-class 2D & 2.5D Remotion Motion Graphics Director.
 The narration audio is already timed per scene.
 Return ONLY valid JSON (no markdown outside JSON) matching this exact schema:
 {
@@ -1437,22 +1765,28 @@ Return ONLY valid JSON (no markdown outside JSON) matching this exact schema:
       "id": "MUST MATCH INPUT SCENE ID",
       "sceneNumber": 1,
       "durationSec": 5.2,
+      "badgeLabel": "Short 2-3 word chapter tag",
       "title": "Crisp 3-7 word on-screen headline matching the spoken voiceover",
       "subtitle": "Concise 8-16 word supporting caption reinforcing the voiceover",
-      "visualAnimation": "Detailed motion graphics choreography synced step-by-step with the voiceover beat",
+      "visualAnimation": "Detailed ${motionDimension} Remotion motion choreography synced to the voiceover",
       "accentColor": "#HEX",
       "layoutStyle": "hero-kinetic | split-stat | timeline-flow | feature-grid | callout-finale",
-      "metricHighlight": "Optional short stat like 98% or 3x"
+      "cameraMotion": "orbit-tilt | zoom-in | zoom-out | pan-left | pan-right | static",
+      "transitionStyle": "zoom-blur | flip-3d | slide | wipe | fade",
+      "metricHighlight": "Optional short stat like 98% or 3x",
+      "bulletPoints": ["Optional 2-3 crisp feature/step labels for feature-grid or timeline-flow scenes"],
+      "chartValues": [{"label": "Q1", "value": 35}, {"label": "Q2", "value": 64}, {"label": "Q3", "value": 92}]
     }
   ]
 }
 RULES:
 - Output EXACTLY ${timedScenesBlueprint.length} scenes in the exact same order with the EXACT same \`id\` and \`durationSec\` values provided!
-- Keep on-screen title & subtitle in the same language as the voiceoverText (Bangla, Banglish, or English).
+- Keep on-screen title, subtitle, and bulletPoints in the same language as the voiceoverText (Bangla, Banglish, or English).
+- Vary \`layoutStyle\`, \`cameraMotion\`, and \`transitionStyle\` dynamically across scenes for studio pacing!
 - ${
     hasFootage
       ? `LIVE VIDEO FOOTAGE MODE: This storyboard drives transparent broadcast motion-graphics OVERLAYS on top of the user's real video footage${params.footageDurationSec ? ` (~${Math.round(params.footageDurationSec)}s)` : ''}. Design high-contrast accent colors that pop cleanly over footage, concise lower-third titles/captions, floating KPI callout badges, and sleek picture-in-picture reference cards that NEVER cover the central subject of the video!`
-      : `Tailor palette & visualAnimation authentically to "${params.script.visualStyle}" and "${params.script.aspectRatio}".`
+      : `Tailor palette & ${motionDimension} depth choreography authentically to "${params.script.visualStyle}" and "${params.script.aspectRatio}".`
   }
 - ${
     refCount > 0
@@ -1460,19 +1794,20 @@ RULES:
       : 'Keep typography crisp, punchy, and broadcast-grade.'
   }`;
 
-  const storyboardPrompt = `Build a synchronized visual motion storyboard for this timed voiceover timeline:
+  const storyboardPrompt = `Build a synchronized ${motionDimension} Remotion visual motion storyboard for this timed voiceover timeline:
 - Video Title: ${params.script.videoTitle}
 - Concept: ${params.script.conceptSummary}
+- Engine Dimension: ${motionDimension}
 - Visual Style: ${params.script.visualStyle}
 - Aspect Ratio: ${params.script.aspectRatio}
 - Total Synced Duration: ${exactTotalDuration} seconds
-- Composition Mode: ${hasFootage ? 'Video Footage + Transparent Broadcast Motion Overlays' : 'Pure Motion Graphics'}
+- Composition Mode: ${hasFootage ? 'Video Footage + Transparent Broadcast Motion Overlays' : `Pure ${motionDimension} Motion Graphics`}
 - Reference Images Attached: ${refCount > 0 ? `${refCount} image(s) attached` : 'None'}
 - Timed Voiceover Scenes:
 ${JSON.stringify(timedScenesBlueprint, null, 2)}`;
 
   let storyboardStageText = '';
-  let storyboardModelName = 'Studio Motion Engine';
+  let storyboardModelName = 'Remotion Studio Engine';
   try {
     const storyboardStage = await runStagePrompt({
       stage: 'storyboard',
@@ -1490,7 +1825,7 @@ ${JSON.stringify(timedScenesBlueprint, null, 2)}`;
       throw err;
     }
     console.warn(
-      '[MotionVideo] Storyboard generation failed across configured providers; using built-in Studio Storyboard Engine:',
+      '[MotionVideo] Storyboard generation failed across configured providers; using built-in Remotion Studio Engine:',
       err instanceof Error ? err.message : String(err)
     );
   }
@@ -1503,6 +1838,8 @@ ${JSON.stringify(timedScenesBlueprint, null, 2)}`;
     aspectRatio: params.script.aspectRatio,
     durationSec: exactTotalDuration,
     preserveExactSceneDurations: true,
+    motionDimension,
+    showCaptions,
     voiceName: params.script.voiceName,
     includeVoiceover: params.script.includeVoiceover,
   });
@@ -1519,6 +1856,7 @@ ${JSON.stringify(timedScenesBlueprint, null, 2)}`;
         : 'split-stat';
 
     return {
+      ...matched,
       id: bp.id,
       sceneNumber: idx + 1,
       durationSec: bp.durationSec,
@@ -1538,6 +1876,8 @@ ${JSON.stringify(timedScenesBlueprint, null, 2)}`;
     ...baseStoryboard,
     totalDurationSec: exactTotalDuration,
     targetDurationSec: params.script.totalDurationSec,
+    motionDimension,
+    showCaptions,
     voiceName: params.script.voiceName,
     includeVoiceover: params.script.includeVoiceover && voiceResult.clips.size > 0,
     hasVideoFootage: hasFootage || undefined,
@@ -1545,29 +1885,15 @@ ${JSON.stringify(timedScenesBlueprint, null, 2)}`;
     scenes: syncedScenes,
   };
 
-  // 3) Generate synced HTML5 Canvas 2D motion animation code (or instant Studio Engine if providers were unavailable)
-  const codeStage =
-    storyboardModelName === 'Studio Motion Engine'
-      ? {
-          renderCode: '',
-          modelDisplayName: 'Studio Motion Engine',
-          usedFallbackTemplate: true,
-        }
-      : await generateMotionCanvasCode({
-          storyboard: syncedStoryboard,
-          referenceImageCount: refCount,
-          hasVideoFootage: hasFootage,
-          signal: params.signal,
-        });
-
+  // Remotion Studio Engine renders natively in React + synchronized Canvas MP4 exporter
   return {
     storyboard: syncedStoryboard,
-    renderCode: codeStage.renderCode,
-    usedFallbackTemplate: codeStage.usedFallbackTemplate,
+    renderCode: '',
+    usedFallbackTemplate: false,
     modelsUsed: {
       voiceover: voiceResult.engineLabel,
       storyboard: storyboardModelName,
-      renderCode: codeStage.modelDisplayName,
+      renderCode: `Remotion ${motionDimension} Engine`,
     },
     voiceoverWarning: voiceResult.warning,
   };
@@ -1575,15 +1901,19 @@ ${JSON.stringify(timedScenesBlueprint, null, 2)}`;
 
 /**
  * Direct fast pipeline starting straight from the user's Voiceover input:
- * 1) Structures/polishes voiceover into timed scenes (GPT)
- * 2) Synthesizes silent background voiceover audio (Gemini TTS using Admin default voice)
- * 3) Builds synced Storyboard + HTML5 Canvas 2D Animation (Claude) using optional video footage & reference images
+ * 1) Builds 2D / 2.5D Remotion storyboard with multi-provider AI director (any configured provider)
+ * 2) Synthesizes multi-provider voiceover audio (Gemini / OpenAI / ElevenLabs) when available
+ * 3) Returns immediately ready for Remotion <Player> real-time studio editing & MP4 export
  */
 export async function directProduceMotionVideo(params: {
   voiceoverInput: string;
   visualStyle: MotionVisualStyle;
   aspectRatio: MotionAspectRatio;
   durationSec: MotionDurationSec;
+  motionDimension?: MotionDimensionMode;
+  voiceName?: MotionVoiceName;
+  includeVoiceover?: boolean;
+  showCaptions?: boolean;
   referenceImages?: string[];
   hasVideoFootage?: boolean;
   footageDurationSec?: number;
@@ -1591,10 +1921,16 @@ export async function directProduceMotionVideo(params: {
   signal: AbortSignal;
 }): Promise<MotionProduceResult> {
   const adminCfg = getMotionVideoConfig();
-  const canSynthesizeTts =
-    adminCfg.voiceoverEnabled && isProviderEnvConfigured('GEMINI_API_KEY');
+  const motionDimension: MotionDimensionMode = params.motionDimension ?? '2.5D';
+  const showCaptions = params.showCaptions ?? true;
+  const chosenVoice: MotionVoiceName =
+    params.voiceName && VALID_MOTION_VOICES.has(params.voiceName)
+      ? params.voiceName
+      : adminCfg.defaultVoiceName;
+  const wantVoiceover = params.includeVoiceover ?? adminCfg.voiceoverEnabled;
+  const canSynthesizeTts = wantVoiceover && adminCfg.voiceoverEnabled && isAnyServerTtsConfigured();
 
-  // Fast single-pass storyboard generation when Gemini TTS is disabled or unavailable:
+  // Fast single-pass storyboard generation when server TTS is disabled or unavailable:
   // Avoids 2 redundant sequential LLM calls so generation completes quickly & reliably.
   if (!canSynthesizeTts) {
     const refAttachments = parseReferenceImageAttachments(params.referenceImages);
@@ -1606,7 +1942,7 @@ export async function directProduceMotionVideo(params: {
     const hasFootage = Boolean(params.hasVideoFootage);
     const sceneCountHint = getSceneCountHint(params.durationSec);
 
-    const systemInstruction = `You are a world-class Motion Graphics Director.
+    const systemInstruction = `You are a world-class 2D & 2.5D Remotion Motion Graphics Director.
 Return ONLY valid JSON (no prose, no markdown outside JSON) matching this exact schema:
 {
   "videoTitle": "Short punchy title",
@@ -1625,23 +1961,29 @@ Return ONLY valid JSON (no prose, no markdown outside JSON) matching this exact 
       "id": "scene-1",
       "sceneNumber": 1,
       "durationSec": 5,
+      "badgeLabel": "Short 2-3 word chapter label",
       "title": "Crisp 3-7 word on-screen headline in the user's language",
       "subtitle": "Concise 8-16 word supporting caption in the user's language",
       "voiceoverText": "Natural spoken narration beat for this scene",
-      "visualAnimation": "Concrete motion graphics choreography",
+      "visualAnimation": "Concrete ${motionDimension} motion graphics choreography",
       "accentColor": "#HEX",
       "layoutStyle": "hero-kinetic | split-stat | timeline-flow | feature-grid | callout-finale",
-      "metricHighlight": "Optional short stat like 98% or 3x"
+      "cameraMotion": "orbit-tilt | zoom-in | zoom-out | pan-left | pan-right | static",
+      "transitionStyle": "zoom-blur | flip-3d | slide | wipe | fade",
+      "metricHighlight": "Optional short stat like 98% or 3x",
+      "bulletPoints": ["Optional 2-3 concise points for feature-grid or timeline-flow scenes"],
+      "chartValues": [{"label": "Q1", "value": 35}, {"label": "Q2", "value": 64}, {"label": "Q3", "value": 92}]
     }
   ]
 }
 RULES:
-- Match the user's language naturally (Bangla, Banglish, or English) for titles, subtitles, and voiceoverText.
+- Match the user's language naturally (Bangla, Banglish, or English) for titles, subtitles, bulletPoints, and voiceoverText.
 - Create ${sceneCountHint} cohesive scenes whose durationSec values sum EXACTLY to ${params.durationSec}.
+- Vary layoutStyle (hero-kinetic -> split-stat / feature-grid / timeline-flow -> callout-finale), cameraMotion, and transitionStyle for dynamic studio pacing.
 - ${
       hasFootage
         ? `LIVE VIDEO FOOTAGE MODE: Design high-contrast transparent broadcast motion overlays over the user's footage${params.footageDurationSec ? ` (~${Math.round(params.footageDurationSec)}s)` : ''}.`
-        : `Tailor colorTheme and visualAnimation authentically to "${params.visualStyle}" and "${params.aspectRatio}".`
+        : `Tailor colorTheme and ${motionDimension} depth choreography authentically to "${params.visualStyle}" and "${params.aspectRatio}".`
     }
 - ${
       refCount > 0
@@ -1649,24 +1991,25 @@ RULES:
         : 'Keep typography crisp, punchy, and broadcast-grade.'
     }`;
 
-    const userPrompt = `Create a synchronized motion graphics storyboard directly from this voiceover script / topic:
+    const userPrompt = `Create a synchronized ${motionDimension} Remotion motion graphics storyboard directly from this voiceover script / topic:
 - Voiceover / Brief: ${params.voiceoverInput}
+- Engine Dimension: ${motionDimension}
 - Visual Style: ${params.visualStyle}
 - Aspect Ratio: ${params.aspectRatio}
 - Total Duration: ${params.durationSec} seconds
-- User Video Footage: ${hasFootage ? 'Attached (broadcast overlay mode)' : 'None (pure motion graphics)'}
+- User Video Footage: ${hasFootage ? 'Attached (broadcast overlay mode)' : `None (pure ${motionDimension} motion graphics)`}
 - Reference Images Attached: ${refCount > 0 ? `${refCount} image(s)` : 'None'}`;
 
     let storyboardStageText = '';
-    let storyboardModelName = 'Studio Motion Engine';
+    let storyboardModelName = 'Remotion Studio Engine';
     try {
       const storyboardStage = await runStagePrompt({
         stage: 'storyboard',
         systemInstruction,
         userPrompt,
         attachments,
-        maxOutputTokens: params.durationSec >= 90 ? 4600 : 2800,
-        timeoutMs: 32_000,
+        maxOutputTokens: params.durationSec >= 90 ? 4600 : 3000,
+        timeoutMs: 45_000,
         signal: params.signal,
       });
       storyboardStageText = storyboardStage.text;
@@ -1676,7 +2019,7 @@ RULES:
         throw err;
       }
       console.warn(
-        '[MotionVideo] All AI providers unavailable for storyboard; using built-in Studio Storyboard Engine:',
+        '[MotionVideo] All AI providers unavailable for storyboard; using built-in Remotion Studio Engine:',
         err instanceof Error ? err.message : String(err)
       );
     }
@@ -1688,7 +2031,9 @@ RULES:
       visualStyle: params.visualStyle,
       aspectRatio: params.aspectRatio,
       durationSec: params.durationSec,
-      voiceName: adminCfg.defaultVoiceName,
+      motionDimension,
+      showCaptions,
+      voiceName: chosenVoice,
       includeVoiceover: false,
     });
 
@@ -1710,30 +2055,14 @@ RULES:
       }),
     };
 
-    // Only invoke custom canvas codegen if an AI provider succeeded on storyboard; otherwise
-    // render immediately with the built-in 30fps HD Studio Motion Engine with zero wait.
-    const codeStage =
-      storyboardModelName === 'Studio Motion Engine'
-        ? {
-            renderCode: '',
-            modelDisplayName: 'Studio Motion Engine',
-            usedFallbackTemplate: true,
-          }
-        : await generateMotionCanvasCode({
-            storyboard: finalStoryboard,
-            referenceImageCount: refCount,
-            hasVideoFootage: hasFootage,
-            signal: params.signal,
-          });
-
     return {
       storyboard: finalStoryboard,
-      renderCode: codeStage.renderCode,
-      usedFallbackTemplate: codeStage.usedFallbackTemplate,
+      renderCode: '',
+      usedFallbackTemplate: false,
       modelsUsed: {
-        voiceover: adminCfg.voiceoverEnabled ? 'Silent Fallback' : 'Disabled',
+        voiceover: wantVoiceover ? 'Browser Voice Ready' : 'Muted',
         storyboard: storyboardModelName,
-        renderCode: codeStage.modelDisplayName,
+        renderCode: `Remotion ${motionDimension} Engine`,
       },
     };
   }
@@ -1743,8 +2072,8 @@ RULES:
     visualStyle: params.visualStyle,
     aspectRatio: params.aspectRatio,
     durationSec: params.durationSec,
-    voiceName: adminCfg.defaultVoiceName,
-    includeVoiceover: adminCfg.voiceoverEnabled,
+    voiceName: chosenVoice,
+    includeVoiceover: wantVoiceover,
     referenceImages: params.referenceImages,
     hasVideoFootage: params.hasVideoFootage,
     footageDurationSec: params.footageDurationSec,
@@ -1754,6 +2083,8 @@ RULES:
 
   return produceVoiceAndAnimation({
     script: scriptStage.script,
+    motionDimension,
+    showCaptions,
     referenceImages: params.referenceImages,
     hasVideoFootage: params.hasVideoFootage,
     footageDurationSec: params.footageDurationSec,
@@ -1787,7 +2118,6 @@ export async function reviseStoryboardAndAnimation(params: {
   );
   const footageAttachments = hasFootage ? parseFootageFrameAttachments(params.footageFrames) : [];
   const attachments = [...footageAttachments, ...refAttachments];
-  const refCount = refAttachments.length;
 
   const lightweightCurrent = {
     ...params.currentStoryboard,
@@ -1835,6 +2165,9 @@ Apply the requested visual/text/color/animation changes cleanly and return the u
     aspectRatio: params.currentStoryboard.aspectRatio,
     durationSec: params.currentStoryboard.totalDurationSec,
     preserveExactSceneDurations: hasAudioClips,
+    motionDimension: params.currentStoryboard.motionDimension ?? '2.5D',
+    depthIntensity: params.currentStoryboard.depthIntensity,
+    showCaptions: params.currentStoryboard.showCaptions,
     voiceName: params.currentStoryboard.voiceName,
     includeVoiceover: params.currentStoryboard.includeVoiceover,
   });
@@ -1862,6 +2195,12 @@ Apply the requested visual/text/color/animation changes cleanly and return the u
     ...normalized,
     totalDurationSec: exactTotal,
     targetDurationSec: params.currentStoryboard.targetDurationSec,
+    motionDimension: normalized.motionDimension ?? params.currentStoryboard.motionDimension ?? '2.5D',
+    depthIntensity:
+      typeof normalized.depthIntensity === 'number'
+        ? normalized.depthIntensity
+        : params.currentStoryboard.depthIntensity,
+    showCaptions: params.currentStoryboard.showCaptions ?? normalized.showCaptions ?? true,
     voiceName: params.currentStoryboard.voiceName,
     includeVoiceover: params.currentStoryboard.includeVoiceover,
     hasVideoFootage: hasFootage || undefined,
@@ -1869,18 +2208,11 @@ Apply the requested visual/text/color/animation changes cleanly and return the u
     scenes: mergedScenes,
   };
 
-  const codeStage = await generateMotionCanvasCode({
-    storyboard: finalStoryboard,
-    referenceImageCount: refCount,
-    hasVideoFootage: hasFootage,
-    signal: params.signal,
-  });
-
   return {
     storyboard: finalStoryboard,
-    renderCode: codeStage.renderCode,
-    usedFallbackTemplate: codeStage.usedFallbackTemplate,
-    modelDisplayName: codeStage.modelDisplayName,
+    renderCode: '',
+    usedFallbackTemplate: false,
+    modelDisplayName: revisedStage.modelDisplayName,
   };
 }
 

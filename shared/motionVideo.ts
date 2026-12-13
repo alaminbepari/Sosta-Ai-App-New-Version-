@@ -1,4 +1,6 @@
 export type MotionVisualStyle =
+  | '2.5D Cinema'
+  | 'SaaS 3D Showcase'
   | 'Kinetic Typography'
   | 'Tech Explainer'
   | 'Infographic'
@@ -10,12 +12,80 @@ export type MotionDurationSec = 15 | 30 | 45 | 60 | 90 | 120;
 
 export type MotionVoiceName = 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
 
+export type MotionDimensionMode = '2D' | '2.5D';
+
+export type MotionCameraStyle =
+  | 'zoom-in'
+  | 'zoom-out'
+  | 'pan-left'
+  | 'pan-right'
+  | 'orbit-tilt'
+  | 'static';
+
+export type MotionTransitionStyle = 'fade' | 'slide' | 'zoom-blur' | 'flip-3d' | 'wipe';
+
+export interface MotionChartPoint {
+  label: string;
+  value: number;
+}
+
 export type MotionSceneLayout =
   | 'hero-kinetic'
   | 'split-stat'
   | 'timeline-flow'
   | 'feature-grid'
   | 'callout-finale';
+
+export const MOTION_CAMERA_OPTIONS: ReadonlyArray<{
+  id: MotionCameraStyle;
+  label: string;
+}> = [
+  { id: 'orbit-tilt', label: '2.5D Orbit Tilt' },
+  { id: 'zoom-in', label: 'Smooth Zoom In' },
+  { id: 'zoom-out', label: 'Pull Back Zoom' },
+  { id: 'pan-left', label: 'Cinematic Pan Left' },
+  { id: 'pan-right', label: 'Cinematic Pan Right' },
+  { id: 'static', label: 'Locked Studio' },
+];
+
+export const MOTION_TRANSITION_OPTIONS: ReadonlyArray<{
+  id: MotionTransitionStyle;
+  label: string;
+}> = [
+  { id: 'zoom-blur', label: 'Zoom Dissolve' },
+  { id: 'flip-3d', label: '2.5D Card Flip' },
+  { id: 'slide', label: 'Kinetic Slide' },
+  { id: 'wipe', label: 'Mask Wipe' },
+  { id: 'fade', label: 'Clean Fade' },
+];
+
+export const MOTION_LAYOUT_OPTIONS: ReadonlyArray<{
+  id: MotionSceneLayout;
+  label: string;
+}> = [
+  { id: 'hero-kinetic', label: 'Hero Kinetic' },
+  { id: 'split-stat', label: 'KPI & Chart' },
+  { id: 'feature-grid', label: '2.5D Feature Cards' },
+  { id: 'timeline-flow', label: 'Timeline Steps' },
+  { id: 'callout-finale', label: 'Finale Callout' },
+];
+
+export const VALID_MOTION_CAMERAS: ReadonlySet<MotionCameraStyle> = new Set([
+  'zoom-in',
+  'zoom-out',
+  'pan-left',
+  'pan-right',
+  'orbit-tilt',
+  'static',
+]);
+
+export const VALID_MOTION_TRANSITIONS: ReadonlySet<MotionTransitionStyle> = new Set([
+  'fade',
+  'slide',
+  'zoom-blur',
+  'flip-3d',
+  'wipe',
+]);
 
 export const MOTION_VOICE_OPTIONS: ReadonlyArray<{
   id: MotionVoiceName;
@@ -77,6 +147,12 @@ export interface MotionStoryboardScene {
   accentColor: string;
   layoutStyle: MotionSceneLayout;
   metricHighlight?: string;
+  badgeLabel?: string;
+  bulletPoints?: string[];
+  chartValues?: MotionChartPoint[];
+  cameraMotion?: MotionCameraStyle;
+  transitionStyle?: MotionTransitionStyle;
+  depthIntensity?: number;
   voiceoverText?: string;
   audioDataUrl?: string;
   audioDurationSec?: number;
@@ -89,6 +165,9 @@ export interface MotionStoryboard {
   aspectRatio: MotionAspectRatio;
   totalDurationSec: number;
   targetDurationSec?: MotionDurationSec;
+  motionDimension?: MotionDimensionMode;
+  depthIntensity?: number;
+  showCaptions?: boolean;
   voiceName?: MotionVoiceName;
   includeVoiceover?: boolean;
   hasVideoFootage?: boolean;
@@ -270,6 +349,32 @@ export const MOTION_VISUAL_STYLES: ReadonlyArray<{
   defaultTheme: MotionColorTheme;
 }> = [
   {
+    id: '2.5D Cinema',
+    tagline: 'Multi-layer 2.5D perspective cards, parallax depth stages, and cinematic light sweeps',
+    defaultTheme: {
+      themeName: 'Obsidian Depth',
+      background: '#080B14',
+      surface: '#11182A',
+      primary: '#60A5FA',
+      accent: '#F59E0B',
+      text: '#F8FAFC',
+      mutedText: '#94A3B8',
+    },
+  },
+  {
+    id: 'SaaS 3D Showcase',
+    tagline: 'Isometric floating UI panels, crisp product telemetry cards, and studio gradients',
+    defaultTheme: {
+      themeName: 'Cobalt Studio',
+      background: '#0A0F1D',
+      surface: '#141E35',
+      primary: '#34D399',
+      accent: '#3B82F6',
+      text: '#F8FAFC',
+      mutedText: '#94A3B8',
+    },
+  },
+  {
     id: 'Kinetic Typography',
     tagline: 'Bold editorial type reveals, staggered sweeps, and crisp rhythmic transitions',
     defaultTheme: {
@@ -435,3 +540,59 @@ export function rebalanceScriptDurations(
       scaled[index] ?? Math.max(2, Math.round(targetDurationSec / scenes.length)),
   }));
 }
+
+export interface MotionTimelineSegment {
+  scene: MotionStoryboardScene;
+  index: number;
+  startSec: number;
+  endSec: number;
+  fromFrame: number;
+  durationInFrames: number;
+}
+
+/**
+ * Computes exact, gap-free frame segments for Remotion <Player> and Canvas export.
+ */
+export function computeMotionTimelineFrames(
+  storyboard: Pick<MotionStoryboard, 'scenes' | 'totalDurationSec'>,
+  fps = 30
+): {
+  fps: number;
+  totalDurationSec: number;
+  totalFrames: number;
+  segments: MotionTimelineSegment[];
+} {
+  const safeFps = Math.max(15, Math.min(60, Math.round(fps || 30)));
+  const scenes = Array.isArray(storyboard.scenes) ? storyboard.scenes : [];
+  let cursorSec = 0;
+  let cursorFrame = 0;
+
+  const segments: MotionTimelineSegment[] = scenes.map((scene, index) => {
+    const durSec = Math.max(1, Number(scene.durationSec) || 4);
+    const durationInFrames = Math.max(safeFps, Math.round(durSec * safeFps));
+    const seg: MotionTimelineSegment = {
+      scene,
+      index,
+      startSec: Number(cursorSec.toFixed(3)),
+      endSec: Number((cursorSec + durSec).toFixed(3)),
+      fromFrame: cursorFrame,
+      durationInFrames,
+    };
+    cursorSec += durSec;
+    cursorFrame += durationInFrames;
+    return seg;
+  });
+
+  const totalDurationSec = Number(
+    Math.max(1, cursorSec || Number(storyboard.totalDurationSec) || 15).toFixed(3)
+  );
+  const totalFrames = Math.max(safeFps, cursorFrame || Math.round(totalDurationSec * safeFps));
+
+  return {
+    fps: safeFps,
+    totalDurationSec,
+    totalFrames,
+    segments,
+  };
+}
+

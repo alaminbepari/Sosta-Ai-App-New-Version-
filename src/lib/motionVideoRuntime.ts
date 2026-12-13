@@ -680,41 +680,150 @@ export function buildMotionPlayerSrcDoc(params: {
       c.fillRect(padX, progY, (W - padX * 2) * state.progress, 4 * scale);
     }
 
-    // Broadcast-grade fallback renderer (supports optional Reference Image & Video Footage cleanly)
+    function deriveExportBullets(scene) {
+      if (Array.isArray(scene.bulletPoints) && scene.bulletPoints.length > 0) {
+        return scene.bulletPoints.slice(0, 3);
+      }
+      const raw = String((scene.subtitle || '') + ' ' + (scene.voiceoverText || '')).trim();
+      const parts = raw.split(/[,;।•|]+|\s+and\s+|\s+এবং\s+/i).map(function (s) { return s.trim(); }).filter(function (s) { return s.length >= 4; });
+      if (parts.length >= 2) return parts.slice(0, 3).map(function (s) { return s.slice(0, 52); });
+      return [
+        String(scene.title || 'Highlight').slice(0, 44),
+        String(scene.subtitle || 'Studio-grade motion precision').slice(0, 52),
+        scene.metricHighlight ? 'Impact: ' + String(scene.metricHighlight) : 'Seamless Delivery',
+      ];
+    }
+
+    function deriveExportChart(scene, sceneIndex) {
+      if (Array.isArray(scene.chartValues) && scene.chartValues.length >= 2) {
+        return scene.chartValues.slice(0, 6);
+      }
+      const seed = (sceneIndex + 1) * 13;
+      return [
+        { label: 'Q1', value: 34 + (seed % 18) },
+        { label: 'Q2', value: 52 + ((seed * 2) % 16) },
+        { label: 'Q3', value: 68 + ((seed * 3) % 14) },
+        { label: 'Q4', value: 92 },
+      ];
+    }
+
+    function drawKineticCaptionBar(c, W, H, padX, scale, accent, scene, p, lightTheme) {
+      if (STORYBOARD.showCaptions === false) return;
+      const raw = String(scene.voiceoverText || scene.subtitle || '').trim();
+      const words = raw.split(/\\s+/).filter(Boolean).slice(0, 26);
+      if (!words.length) return;
+      const activeIdx = Math.min(words.length - 1, Math.floor(p * words.length * 1.08));
+      const winSize = 9;
+      const start = Math.max(0, Math.floor(activeIdx / winSize) * winSize);
+      const visible = words.slice(start, start + winSize);
+      if (!visible.length) return;
+
+      const fontSize = Math.round(18 * scale);
+      c.save();
+      c.font = '700 ' + fontSize + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      const spaceW = c.measureText(' ').width;
+      const widths = visible.map(function (w) { return c.measureText(w).width; });
+      const totalTextW = widths.reduce(function (a, b) { return a + b; }, 0) + Math.max(0, visible.length - 1) * (spaceW + 4 * scale);
+      const boxW = Math.min(W - padX * 2, totalTextW + 34 * scale);
+      const boxH = 40 * scale;
+      const boxX = (W - boxW) / 2;
+      const boxY = H - 64 * scale;
+
+      drawRoundedRect(c, boxX, boxY, boxW, boxH, 13 * scale);
+      c.fillStyle = lightTheme ? 'rgba(15, 23, 42, 0.88)' : 'rgba(6, 9, 18, 0.8)';
+      c.fill();
+      c.strokeStyle = hexToRgba(accent, 0.4);
+      c.lineWidth = 1.2 * scale;
+      c.stroke();
+
+      c.textAlign = 'left';
+      c.textBaseline = 'middle';
+      let cursorX = boxX + Math.max(16 * scale, (boxW - totalTextW) / 2);
+      const centerY = boxY + boxH / 2 + 0.5 * scale;
+      visible.forEach(function (word, idx) {
+        const absIdx = start + idx;
+        if (cursorX + widths[idx] > boxX + boxW - 10 * scale) return;
+        c.fillStyle = absIdx === activeIdx ? accent : absIdx < activeIdx ? '#FFFFFF' : 'rgba(226, 232, 240, 0.56)';
+        c.fillText(word, cursorX, centerY);
+        cursorX += widths[idx] + spaceW + 4 * scale;
+      });
+      c.restore();
+    }
+
+    // Broadcast-grade 2D & 2.5D Remotion-synced renderer (used for MP4/WebM export)
     function renderFallbackFrame(c, state) {
       if (hasLoadedFootage()) {
         renderFootageOverlayFrame(c, state);
+        drawKineticCaptionBar(
+          c,
+          state.width,
+          state.height,
+          state.width * (state.height > state.width ? 0.065 : 0.055),
+          Math.min(state.width, state.height) / 720,
+          state.scene.accentColor || state.theme.accent || '#38BDF8',
+          state.scene,
+          state.localProgress,
+          false
+        );
         return;
       }
       const { width: W, height: H, time, localProgress: p, scene, sceneIndex, sceneCount, theme } = state;
       const accent = scene.accentColor || theme.accent || '#38BDF8';
-      const primary = theme.primary || '#F8FAFC';
-      const bg = theme.background || '#090D16';
-      const surface = theme.surface || '#131B2E';
+      const primary = theme.primary || '#60A5FA';
+      const bg = theme.background || '#080B14';
+      const surface = theme.surface || '#11182A';
       const textCol = theme.text || '#FFFFFF';
       const mutedCol = theme.mutedText || '#94A3B8';
-      const style = STORYBOARD.visualStyle || 'Tech Explainer';
+      const style = STORYBOARD.visualStyle || '2.5D Cinema';
+      const is25D = (STORYBOARD.motionDimension || '2.5D') === '2.5D';
+      const isLight = style === 'Infographic' || bg.toLowerCase() === '#f8fafc' || bg.toLowerCase() === '#ffffff';
       const isPortrait = H > W;
       const scale = Math.min(W, H) / 720;
       const hasRef = Boolean(state.referenceImage);
+      const layout = scene.layoutStyle || 'hero-kinetic';
 
       c.fillStyle = bg;
       c.fillRect(0, 0, W, H);
 
+      // Atmospheric moving spotlight orb
       const orbX = W * (0.28 + 0.44 * Math.sin(time * 0.45 + sceneIndex * 1.3));
-      const orbY = H * (0.3 + 0.32 * Math.cos(time * 0.38 + sceneIndex * 0.9));
+      const orbY = H * (0.28 + 0.3 * Math.cos(time * 0.38 + sceneIndex * 0.9));
       const grad = c.createRadialGradient(orbX, orbY, 20, orbX, orbY, Math.max(W, H) * 0.65);
-      grad.addColorStop(0, hexToRgba(accent, style === 'Infographic' ? 0.14 : 0.28));
-      grad.addColorStop(0.55, hexToRgba(primary, style === 'Infographic' ? 0.05 : 0.1));
+      grad.addColorStop(0, hexToRgba(accent, isLight ? 0.14 : 0.28));
+      grad.addColorStop(0.55, hexToRgba(primary, isLight ? 0.05 : 0.1));
       grad.addColorStop(1, 'rgba(0,0,0,0)');
       c.fillStyle = grad;
       c.fillRect(0, 0, W, H);
 
-      if (style === 'Tech Explainer' || style === 'Dark Neon') {
-        const gridStep = Math.round(56 * scale);
-        const shiftX = (time * 18) % gridStep;
+      // 2.5D Perspective Floor Grid OR Crisp 2D Vector Grid
+      if (is25D) {
+        const horizonY = H * 0.58;
         c.save();
-        c.strokeStyle = style === 'Dark Neon' ? hexToRgba(accent, 0.16) : hexToRgba(primary, 0.08);
+        c.strokeStyle = hexToRgba(primary, isLight ? 0.12 : 0.16);
+        c.lineWidth = 1.2;
+        const vanishX = W * 0.5 + Math.sin(time * 0.5) * 32 * scale;
+        for (let i = -8; i <= 8; i++) {
+          c.beginPath();
+          c.moveTo(vanishX + i * 42 * scale, horizonY);
+          c.lineTo(vanishX + i * 210 * scale, H + 40);
+          c.stroke();
+        }
+        const rowShift = (time * 36) % 44;
+        for (let r = 0; r < 9; r++) {
+          const frac = Math.pow((r * 44 + rowShift) / 396, 1.55);
+          const yLine = horizonY + frac * (H - horizonY + 30);
+          c.globalAlpha = clamp(frac * 0.9, 0.05, 0.75);
+          c.beginPath();
+          c.moveTo(0, yLine);
+          c.lineTo(W, yLine);
+          c.stroke();
+        }
+        c.restore();
+      } else {
+        const gridStep = Math.round(58 * scale);
+        const shiftX = (time * 16) % gridStep;
+        c.save();
+        c.strokeStyle = hexToRgba(primary, isLight ? 0.09 : 0.08);
         c.lineWidth = 1;
         for (let x = -gridStep + shiftX; x < W + gridStep; x += gridStep) {
           c.beginPath(); c.moveTo(x, 0); c.lineTo(x, H); c.stroke();
@@ -723,162 +832,360 @@ export function buildMotionPlayerSrcDoc(params: {
           c.beginPath(); c.moveTo(0, y); c.lineTo(W, y); c.stroke();
         }
         c.restore();
-      } else if (style === 'Infographic') {
-        c.save();
-        c.fillStyle = hexToRgba(accent, 0.06);
-        for (let i = 0; i < 6; i++) {
-          const rx = W * (0.1 + i * 0.16);
-          const ry = H * (0.18 + ((i % 2) * 0.56)) + Math.sin(time + i) * 14;
-          c.beginPath();
-          c.arc(rx, ry, 28 * scale, 0, Math.PI * 2);
-          c.fill();
-        }
-        c.restore();
-      } else {
-        c.save();
-        c.strokeStyle = hexToRgba(accent, 0.14);
-        c.lineWidth = 2 * scale;
-        const offset = (time * 32) % (180 * scale);
-        for (let i = -2; i < 10; i++) {
-          c.beginPath();
-          c.moveTo(i * 180 * scale + offset, 0);
-          c.lineTo(i * 180 * scale - 220 * scale + offset, H);
-          c.stroke();
-        }
-        c.restore();
       }
 
-      const enter = ease.expoOut(clamp(p / 0.24, 0, 1));
+      const enter = ease.expoOut(clamp(p / 0.22, 0, 1));
       const exit = 1 - ease.power2Out(clamp((p - 0.88) / 0.12, 0, 1));
       const alpha = clamp(enter * exit, 0, 1);
 
-      const padX = W * (isPortrait ? 0.09 : 0.085);
-      const padY = H * 0.09;
+      // Camera motion transform
+      const cam = scene.cameraMotion || (is25D ? 'orbit-tilt' : 'zoom-in');
+      const camZoom =
+        cam === 'zoom-in' ? lerp(1.0, 1.05, p)
+        : cam === 'zoom-out' ? lerp(1.06, 1.0, p)
+        : cam === 'orbit-tilt' ? lerp(1.0, 1.035, p)
+        : 1.0;
+      const camPanX =
+        cam === 'pan-left' ? lerp(16 * scale, -16 * scale, p)
+        : cam === 'pan-right' ? lerp(-16 * scale, 16 * scale, p)
+        : 0;
+      const slideShiftX = scene.transitionStyle === 'slide' ? (1 - enter) * 56 * scale : 0;
+
+      const padX = W * (isPortrait ? 0.075 : 0.068);
+      const padY = H * (isPortrait ? 0.055 : 0.072);
 
       c.save();
       c.globalAlpha = alpha;
+      c.translate(W / 2 + camPanX + slideShiftX, H / 2);
+      c.scale(camZoom, camZoom);
+      c.translate(-W / 2, -H / 2);
 
-      c.font = '600 ' + Math.round(18 * scale) + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      // Top Eyebrow Header
+      const badgeLabel = scene.badgeLabel
+        ? String(scene.badgeLabel).toUpperCase()
+        : String(sceneIndex + 1).padStart(2, '0') + ' / ' + String(sceneCount).padStart(2, '0') + '  ·  ' + style.toUpperCase();
+      const ruleW = Math.round(42 * scale * ease.power3Out(clamp(p / 0.24, 0, 1)));
+      c.fillStyle = accent;
+      drawRoundedRect(c, padX, padY + 6 * scale, Math.max(4, ruleW), Math.max(3, 4 * scale), 3 * scale);
+      c.fill();
+
+      c.font = '700 ' + Math.round(14 * scale) + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
       c.fillStyle = accent;
       c.textAlign = 'left';
       c.textBaseline = 'top';
-      const headerLabel = String(sceneIndex + 1).padStart(2, '0') + ' / ' + String(sceneCount).padStart(2, '0') + '  ·  ' + style;
-      c.fillText(headerLabel, padX, padY + (1 - enter) * 16);
+      c.fillText(badgeLabel, padX + ruleW + 12 * scale, padY);
 
-      const ruleW = Math.round(88 * scale * ease.power3Out(clamp(p / 0.28, 0, 1)));
-      c.fillStyle = accent;
-      c.fillRect(padX, padY + 34 * scale, ruleW, Math.max(3, 4 * scale));
-
-      const reserveRight = !isPortrait && (hasRef || Boolean(scene.metricHighlight) || style === 'Infographic' || style === 'Tech Explainer');
-      const titleFontSize = Math.round((isPortrait ? 48 : 62) * scale);
-      c.font = '800 ' + titleFontSize + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-      const maxTitleW = W - padX * 2 - (reserveRight ? W * 0.36 : 0);
-      const titleLines = wrapLines(c, scene.title, maxTitleW).slice(0, 4);
-
-      const cursorY = isPortrait ? H * 0.21 : H * 0.27;
-      titleLines.forEach((line, i) => {
-        const lineProg = ease.expoOut(clamp((p - i * 0.05) / 0.22, 0, 1));
-        const yPos = cursorY + i * (titleFontSize * 1.16) + (1 - lineProg) * (34 * scale);
-        c.save();
-        c.globalAlpha = alpha * lineProg;
-        if (style === 'Dark Neon') {
-          c.shadowColor = hexToRgba(accent, 0.55);
-          c.shadowBlur = 22 * scale;
-        }
-        c.fillStyle = textCol;
-        c.fillText(line, padX, yPos);
-        c.restore();
-      });
-
-      const subY = cursorY + titleLines.length * (titleFontSize * 1.16) + 24 * scale;
-      const subFontSize = Math.round((isPortrait ? 24 : 26) * scale);
-      c.font = '500 ' + subFontSize + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-      const subLines = wrapLines(c, scene.subtitle, maxTitleW).slice(0, 4);
-      const subProg = ease.power3Out(clamp((p - 0.14) / 0.25, 0, 1));
-      c.save();
-      c.globalAlpha = alpha * subProg;
+      c.textAlign = 'right';
       c.fillStyle = mutedCol;
-      subLines.forEach((line, i) => {
-        c.fillText(line, padX, subY + i * (subFontSize * 1.4) + (1 - subProg) * 18 * scale);
-      });
-      c.restore();
+      c.font = '600 ' + Math.round(12 * scale) + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      c.fillText(is25D ? '2.5D DEPTH' : '2D VECTOR', W - padX, padY + 1 * scale);
+      c.textAlign = 'left';
 
-      // Showcase Reference Image OR Metric Card
-      const cardProg = ease.backOut(clamp((p - 0.15) / 0.28, 0, 1));
-      if (hasRef) {
-        const cardW = isPortrait ? W - padX * 2 : W * 0.33;
-        const cardH = isPortrait ? H * 0.32 : H * 0.52;
-        const cardX = isPortrait ? padX : W - padX - cardW;
-        const cardY = isPortrait ? H * 0.57 : H * 0.24;
+      const cardProg = ease.backOut(clamp((p - 0.14) / 0.28, 0, 1));
 
+      if (layout === 'callout-finale') {
+        // Centered Radial Expanding Studio Rings + Bold Finale Lockup
         c.save();
-        c.globalAlpha = alpha * clamp(cardProg, 0, 1);
-        c.translate(cardX + cardW / 2, cardY + cardH / 2);
-        const s = 0.93 + 0.07 * clamp(cardProg, 0, 1);
-        c.scale(s, s);
-        c.translate(-cardW / 2, -cardH / 2);
-
-        drawReferenceImage(c, 0, 0, cardW, cardH, 24 * scale, 1 + p * 0.07);
-        drawRoundedRect(c, 0, 0, cardW, cardH, 24 * scale);
-        c.strokeStyle = hexToRgba(accent, 0.72);
-        c.lineWidth = 2.5 * scale;
-        c.stroke();
-
-        if (scene.metricHighlight) {
-          const pillW = Math.min(cardW - 32 * scale, 180 * scale);
-          const pillH = 44 * scale;
-          drawRoundedRect(c, 16 * scale, cardH - pillH - 16 * scale, pillW, pillH, 12 * scale);
-          c.fillStyle = hexToRgba(bg, 0.86);
-          c.fill();
-          c.fillStyle = accent;
-          c.font = '800 ' + Math.round(24 * scale) + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-          c.fillText(String(scene.metricHighlight).slice(0, 14), 28 * scale, cardH - pillH - 6 * scale);
+        for (let ring = 1; ring <= 3; ring++) {
+          const rad = (115 + ring * 65 + p * 30) * scale;
+          c.beginPath();
+          c.ellipse(W / 2, H * 0.46, rad, is25D ? rad * 0.56 : rad, 0, 0, Math.PI * 2);
+          c.strokeStyle = hexToRgba(accent, Math.max(0.06, 0.32 - ring * 0.08));
+          c.lineWidth = 1.6 * scale;
+          c.stroke();
         }
         c.restore();
-      } else if (scene.metricHighlight || style === 'Infographic' || style === 'Tech Explainer') {
-        const cardW = isPortrait ? W - padX * 2 : W * 0.29;
-        const cardH = isPortrait ? 190 * scale : 250 * scale;
+
+        c.textAlign = 'center';
+        const titleSize = Math.round((isPortrait ? 50 : 64) * scale);
+        c.font = '800 ' + titleSize + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        const tLines = wrapLines(c, scene.title, W - padX * 2.4).slice(0, 3);
+        const startY = H * 0.36;
+        tLines.forEach(function (line, i) {
+          const lp = ease.expoOut(clamp((p - i * 0.05) / 0.22, 0, 1));
+          c.save();
+          c.globalAlpha = alpha * lp;
+          c.fillStyle = i === tLines.length - 1 && tLines.length > 1 ? accent : textCol;
+          c.fillText(line, W / 2, startY + i * (titleSize * 1.15) + (1 - lp) * 26 * scale);
+          c.restore();
+        });
+
+        const subSize = Math.round((isPortrait ? 22 : 24) * scale);
+        c.font = '500 ' + subSize + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        const sLines = wrapLines(c, scene.subtitle, W - padX * 3.2).slice(0, 3);
+        c.fillStyle = mutedCol;
+        const subTop = startY + tLines.length * (titleSize * 1.15) + 20 * scale;
+        sLines.forEach(function (line, i) {
+          c.fillText(line, W / 2, subTop + i * (subSize * 1.38));
+        });
+        c.textAlign = 'left';
+      } else if (layout === 'timeline-flow') {
+        const titleSize = Math.round((isPortrait ? 40 : 48) * scale);
+        c.font = '800 ' + titleSize + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        const tLines = wrapLines(c, scene.title, W - padX * 2).slice(0, 2);
+        const topY = H * 0.16;
+        c.fillStyle = textCol;
+        tLines.forEach(function (line, i) {
+          c.fillText(line, padX, topY + i * (titleSize * 1.14));
+        });
+
+        const subSize = Math.round((isPortrait ? 20 : 21) * scale);
+        c.font = '500 ' + subSize + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        c.fillStyle = mutedCol;
+        const subLines = wrapLines(c, scene.subtitle, W - padX * 2).slice(0, 2);
+        const subY = topY + tLines.length * (titleSize * 1.14) + 12 * scale;
+        subLines.forEach(function (line, i) {
+          c.fillText(line, padX, subY + i * (subSize * 1.32));
+        });
+
+        const bullets = deriveExportBullets(scene);
+        const count = Math.min(3, bullets.length);
+        const cardsTop = isPortrait ? H * 0.42 : H * 0.47;
+        const gap = 16 * scale;
+        const cardW = isPortrait ? W - padX * 2 : (W - padX * 2 - gap * (count - 1)) / count;
+        const cardH = isPortrait ? 115 * scale : 180 * scale;
+
+        if (!isPortrait) {
+          const lineY = cardsTop - 16 * scale;
+          c.fillStyle = hexToRgba(mutedCol, 0.24);
+          c.fillRect(padX, lineY, W - padX * 2, 3 * scale);
+          c.fillStyle = accent;
+          c.fillRect(padX, lineY, (W - padX * 2) * clamp(p * 1.4, 0, 1), 3 * scale);
+        }
+
+        bullets.slice(0, count).forEach(function (label, idx) {
+          const sp = ease.expoOut(clamp((p - 0.1 - idx * 0.08) / 0.25, 0, 1));
+          const cx = isPortrait ? padX : padX + idx * (cardW + gap);
+          const cy = (isPortrait ? cardsTop + idx * (cardH + 14 * scale) : cardsTop) + (1 - sp) * 24 * scale;
+          c.save();
+          c.globalAlpha = alpha * sp;
+          if (is25D) {
+            c.shadowColor = 'rgba(0,0,0,0.38)';
+            c.shadowBlur = 24 * scale;
+            c.shadowOffsetY = 14 * scale;
+          }
+          drawRoundedRect(c, cx, cy, cardW, cardH, 16 * scale);
+          c.fillStyle = isLight ? surface : hexToRgba(surface, 0.88);
+          c.fill();
+          c.shadowBlur = 0;
+          c.shadowOffsetY = 0;
+          c.strokeStyle = hexToRgba(p >= idx * 0.24 ? accent : primary, 0.55);
+          c.lineWidth = 1.6 * scale;
+          c.stroke();
+
+          drawRoundedRect(c, cx + 16 * scale, cy + 16 * scale, 32 * scale, 32 * scale, 9 * scale);
+          c.fillStyle = accent;
+          c.fill();
+          c.fillStyle = '#080B14';
+          c.font = '800 ' + Math.round(13 * scale) + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+          c.textAlign = 'center';
+          c.textBaseline = 'middle';
+          c.fillText('0' + (idx + 1), cx + 32 * scale, cy + 32 * scale);
+
+          c.textAlign = 'left';
+          c.textBaseline = 'top';
+          c.fillStyle = textCol;
+          c.font = '700 ' + Math.round((isPortrait ? 18 : 19) * scale) + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+          const bLines = wrapLines(c, label, cardW - 32 * scale).slice(0, 3);
+          bLines.forEach(function (bl, bi) {
+            c.fillText(bl, cx + 16 * scale, cy + 60 * scale + bi * (23 * scale));
+          });
+          c.restore();
+        });
+      } else if (layout === 'feature-grid') {
+        const leftW = isPortrait ? W - padX * 2 : W * 0.46;
+        const titleSize = Math.round((isPortrait ? 42 : 52) * scale);
+        c.font = '800 ' + titleSize + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        const tLines = wrapLines(c, scene.title, leftW).slice(0, 3);
+        const topY = isPortrait ? H * 0.16 : H * 0.25;
+        c.fillStyle = textCol;
+        tLines.forEach(function (line, i) {
+          c.fillText(line, padX, topY + i * (titleSize * 1.15));
+        });
+
+        const subSize = Math.round((isPortrait ? 20 : 22) * scale);
+        c.font = '500 ' + subSize + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        c.fillStyle = mutedCol;
+        const sLines = wrapLines(c, scene.subtitle, leftW).slice(0, 3);
+        const subY = topY + tLines.length * (titleSize * 1.15) + 16 * scale;
+        sLines.forEach(function (line, i) {
+          c.fillText(line, padX, subY + i * (subSize * 1.35));
+        });
+
+        const bullets = deriveExportBullets(scene);
+        const rightW = isPortrait ? W - padX * 2 : W * 0.37;
+        const rightX = isPortrait ? padX : W - padX - rightW;
+        const rightTop = isPortrait ? H * 0.5 : H * 0.24;
+        const itemH = isPortrait ? 68 * scale : 86 * scale;
+        bullets.slice(0, 3).forEach(function (item, idx) {
+          const sp = ease.expoOut(clamp((p - 0.1 - idx * 0.07) / 0.24, 0, 1));
+          const ix = rightX + (1 - sp) * 40 * scale;
+          const iy = rightTop + idx * (itemH + 14 * scale);
+          c.save();
+          c.globalAlpha = alpha * sp;
+          if (is25D) {
+            c.shadowColor = 'rgba(0,0,0,0.4)';
+            c.shadowBlur = 22 * scale;
+            c.shadowOffsetX = -8 * scale;
+            c.shadowOffsetY = 12 * scale;
+          }
+          drawRoundedRect(c, ix, iy, rightW, itemH, 16 * scale);
+          c.fillStyle = isLight ? surface : hexToRgba(surface, 0.9);
+          c.fill();
+          c.shadowBlur = 0;
+          c.shadowOffsetX = 0;
+          c.shadowOffsetY = 0;
+          c.strokeStyle = hexToRgba(idx === 0 ? accent : primary, idx === 0 ? 0.65 : 0.3);
+          c.lineWidth = 1.6 * scale;
+          c.stroke();
+
+          c.beginPath();
+          c.arc(ix + 22 * scale, iy + itemH / 2, 5.5 * scale, 0, Math.PI * 2);
+          c.fillStyle = idx === 0 ? accent : primary;
+          c.fill();
+
+          c.fillStyle = textCol;
+          c.font = '600 ' + Math.round((isPortrait ? 17 : 19) * scale) + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+          c.textBaseline = 'middle';
+          const iLines = wrapLines(c, item, rightW - 50 * scale).slice(0, 2);
+          iLines.forEach(function (ln, li) {
+            const offset = iLines.length === 2 ? (li === 0 ? -11 * scale : 11 * scale) : 0;
+            c.fillText(ln, ix + 38 * scale, iy + itemH / 2 + offset);
+          });
+          c.restore();
+        });
+      } else {
+        // hero-kinetic & split-stat: Editorial split + 2.5D Floating Chart/KPI or Reference Image Card
+        const titleFontSize = Math.round((isPortrait ? 44 : 56) * scale);
+        c.font = '800 ' + titleFontSize + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        const maxTitleW = isPortrait ? W - padX * 2 : W * 0.47;
+        const titleLines = wrapLines(c, scene.title, maxTitleW).slice(0, 4);
+
+        const cursorY = isPortrait ? H * 0.16 : H * 0.24;
+        titleLines.forEach(function (line, i) {
+          const lineProg = ease.expoOut(clamp((p - i * 0.05) / 0.22, 0, 1));
+          const yPos = cursorY + i * (titleFontSize * 1.15) + (1 - lineProg) * (28 * scale);
+          c.save();
+          c.globalAlpha = alpha * lineProg;
+          if (style === 'Dark Neon') {
+            c.shadowColor = hexToRgba(accent, 0.55);
+            c.shadowBlur = 22 * scale;
+          }
+          c.fillStyle = i === titleLines.length - 1 && titleLines.length > 1 ? accent : textCol;
+          c.fillText(line, padX, yPos);
+          c.restore();
+        });
+
+        const subY = cursorY + titleLines.length * (titleFontSize * 1.15) + 18 * scale;
+        const subFontSize = Math.round((isPortrait ? 21 : 23) * scale);
+        c.font = '500 ' + subFontSize + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        const subLines = wrapLines(c, scene.subtitle, maxTitleW).slice(0, 4);
+        const subProg = ease.power3Out(clamp((p - 0.12) / 0.24, 0, 1));
+        c.save();
+        c.globalAlpha = alpha * subProg;
+        c.fillStyle = mutedCol;
+        subLines.forEach(function (line, i) {
+          c.fillText(line, padX, subY + i * (subFontSize * 1.38) + (1 - subProg) * 16 * scale);
+        });
+        c.restore();
+
+        const cardW = isPortrait ? W - padX * 2 : W * 0.36;
+        const cardH = isPortrait ? H * 0.29 : H * 0.48;
         const cardX = isPortrait ? padX : W - padX - cardW;
-        const cardY = isPortrait ? H * 0.65 : H * 0.28;
+        const cardY = isPortrait ? H * 0.55 : H * 0.22;
 
         c.save();
         c.globalAlpha = alpha * clamp(cardProg, 0, 1);
         c.translate(cardX + cardW / 2, cardY + cardH / 2);
-        const s = 0.92 + 0.08 * clamp(cardProg, 0, 1);
-        c.scale(s, s);
+        const sc = 0.91 + 0.09 * clamp(cardProg, 0, 1);
+        c.scale(sc, sc);
+        if (is25D) {
+          c.transform(1, -0.025, 0, 1, 0, 0);
+        }
         c.translate(-cardW / 2, -cardH / 2);
 
-        drawRoundedRect(c, 0, 0, cardW, cardH, 24 * scale);
-        c.fillStyle = style === 'Infographic' ? surface : hexToRgba(surface, 0.86);
-        c.fill();
-        c.strokeStyle = hexToRgba(accent, style === 'Dark Neon' ? 0.7 : 0.35);
-        c.lineWidth = 2;
-        c.stroke();
-
-        const barCount = 5;
-        const barAreaW = cardW - 56 * scale;
-        const barW = (barAreaW - (barCount - 1) * 12 * scale) / barCount;
-        for (let b = 0; b < barCount; b++) {
-          const bhMax = (52 + ((b * 23 + sceneIndex * 17) % 58)) * scale;
-          const bh = bhMax * ease.expoOut(clamp((p - 0.22 - b * 0.04) / 0.28, 0, 1));
-          const bx = 28 * scale + b * (barW + 12 * scale);
-          const by = cardH - 28 * scale - bh;
-          drawRoundedRect(c, bx, by, barW, Math.max(6, bh), 6 * scale);
-          c.fillStyle = b === barCount - 1 ? accent : hexToRgba(primary, 0.32);
-          c.fill();
+        if (is25D) {
+          c.shadowColor = 'rgba(0,0,0,0.48)';
+          c.shadowBlur = 34 * scale;
+          c.shadowOffsetX = -12 * scale;
+          c.shadowOffsetY = 20 * scale;
         }
 
-        if (scene.metricHighlight) {
+        if (hasRef) {
+          drawReferenceImage(c, 0, 0, cardW, cardH, 22 * scale, 1 + p * 0.08);
+          c.shadowBlur = 0;
+          drawRoundedRect(c, 0, 0, cardW, cardH, 22 * scale);
+          c.strokeStyle = hexToRgba(accent, 0.78);
+          c.lineWidth = 2.4 * scale;
+          c.stroke();
+
+          if (scene.metricHighlight) {
+            const pillW = Math.min(cardW - 32 * scale, 185 * scale);
+            const pillH = 44 * scale;
+            drawRoundedRect(c, 16 * scale, cardH - pillH - 16 * scale, pillW, pillH, 12 * scale);
+            c.fillStyle = 'rgba(8, 12, 22, 0.86)';
+            c.fill();
+            c.fillStyle = accent;
+            c.font = '800 ' + Math.round(22 * scale) + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+            c.textBaseline = 'middle';
+            c.fillText(String(scene.metricHighlight).slice(0, 16), 28 * scale, cardH - pillH / 2 - 16 * scale);
+          }
+        } else {
+          drawRoundedRect(c, 0, 0, cardW, cardH, 22 * scale);
+          c.fillStyle = isLight ? surface : hexToRgba(surface, 0.9);
+          c.fill();
+          c.shadowBlur = 0;
+          c.shadowOffsetX = 0;
+          c.shadowOffsetY = 0;
+          c.strokeStyle = hexToRgba(accent, 0.5);
+          c.lineWidth = 2;
+          c.stroke();
+
+          c.fillStyle = mutedCol;
+          c.font = '700 ' + Math.round(12 * scale) + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+          c.textBaseline = 'top';
+          c.fillText(layout === 'split-stat' ? 'LIVE METRIC' : 'MOTION INSIGHT', 24 * scale, 22 * scale);
+
+          const metricDisplay = scene.metricHighlight
+            ? String(scene.metricHighlight).slice(0, 16)
+            : Math.round(78 + p * 20) + '%';
           c.fillStyle = accent;
-          c.font = '800 ' + Math.round(42 * scale) + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-          c.fillText(String(scene.metricHighlight).slice(0, 16), 28 * scale, 28 * scale);
+          c.font = '800 ' + Math.round((isPortrait ? 36 : 42) * scale) + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+          c.fillText(metricDisplay, 24 * scale, 42 * scale);
+
+          const pts = deriveExportChart(scene, sceneIndex);
+          const maxV = Math.max.apply(null, [1].concat(pts.map(function (pt) { return pt.value; })));
+          const barAreaW = cardW - 48 * scale;
+          const barGap = 12 * scale;
+          const barW = (barAreaW - (pts.length - 1) * barGap) / pts.length;
+          const chartMaxH = cardH - 128 * scale;
+
+          pts.forEach(function (pt, bIdx) {
+            const bProg = ease.expoOut(clamp((p - 0.18 - bIdx * 0.05) / 0.28, 0, 1));
+            const bh = Math.max(10 * scale, (pt.value / maxV) * chartMaxH * bProg);
+            const bx = 24 * scale + bIdx * (barW + barGap);
+            const by = cardH - 36 * scale - bh;
+            drawRoundedRect(c, bx, by, barW, bh, 7 * scale);
+            c.fillStyle = bIdx === pts.length - 1 ? accent : hexToRgba(primary, isLight ? 0.25 : 0.34);
+            c.fill();
+
+            c.fillStyle = mutedCol;
+            c.font = '600 ' + Math.round(11 * scale) + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+            c.textAlign = 'center';
+            c.fillText(String(pt.label).slice(0, 6), bx + barW / 2, cardH - 26 * scale);
+            c.textAlign = 'left';
+          });
         }
         c.restore();
       }
 
       c.restore();
 
-      const barY = H - 28 * scale;
+      // Word-by-word kinetic captions
+      drawKineticCaptionBar(c, W, H, padX, scale, accent, scene, p, isLight);
+
+      // Bottom progress bar
+      const barY = H - 16 * scale;
       c.fillStyle = hexToRgba(mutedCol, 0.22);
       c.fillRect(padX, barY, W - padX * 2, 4 * scale);
       c.fillStyle = accent;
@@ -1114,11 +1421,16 @@ export function buildMotionPlayerSrcDoc(params: {
         const startPerf = performance.now();
 
         await new Promise((resolve) => {
-          function stepExport(now) {
-            const elapsedSec = (now - startPerf) / 1000;
+          let finished = false;
+          let rafId = 0;
+          let timerId = 0;
+
+          function pumpFrame() {
+            if (finished) return;
+            const elapsedSec = (performance.now() - startPerf) / 1000;
             currentTime = Math.min(actualTotal, elapsedSec);
             drawAt(currentTime);
-            const pct = clamp(Math.round((currentTime / actualTotal) * 100), 0, 99);
+            const pct = clamp(Math.round((currentTime / actualTotal) * 100), 1, 99);
             window.parent.postMessage({
               type: 'MOTION_EXPORT_PROGRESS',
               progress: pct,
@@ -1127,12 +1439,24 @@ export function buildMotionPlayerSrcDoc(params: {
             }, '*');
 
             if (elapsedSec >= actualTotal) {
+              finished = true;
+              if (rafId) cancelAnimationFrame(rafId);
+              if (timerId) clearInterval(timerId);
               resolve();
               return;
             }
-            requestAnimationFrame(stepExport);
           }
-          requestAnimationFrame(stepExport);
+
+          function stepExport() {
+            if (finished) return;
+            pumpFrame();
+            if (!finished) {
+              rafId = requestAnimationFrame(stepExport);
+            }
+          }
+
+          timerId = setInterval(pumpFrame, Math.round(1000 / fps));
+          rafId = requestAnimationFrame(stepExport);
         });
 
         if (hasLoadedFootage()) {

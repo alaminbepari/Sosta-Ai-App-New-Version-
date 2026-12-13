@@ -11,6 +11,7 @@ import {
   DEFAULT_MOTION_VIDEO_CONFIG,
   MOTION_DURATIONS,
   MOTION_NO_PLANS_SENTINEL,
+  computeMotionTimelineFrames,
   filterValidMotionFootageFrames,
   isPlanAllowedForMotionVideo,
   isValidMotionReferenceImageDataUrl,
@@ -282,18 +283,23 @@ describe('AI Motion Video Service & Runtime', () => {
       const scriptModel = resolveMotionModelForStage('script');
       assert.equal(scriptModel.providerSlug, 'freemodel');
       assert.equal(scriptModel.envKeyName, 'FREEMODEL_API_KEY');
-      assert.equal(scriptModel.modelKey, 'gpt-6-luna');
+      assert.equal(scriptModel.modelKey, 'claude-haiku-5.5');
 
       const storyboardCandidates = resolveMotionModelCandidatesForStage('storyboard');
-      assert.ok(storyboardCandidates.length >= 2);
+      assert.ok(storyboardCandidates.length >= 3);
       assert.equal(storyboardCandidates[0].providerSlug, 'freemodel');
-      assert.equal(storyboardCandidates[0].modelKey, 'gpt-6-luna');
+      assert.equal(storyboardCandidates[0].modelKey, 'claude-haiku-5.5');
       assert.equal(storyboardCandidates[1].providerSlug, 'freemodel');
-      assert.equal(storyboardCandidates[1].modelKey, 'claude-sonnet-5-5');
+      assert.equal(storyboardCandidates[1].modelKey, 'gpt-6.2-astra');
+      assert.equal(
+        storyboardCandidates.some((c) => c.modelKey === 'claude-sonnet-5-5'),
+        false,
+        'Paid-only claude-sonnet-5-5 must not be auto-selected on FreeModel'
+      );
 
       const renderModel = resolveMotionModelForStage('renderCode');
       assert.equal(renderModel.providerSlug, 'freemodel');
-      assert.equal(renderModel.modelKey, 'gpt-6-luna');
+      assert.equal(renderModel.modelKey, 'claude-haiku-5.5');
     } finally {
       for (const [k, v] of Object.entries(savedEnv)) {
         if (v === undefined) delete process.env[k];
@@ -420,8 +426,10 @@ describe('AI Motion Video Service & Runtime', () => {
       assert.ok(result.storyboard.scenes.length >= 3);
       const sum = result.storyboard.scenes.reduce((acc, s) => acc + s.durationSec, 0);
       assert.equal(Math.round(sum), 15);
-      assert.equal(result.usedFallbackTemplate, true);
-      assert.equal(result.modelsUsed.renderCode, 'Studio Motion Engine');
+      assert.equal(result.usedFallbackTemplate, false);
+      assert.equal(result.modelsUsed.renderCode, 'Remotion 2.5D Engine');
+      assert.equal(result.storyboard.motionDimension, '2.5D');
+      assert.equal(result.storyboard.showCaptions, true);
 
       const banglaSb = normalizeStoryboardPayload({
         raw: null,
@@ -439,5 +447,114 @@ describe('AI Motion Video Service & Runtime', () => {
         else process.env[k] = v;
       }
     }
+  });
+
+  it('normalizes 2D & 2.5D Remotion storyboard metadata, charts, camera motion, and transitions cleanly', () => {
+    const storyboard25d = normalizeStoryboardPayload({
+      raw: {
+        videoTitle: 'Magic Motion Launch',
+        conceptSummary: '2.5D cinema showcase with charts and kinetic captions.',
+        motionDimension: '2.5D',
+        depthIntensity: 0.85,
+        showCaptions: true,
+        scenes: [
+          {
+            id: 's1',
+            durationSec: 5,
+            title: 'Build Videos 10x Faster',
+            subtitle: 'Studio-grade 2.5D perspective graphics in seconds.',
+            badgeLabel: 'REMOTION ENGINE',
+            layoutStyle: 'hero-kinetic',
+            cameraMotion: 'orbit-tilt',
+            transitionStyle: 'flip-3d',
+            bulletPoints: ['2.5D Depth Stage', 'Kinetic Captions', 'Instant MP4'],
+            chartValues: [
+              { label: 'Q1', value: 42 },
+              { label: 'Q2', value: 78 },
+              { label: 'Q3', value: 96 },
+            ],
+          },
+          {
+            id: 's2',
+            durationSec: 5,
+            title: 'Real-Time Live Editing',
+            subtitle: 'Tweak scenes, depth, and colors with zero wait.',
+            layoutStyle: 'feature-grid',
+            cameraMotion: 'zoom-in',
+            transitionStyle: 'zoom-blur',
+          },
+          {
+            id: 's3',
+            durationSec: 5,
+            title: 'Start Creating Today',
+            subtitle: 'Export crisp 1080p MP4 with voiceover.',
+            layoutStyle: 'callout-finale',
+            cameraMotion: 'zoom-out',
+            transitionStyle: 'wipe',
+          },
+        ],
+      },
+      topic: 'Magic Motion Launch',
+      visualStyle: '2.5D Cinema',
+      aspectRatio: '16:9',
+      durationSec: 15,
+      motionDimension: '2.5D',
+      showCaptions: true,
+    });
+
+    assert.equal(storyboard25d.visualStyle, '2.5D Cinema');
+    assert.equal(storyboard25d.motionDimension, '2.5D');
+    assert.equal(storyboard25d.depthIntensity, 0.85);
+    assert.equal(storyboard25d.showCaptions, true);
+    assert.equal(storyboard25d.scenes[0].badgeLabel, 'REMOTION ENGINE');
+    assert.equal(storyboard25d.scenes[0].cameraMotion, 'orbit-tilt');
+    assert.equal(storyboard25d.scenes[0].transitionStyle, 'flip-3d');
+    assert.deepEqual(storyboard25d.scenes[0].bulletPoints, [
+      '2.5D Depth Stage',
+      'Kinetic Captions',
+      'Instant MP4',
+    ]);
+    assert.equal(storyboard25d.scenes[0].chartValues?.length, 3);
+
+    const timeline = computeMotionTimelineFrames(storyboard25d, 30);
+    assert.equal(timeline.fps, 30);
+    assert.equal(timeline.segments.length, 3);
+    assert.equal(timeline.segments[0].fromFrame, 0);
+    assert.equal(
+      timeline.segments[1].fromFrame,
+      timeline.segments[0].fromFrame + timeline.segments[0].durationInFrames
+    );
+    assert.equal(
+      timeline.segments[2].fromFrame,
+      timeline.segments[1].fromFrame + timeline.segments[1].durationInFrames
+    );
+    assert.equal(
+      timeline.totalFrames,
+      timeline.segments.reduce((acc, seg) => acc + seg.durationInFrames, 0)
+    );
+
+    const storyboard2d = normalizeStoryboardPayload({
+      raw: null,
+      topic: 'SaaS 2D Launch',
+      visualStyle: 'SaaS 3D Showcase',
+      aspectRatio: '9:16',
+      durationSec: 15,
+      motionDimension: '2D',
+      showCaptions: false,
+    });
+    assert.equal(storyboard2d.visualStyle, 'SaaS 3D Showcase');
+    assert.equal(storyboard2d.motionDimension, '2D');
+    assert.equal(storyboard2d.depthIntensity, 0);
+    assert.equal(storyboard2d.showCaptions, false);
+
+    const exportHtml = buildMotionPlayerSrcDoc({
+      storyboard: storyboard25d,
+      renderCode: '',
+    });
+    assert.ok(exportHtml.includes('drawKineticCaptionBar'));
+    assert.ok(exportHtml.includes('callout-finale'));
+    assert.ok(exportHtml.includes('timeline-flow'));
+    assert.ok(exportHtml.includes('feature-grid'));
+    assert.ok(exportHtml.includes('is25D'));
   });
 });

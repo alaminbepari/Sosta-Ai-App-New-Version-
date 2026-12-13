@@ -1293,6 +1293,10 @@ export const api = {
     visualStyle: MotionVisualStyle;
     aspectRatio: MotionAspectRatio;
     durationSec: MotionDurationSec;
+    motionDimension?: '2D' | '2.5D';
+    voiceName?: MotionVoiceName;
+    includeVoiceover?: boolean;
+    showCaptions?: boolean;
     referenceImages?: string[];
     hasVideoFootage?: boolean;
     footageDurationSec?: number;

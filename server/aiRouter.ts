@@ -1313,7 +1313,7 @@ export async function routeStreamingCompletion(
               freeModelApiKey
             );
           } catch (fmErr) {
-            if (freeModelKey !== 'gpt-6-luna' && !params.signal.aborted) {
+            if (freeModelKey !== 'claude-haiku-5.5' && !params.signal.aborted) {
               try {
                 return await streamOpenAICompatible(
                   {
@@ -1321,7 +1321,7 @@ export async function routeStreamingCompletion(
                     providerSlug: 'freemodel',
                     baseUrl: FREEMODEL_BASE_URL,
                     envKeyName: 'FREEMODEL_API_KEY',
-                    modelKey: 'gpt-6-luna',
+                    modelKey: 'claude-haiku-5.5',
                   },
                   freeModelApiKey
                 );
@@ -2985,7 +2985,7 @@ export async function completeTurnWithTools(params: ToolTurnParams): Promise<Too
             freeModelApiKey
           );
         } catch (fmErr) {
-          if (freeModelKey !== 'gpt-6-luna' && !params.signal.aborted) {
+          if (freeModelKey !== 'claude-haiku-5.5' && !params.signal.aborted) {
             try {
               return await completeOpenAiWithTools(
                 {
@@ -2993,7 +2993,7 @@ export async function completeTurnWithTools(params: ToolTurnParams): Promise<Too
                   providerSlug: 'freemodel',
                   baseUrl: FREEMODEL_BASE_URL,
                   envKeyName: 'FREEMODEL_API_KEY',
-                  modelKey: 'gpt-6-luna',
+                  modelKey: 'claude-haiku-5.5',
                 },
                 freeModelApiKey
               );

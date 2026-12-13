@@ -15,6 +15,7 @@
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@google/genai": "^3.6.1",
+    "@remotion/player": "^4.0.549",
     "@tailwindcss/vite": "^4.3.3",
     "@types/better-sqlite3": "^9.6.0",
     "@vitejs/plugin-react": "^6.1.1",
@@ -35,6 +36,7 @@
     "react-markdown": "^10.1.0",
     "recharts": "^3.11.2",
     "remark-gfm": "^4.0.1",
+    "remotion": "^4.0.549",
     "tsx": "^4.21.0",
     "unpdf": "^2.2.3",
     "vite": "^8.3.0",
