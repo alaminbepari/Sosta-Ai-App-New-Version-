@@ -777,6 +777,7 @@ export function parseFriendlyProviderError(rawInput: unknown, context: 'chat' | 
     lower.includes('gateway timeout') ||
     lower.includes('timed out') ||
     lower.includes('timeout') ||
+    lower.includes('operation was aborted') ||
     lower.includes('econnreset') ||
     lower.includes('fetch failed') ||
     lower.includes('anthropic api error') ||
@@ -784,6 +785,7 @@ export function parseFriendlyProviderError(rawInput: unknown, context: 'chat' | 
     lower.includes('google gemini') ||
     lower.includes('api key') ||
     lower.includes('openrouter_api_key') ||
+    lower.includes('freemodel_api_key') ||
     lower.includes('gemini_api_key') ||
     lower.includes('openai_api_key') ||
     lower.includes('settings → secrets') ||

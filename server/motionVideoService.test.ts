@@ -259,4 +259,185 @@ describe('AI Motion Video Service & Runtime', () => {
     assert.ok(html.includes('const EXPECTS_FOOTAGE = true;'));
     assert.ok(html.includes('media-src data: blob:;'));
   });
+
+  it('resolves FreeModel models natively for all Motion Video stages when only FREEMODEL_API_KEY is set', async () => {
+    const { resolveMotionModelCandidatesForStage, resolveMotionModelForStage } = await import(
+      './motionVideoService'
+    );
+    const savedEnv = {
+      FREEMODEL_API_KEY: process.env.FREEMODEL_API_KEY,
+      OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+      OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+      ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+      GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    };
+
+    try {
+      delete process.env.OPENROUTER_API_KEY;
+      delete process.env.OPENAI_API_KEY;
+      delete process.env.ANTHROPIC_API_KEY;
+      delete process.env.GEMINI_API_KEY;
+      process.env.FREEMODEL_API_KEY = 'fm_test_motion_video_key_12345';
+
+      const scriptModel = resolveMotionModelForStage('script');
+      assert.equal(scriptModel.providerSlug, 'freemodel');
+      assert.equal(scriptModel.envKeyName, 'FREEMODEL_API_KEY');
+      assert.equal(scriptModel.modelKey, 'gpt-6-luna');
+
+      const storyboardCandidates = resolveMotionModelCandidatesForStage('storyboard');
+      assert.ok(storyboardCandidates.length >= 2);
+      assert.equal(storyboardCandidates[0].providerSlug, 'freemodel');
+      assert.equal(storyboardCandidates[0].modelKey, 'gpt-6-luna');
+      assert.equal(storyboardCandidates[1].providerSlug, 'freemodel');
+      assert.equal(storyboardCandidates[1].modelKey, 'claude-sonnet-5-5');
+
+      const renderModel = resolveMotionModelForStage('renderCode');
+      assert.equal(renderModel.providerSlug, 'freemodel');
+      assert.equal(renderModel.modelKey, 'gpt-6-luna');
+    } finally {
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
+  it('gracefully falls back to Studio Motion Engine when renderCode generation fails without aborting', async () => {
+    const { generateMotionCanvasCode } = await import('./motionVideoService');
+    const savedEnv = {
+      FREEMODEL_API_KEY: process.env.FREEMODEL_API_KEY,
+      OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+      OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+      ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+      GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    };
+
+    try {
+      delete process.env.FREEMODEL_API_KEY;
+      delete process.env.OPENROUTER_API_KEY;
+      delete process.env.OPENAI_API_KEY;
+      delete process.env.ANTHROPIC_API_KEY;
+      delete process.env.GEMINI_API_KEY;
+
+      const storyboard = normalizeStoryboardPayload({
+        raw: null,
+        topic: 'Smart Workspace Launch',
+        visualStyle: 'Tech Explainer',
+        aspectRatio: '16:9',
+        durationSec: 15,
+      });
+
+      const controller = new AbortController();
+      const result = await generateMotionCanvasCode({
+        storyboard,
+        signal: controller.signal,
+      });
+
+      assert.equal(result.usedFallbackTemplate, true);
+      assert.equal(result.renderCode, '');
+      assert.equal(result.modelDisplayName, 'Studio Motion Engine');
+    } finally {
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
+  it('builds provider-diverse failover candidates across FreeModel, OpenRouter, DeepSeek, xAI, and Groq', async () => {
+    const { resolveMotionModelCandidatesForStage } = await import('./motionVideoService');
+    const keys = [
+      'FREEMODEL_API_KEY',
+      'OPENROUTER_API_KEY',
+      'OPENAI_API_KEY',
+      'ANTHROPIC_API_KEY',
+      'GEMINI_API_KEY',
+      'DEEPSEEK_API_KEY',
+      'XAI_API_KEY',
+      'GROQ_API_KEY',
+      'MISTRAL_API_KEY',
+      'TOGETHER_API_KEY',
+    ];
+    const savedEnv: Record<string, string | undefined> = {};
+    keys.forEach((k) => {
+      savedEnv[k] = process.env[k];
+      delete process.env[k];
+    });
+
+    try {
+      process.env.OPENROUTER_API_KEY = 'sk-or-test-key-12345';
+      process.env.FREEMODEL_API_KEY = 'fm_test_key_12345';
+      process.env.DEEPSEEK_API_KEY = 'sk-deepseek-test-12345';
+      process.env.XAI_API_KEY = 'xai-test-12345';
+      process.env.GROQ_API_KEY = 'gsk-groq-test-12345';
+
+      const candidates = resolveMotionModelCandidatesForStage('storyboard');
+      const providers = new Set(candidates.map((c) => c.envKeyName));
+      assert.ok(providers.has('OPENROUTER_API_KEY'), 'OpenRouter should be included');
+      assert.ok(providers.has('FREEMODEL_API_KEY'), 'FreeModel should be included');
+      assert.ok(providers.has('DEEPSEEK_API_KEY'), 'DeepSeek should be included');
+      assert.ok(providers.has('XAI_API_KEY'), 'xAI should be included');
+      assert.ok(providers.has('GROQ_API_KEY'), 'Groq should be included');
+    } finally {
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
+  it('produces a clean multi-scene storyboard in Bangla & English even when upstream providers are unavailable', async () => {
+    const { directProduceMotionVideo } = await import('./motionVideoService');
+    const keys = [
+      'FREEMODEL_API_KEY',
+      'OPENROUTER_API_KEY',
+      'OPENAI_API_KEY',
+      'ANTHROPIC_API_KEY',
+      'GEMINI_API_KEY',
+      'DEEPSEEK_API_KEY',
+      'XAI_API_KEY',
+      'GROQ_API_KEY',
+      'MISTRAL_API_KEY',
+      'TOGETHER_API_KEY',
+    ];
+    const savedEnv: Record<string, string | undefined> = {};
+    keys.forEach((k) => {
+      savedEnv[k] = process.env[k];
+      delete process.env[k];
+    });
+
+    try {
+      const controller = new AbortController();
+      const result = await directProduceMotionVideo({
+        voiceoverInput:
+          'Meet the next generation of smart workspaces. Automate your daily workflow, connect every tool in one place, and launch projects 3x faster.',
+        visualStyle: 'Tech Explainer',
+        aspectRatio: '16:9',
+        durationSec: 15,
+        signal: controller.signal,
+      });
+
+      assert.ok(result.storyboard.scenes.length >= 3);
+      const sum = result.storyboard.scenes.reduce((acc, s) => acc + s.durationSec, 0);
+      assert.equal(Math.round(sum), 15);
+      assert.equal(result.usedFallbackTemplate, true);
+      assert.equal(result.modelsUsed.renderCode, 'Studio Motion Engine');
+
+      const banglaSb = normalizeStoryboardPayload({
+        raw: null,
+        topic:
+          'আধুনিক AI দিয়ে দ্রুত ভিডিও বানান। আপনার কাজ হবে তিন গুণ দ্রুত। আজই শুরু করুন আপনার স্মার্ট জার্নি।',
+        visualStyle: 'Dark Neon',
+        aspectRatio: '9:16',
+        durationSec: 15,
+      });
+      assert.equal(banglaSb.scenes.length, 3);
+      assert.ok(banglaSb.scenes[0].subtitle.includes('আধুনিক AI'));
+    } finally {
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
 });

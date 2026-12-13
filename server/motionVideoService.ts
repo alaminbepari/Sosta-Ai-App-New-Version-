@@ -183,14 +183,244 @@ function parseReferenceImageAttachments(
   return attachments;
 }
 
+const FREEMODEL_BASE_URL = 'https://freemodel.in/v1';
+
+const NON_TEXT_MOTION_MODEL_RE =
+  /\b(image|imagen|dall-?e|flux|midjourney|stable-diffusion|sdxl|video|veo|sora|kling|runway|luma|pika|tts|whisper|transcribe|embedding|embed|rerank|moderation|audio-only)\b/i;
+
+function isMotionTextCapableModel(m: { modelKey: string; displayName: string }): boolean {
+  return !NON_TEXT_MOTION_MODEL_RE.test(`${m.modelKey} ${m.displayName}`);
+}
+
+function buildDirectEnvMotionModels(stage: MotionPipelineStage): ResolvedMotionClaudeModel[] {
+  const direct: ResolvedMotionClaudeModel[] = [];
+
+  if (isProviderEnvConfigured('FREEMODEL_API_KEY')) {
+    // GPT-6 Luna is consistently fast and reliable on FreeModel; keep Claude Sonnet 5.5 as secondary fallback.
+    direct.push(
+      {
+        id: 'direct-freemodel-gpt6-luna',
+        displayName: 'GPT-6 Luna (FreeModel)',
+        modelKey: 'gpt-6-luna',
+        providerSlug: 'freemodel',
+        baseUrl: FREEMODEL_BASE_URL,
+        envKeyName: 'FREEMODEL_API_KEY',
+        maxOutputTokens: 6144,
+      },
+      {
+        id: 'direct-freemodel-claude-sonnet',
+        displayName: 'Claude Sonnet 5.5 (FreeModel)',
+        modelKey: 'claude-sonnet-5-5',
+        providerSlug: 'freemodel',
+        baseUrl: FREEMODEL_BASE_URL,
+        envKeyName: 'FREEMODEL_API_KEY',
+        maxOutputTokens: 6144,
+      }
+    );
+  }
+
+  if (isProviderEnvConfigured('OPENROUTER_API_KEY')) {
+    const orGpt: ResolvedMotionClaudeModel = {
+      id: 'direct-openrouter-gpt',
+      displayName: 'GPT-4o Mini (OpenRouter)',
+      modelKey: 'openai/gpt-4o-mini',
+      providerSlug: 'openrouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      envKeyName: 'OPENROUTER_API_KEY',
+      maxOutputTokens: 4096,
+    };
+    const orClaude: ResolvedMotionClaudeModel = {
+      id: 'direct-openrouter-claude',
+      displayName: 'Claude 3.7 Sonnet (OpenRouter)',
+      modelKey: 'anthropic/claude-3.7-sonnet',
+      providerSlug: 'openrouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      envKeyName: 'OPENROUTER_API_KEY',
+      maxOutputTokens: 6144,
+    };
+    if (stage === 'script') {
+      direct.push(orGpt, orClaude);
+    } else {
+      direct.push(orClaude, orGpt);
+    }
+  }
+
+  if (stage === 'script' && isProviderEnvConfigured('OPENAI_API_KEY')) {
+    direct.push({
+      id: 'direct-gpt-4o',
+      displayName: 'GPT-4o',
+      modelKey: 'gpt-4o',
+      providerSlug: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      envKeyName: 'OPENAI_API_KEY',
+      maxOutputTokens: 4096,
+    });
+  }
+
+  if (isProviderEnvConfigured('ANTHROPIC_API_KEY')) {
+    direct.push({
+      id: 'direct-claude-sonnet',
+      displayName: 'Claude Sonnet',
+      modelKey: 'claude-3-7-sonnet-latest',
+      providerSlug: 'anthropic',
+      baseUrl: 'https://api.anthropic.com/v1',
+      envKeyName: 'ANTHROPIC_API_KEY',
+      maxOutputTokens: 6144,
+    });
+  }
+
+  if (isProviderEnvConfigured('GEMINI_API_KEY')) {
+    direct.push({
+      id: 'direct-gemini-fallback',
+      displayName: 'Gemini Motion Engine',
+      modelKey: 'gemini-4-hydrogen',
+      providerSlug: 'google',
+      baseUrl: 'https://generativelanguage.googleapis.com',
+      envKeyName: 'GEMINI_API_KEY',
+      maxOutputTokens: 6144,
+    });
+  }
+
+  if (stage !== 'script' && isProviderEnvConfigured('OPENAI_API_KEY')) {
+    direct.push({
+      id: 'direct-gpt-4o',
+      displayName: 'GPT-4o',
+      modelKey: 'gpt-4o',
+      providerSlug: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      envKeyName: 'OPENAI_API_KEY',
+      maxOutputTokens: 4096,
+    });
+  }
+
+  if (isProviderEnvConfigured('DEEPSEEK_API_KEY')) {
+    direct.push({
+      id: 'direct-deepseek-chat',
+      displayName: 'DeepSeek Chat',
+      modelKey: 'deepseek-chat',
+      providerSlug: 'deepseek',
+      baseUrl: 'https://api.deepseek.com/v1',
+      envKeyName: 'DEEPSEEK_API_KEY',
+      maxOutputTokens: 4096,
+    });
+  }
+
+  if (isProviderEnvConfigured('XAI_API_KEY')) {
+    direct.push({
+      id: 'direct-xai-grok',
+      displayName: 'Grok (xAI)',
+      modelKey: 'grok-3-mini',
+      providerSlug: 'xai',
+      baseUrl: 'https://api.x.ai/v1',
+      envKeyName: 'XAI_API_KEY',
+      maxOutputTokens: 4096,
+    });
+  }
+
+  if (isProviderEnvConfigured('GROQ_API_KEY')) {
+    direct.push({
+      id: 'direct-groq-llama',
+      displayName: 'Llama 3.3 70B (Groq)',
+      modelKey: 'llama-3.3-70b-versatile',
+      providerSlug: 'custom',
+      baseUrl: 'https://api.groq.com/openai/v1',
+      envKeyName: 'GROQ_API_KEY',
+      maxOutputTokens: 4096,
+    });
+  }
+
+  if (isProviderEnvConfigured('MISTRAL_API_KEY')) {
+    direct.push({
+      id: 'direct-mistral-small',
+      displayName: 'Mistral Small',
+      modelKey: 'mistral-small-latest',
+      providerSlug: 'custom',
+      baseUrl: 'https://api.mistral.ai/v1',
+      envKeyName: 'MISTRAL_API_KEY',
+      maxOutputTokens: 4096,
+    });
+  }
+
+  if (isProviderEnvConfigured('TOGETHER_API_KEY')) {
+    direct.push({
+      id: 'direct-together-llama',
+      displayName: 'Llama 3.3 70B (Together)',
+      modelKey: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
+      providerSlug: 'custom',
+      baseUrl: 'https://api.together.xyz/v1',
+      envKeyName: 'TOGETHER_API_KEY',
+      maxOutputTokens: 4096,
+    });
+  }
+
+  return direct;
+}
+
+function pickBestModelInGroup(
+  group: ResolvedMotionClaudeModel[],
+  stage: MotionPipelineStage
+): ResolvedMotionClaudeModel | undefined {
+  if (group.length === 0) return undefined;
+  const isGpt = (m: ResolvedMotionClaudeModel) =>
+    /openai|gpt-?4o|gpt-?4\.1|gpt-?5|gpt-?6|chatgpt/i.test(
+      `${m.modelKey} ${m.displayName} ${m.providerSlug}`
+    );
+  const isClaude = (m: ResolvedMotionClaudeModel) =>
+    /claude|anthropic/i.test(`${m.modelKey} ${m.displayName} ${m.providerSlug}`);
+
+  // On FreeModel, GPT-6 Luna is fastest and most reliable across every stage
+  if (group[0].providerSlug === 'freemodel') {
+    return (
+      group.find((m) => /gpt-6-luna/i.test(m.modelKey)) ||
+      group.find((m) => /gpt-?6|gpt-?5|sonnet/i.test(m.modelKey)) ||
+      group[0]
+    );
+  }
+
+  if (stage === 'script') {
+    const gpt = group.filter(isGpt);
+    if (gpt.length > 0) {
+      return (
+        gpt.find(
+          (m) =>
+            /gpt-?(5|6|4o|4\.1)/i.test(`${m.modelKey} ${m.displayName}`) &&
+            !/mini|nano|pro/i.test(m.modelKey)
+        ) ||
+        gpt.find((m) => /gpt-?(5|6|4o|4\.1)/i.test(`${m.modelKey} ${m.displayName}`)) ||
+        gpt[0]
+      );
+    }
+    const claude = group.filter(isClaude);
+    if (claude.length > 0) {
+      return claude.find((m) => /sonnet/i.test(m.modelKey + m.displayName)) || claude[0];
+    }
+    return group[0];
+  }
+
+  const claude = group.filter(isClaude);
+  if (claude.length > 0) {
+    return (
+      claude.find((m) => /sonnet/i.test(m.modelKey + m.displayName)) ||
+      claude.find((m) => /opus/i.test(m.modelKey + m.displayName)) ||
+      claude[0]
+    );
+  }
+  const gpt = group.filter(isGpt);
+  if (gpt.length > 0) {
+    return gpt.find((m) => /gpt-?(5|6|4o|4\.1)/i.test(`${m.modelKey} ${m.displayName}`)) || gpt[0];
+  }
+  return group[0];
+}
+
 /**
- * Resolves the active AI model for a given Motion Video stage:
- * - 'script': defaults to best configured GPT model (honoring Admin selection first)
- * - 'storyboard' | 'renderCode': defaults to best configured Claude model (honoring Admin selection first)
+ * Resolves a provider-diverse, ranked, deduplicated list of configured AI models for a Motion Video
+ * stage so ANY configured provider (FreeModel, OpenRouter, OpenAI, Anthropic, Gemini, DeepSeek,
+ * xAI, Groq, Mistral, Together, or any custom OpenAI-compatible provider) works smoothly and
+ * automatically fails over to another provider if one fails.
  */
-export function resolveMotionModelForStage(
+export function resolveMotionModelCandidatesForStage(
   stage: MotionPipelineStage = 'storyboard'
-): ResolvedMotionClaudeModel {
+): ResolvedMotionClaudeModel[] {
   const adminConfig = getMotionVideoConfig();
   const preferredModelId =
     stage === 'script'
@@ -209,32 +439,46 @@ export function resolveMotionModelForStage(
     )
     .all() as Array<Record<string, unknown>>;
 
-  const mapped = rows.map((r) => ({
-    id: String(r.id),
-    displayName: String(r.display_name),
-    modelKey: String(r.model_key),
-    providerSlug: String(r.provider_slug) as ProviderSlug,
-    baseUrl: String(r.base_url),
-    envKeyName: String(r.env_key_name || ''),
-    maxOutputTokens: Math.min(8192, Math.max(2048, Number(r.max_output_tokens) || 4096)),
-    configured: isProviderEnvConfigured(String(r.env_key_name || '')),
-  }));
+  const mapped = rows
+    .map((r) => ({
+      id: String(r.id),
+      displayName: String(r.display_name),
+      modelKey: String(r.model_key),
+      providerSlug: String(r.provider_slug) as ProviderSlug,
+      baseUrl: String(r.base_url),
+      envKeyName: String(r.env_key_name || ''),
+      maxOutputTokens: Math.min(8192, Math.max(2048, Number(r.max_output_tokens) || 4096)),
+      configured: isProviderEnvConfigured(String(r.env_key_name || '')),
+    }))
+    .filter((m) => isMotionTextCapableModel(m));
+
+  const candidates: ResolvedMotionClaudeModel[] = [];
+  const seen = new Set<string>();
+  const addCandidate = (m: ResolvedMotionClaudeModel | undefined) => {
+    if (!m) return;
+    const key = `${m.providerSlug}:${m.baseUrl.toLowerCase()}:${m.modelKey.toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push({
+      id: m.id,
+      displayName: m.displayName,
+      modelKey: m.modelKey,
+      providerSlug: m.providerSlug,
+      baseUrl: m.baseUrl,
+      envKeyName: m.envKeyName,
+      maxOutputTokens: m.maxOutputTokens,
+    });
+  };
 
   // 1) Honor explicit Admin-configured model for this stage
   if (preferredModelId && preferredModelId !== 'auto') {
     const chosen = mapped.find((m) => m.id === preferredModelId);
     if (chosen && chosen.configured) {
-      return {
-        id: chosen.id,
-        displayName: chosen.displayName,
-        modelKey: chosen.modelKey,
-        providerSlug: chosen.providerSlug,
-        baseUrl: chosen.baseUrl,
-        envKeyName: chosen.envKeyName,
-        maxOutputTokens: chosen.maxOutputTokens,
-      };
-    }
-    if (!adminConfig.fallbackToAutoIfUnavailable) {
+      addCandidate(chosen);
+      if (!adminConfig.fallbackToAutoIfUnavailable) {
+        return candidates;
+      }
+    } else if (!adminConfig.fallbackToAutoIfUnavailable) {
       throw new Error(
         chosen
           ? `The Admin-assigned Motion Video model (${chosen.displayName}) is missing its provider API key (${chosen.envKeyName}).`
@@ -245,104 +489,78 @@ export function resolveMotionModelForStage(
 
   const configured = mapped.filter((m) => m.configured);
 
-  const isGpt = (m: ResolvedMotionClaudeModel) =>
-    /openai|gpt-?4o|gpt-?4\.1|gpt-?5|gpt-?6|chatgpt/i.test(
-      `${m.modelKey} ${m.displayName} ${m.providerSlug}`
-    ) && !/image|tts|whisper|embedding/i.test(m.modelKey);
-
-  const isClaude = (m: ResolvedMotionClaudeModel) =>
-    /claude|anthropic/i.test(`${m.modelKey} ${m.displayName} ${m.providerSlug}`);
-
-  // 2A) Script stage Auto: prefer GPT -> Claude -> Gemini -> any configured
-  if (stage === 'script') {
-    const gptModels = configured.filter(isGpt);
-    if (gptModels.length > 0) {
-      const preferred =
-        gptModels.find((m) => /gpt-?(5|6|4o|4\.1)/i.test(`${m.modelKey} ${m.displayName}`) && !/mini|nano/i.test(m.modelKey)) ||
-        gptModels.find((m) => /gpt-?(5|6|4o|4\.1)/i.test(`${m.modelKey} ${m.displayName}`)) ||
-        gptModels[0];
-      return preferred;
-    }
-
-    const claudeFallback = configured.filter(isClaude);
-    if (claudeFallback.length > 0) {
-      return (
-        claudeFallback.find((m) => /sonnet/i.test(m.modelKey + m.displayName)) || claudeFallback[0]
-      );
-    }
-
-    const geminiFallback = configured.find((m) => m.providerSlug === 'google');
-    if (geminiFallback) return geminiFallback;
-
-    if (configured.length > 0) return configured[0];
-
-    if (isProviderEnvConfigured('OPENAI_API_KEY')) {
-      return {
-        id: 'direct-gpt-4o',
-        displayName: 'GPT-4o',
-        modelKey: 'gpt-4o',
-        providerSlug: 'openai',
-        baseUrl: 'https://api.openai.com/v1',
-        envKeyName: 'OPENAI_API_KEY',
-        maxOutputTokens: 4096,
-      };
-    }
+  // 2) Provider-diverse selection: group configured DB models by provider (slug + baseUrl)
+  // and take the best 1 model from EACH distinct provider first so no single failing provider
+  // can crowd out other working providers (e.g. OpenRouter vs FreeModel vs Gemini vs Custom).
+  const byProvider = new Map<string, ResolvedMotionClaudeModel[]>();
+  for (const m of configured) {
+    const providerKey = `${m.providerSlug}:${m.baseUrl.toLowerCase()}`;
+    const list = byProvider.get(providerKey) || [];
+    list.push(m);
+    byProvider.set(providerKey, list);
   }
 
-  // 2B) Storyboard & Animation Code Auto: prefer Claude Sonnet -> Claude Opus -> other Claude -> Gemini -> GPT -> any
-  const claudeModels = configured.filter(isClaude);
-  if (claudeModels.length > 0) {
-    const preferred =
-      claudeModels.find((m) => /sonnet/i.test(m.modelKey + m.displayName)) ||
-      claudeModels.find((m) => /opus/i.test(m.modelKey + m.displayName)) ||
-      claudeModels[0];
-    return preferred;
+  const providerGroups = Array.from(byProvider.values());
+  const providerPriority = (slug: ProviderSlug): number => {
+    if (slug === 'freemodel') return 1;
+    if (slug === 'openrouter') return 2;
+    if (slug === 'anthropic') return stage === 'script' ? 4 : 3;
+    if (slug === 'openai') return stage === 'script' ? 3 : 4;
+    if (slug === 'google') return 5;
+    if (slug === 'deepseek') return 6;
+    if (slug === 'xai') return 7;
+    return 8; // custom & other third-party OpenAI-compatible providers
+  };
+  providerGroups.sort((a, b) => providerPriority(a[0].providerSlug) - providerPriority(b[0].providerSlug));
+
+  // Round 1: top pick from EVERY active configured DB provider
+  for (const group of providerGroups) {
+    addCandidate(pickBestModelInGroup(group, stage));
   }
 
-  const geminiFallback = configured.find((m) => m.providerSlug === 'google');
-  if (geminiFallback) return geminiFallback;
-
-  if (configured.length > 0) return configured[0];
-
-  if (isProviderEnvConfigured('ANTHROPIC_API_KEY')) {
-    return {
-      id: 'direct-claude-sonnet',
-      displayName: 'Claude Sonnet',
-      modelKey: 'claude-3-7-sonnet-latest',
-      providerSlug: 'anthropic',
-      baseUrl: 'https://api.anthropic.com/v1',
-      envKeyName: 'ANTHROPIC_API_KEY',
-      maxOutputTokens: 6144,
-    };
+  // Round 2: direct env-configured provider fallbacks (covers FreeModel, OpenRouter, OpenAI,
+  // Anthropic, Gemini, DeepSeek, xAI, Groq, Mistral, Together even when not seeded in ai_models)
+  const directEnvModels = buildDirectEnvMotionModels(stage);
+  const directByProvider = new Map<string, ResolvedMotionClaudeModel[]>();
+  for (const m of directEnvModels) {
+    const pKey = `${m.providerSlug}:${m.baseUrl.toLowerCase()}`;
+    const list = directByProvider.get(pKey) || [];
+    list.push(m);
+    directByProvider.set(pKey, list);
+  }
+  for (const group of directByProvider.values()) {
+    addCandidate(group[0]);
   }
 
-  if (isProviderEnvConfigured('GEMINI_API_KEY')) {
-    return {
-      id: 'direct-gemini-fallback',
-      displayName: 'Gemini Motion Engine',
-      modelKey: 'gemini-4-hydrogen',
-      providerSlug: 'google',
-      baseUrl: 'https://generativelanguage.googleapis.com',
-      envKeyName: 'GEMINI_API_KEY',
-      maxOutputTokens: 6144,
-    };
+  // Round 3: secondary backup models from DB providers & direct env fallbacks
+  for (const group of providerGroups) {
+    const secondary = group.find(
+      (m) => !seen.has(`${m.providerSlug}:${m.baseUrl.toLowerCase()}:${m.modelKey.toLowerCase()}`)
+    );
+    addCandidate(secondary);
+  }
+  for (const m of directEnvModels) {
+    addCandidate(m);
   }
 
-  if (isProviderEnvConfigured('OPENAI_API_KEY')) {
-    return {
-      id: 'direct-gpt-4o',
-      displayName: 'GPT-4o',
-      modelKey: 'gpt-4o',
-      providerSlug: 'openai',
-      baseUrl: 'https://api.openai.com/v1',
-      envKeyName: 'OPENAI_API_KEY',
-      maxOutputTokens: 4096,
-    };
+  if (candidates.length === 0) {
+    throw new Error(
+      'No AI model API key is configured on the server. Add FREEMODEL_API_KEY, OPENROUTER_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, or another provider key in Settings -> Secrets.'
+    );
   }
 
-  throw new Error(
-    'No AI model API key is configured on the server. Add OPENAI_API_KEY, ANTHROPIC_API_KEY, OPENROUTER_API_KEY, or GEMINI_API_KEY in Settings -> Secrets.'
-  );
+  return candidates.slice(0, 8);
+}
+
+/**
+ * Resolves the active AI model for a given Motion Video stage:
+ * - 'script': defaults to best configured GPT model (honoring Admin selection first)
+ * - 'storyboard' | 'renderCode': defaults to best configured Claude model (honoring Admin selection first)
+ */
+export function resolveMotionModelForStage(
+  stage: MotionPipelineStage = 'storyboard'
+): ResolvedMotionClaudeModel {
+  return resolveMotionModelCandidatesForStage(stage)[0];
 }
 
 /** Backward-compatible alias */
@@ -565,42 +783,11 @@ export function normalizeStoryboardPayload(params: {
   const safeScenes =
     parsedScenes.length >= 2
       ? parsedScenes
-      : [
-          {
-            id: 'scene-1',
-            sceneNumber: 1,
-            durationSec: Math.round(params.durationSec * 0.3),
-            title: params.topic.trim().slice(0, 68) || 'Introducing the Story',
-            subtitle: 'Opening hook designed with clean kinetic typography and geometric energy.',
-            visualAnimation:
-              'Bold title mask reveal with expanding accent underline and ambient glow.',
-            accentColor: colorTheme.accent,
-            layoutStyle: 'hero-kinetic' as const,
-          },
-          {
-            id: 'scene-2',
-            sceneNumber: 2,
-            durationSec: Math.round(params.durationSec * 0.4),
-            title: 'Core Insights & Impact',
-            subtitle: 'Clear breakdown of the key ideas animated step-by-step on screen.',
-            visualAnimation:
-              'Split-screen visual card with animated rising bar metrics and smooth slide transitions.',
-            accentColor: colorTheme.primary,
-            layoutStyle: 'split-stat' as const,
-            metricHighlight: '3x Faster',
-          },
-          {
-            id: 'scene-3',
-            sceneNumber: 3,
-            durationSec: Math.round(params.durationSec * 0.3),
-            title: 'Ready to Take Action',
-            subtitle: 'Memorable closing takeaway built for high viewer retention.',
-            visualAnimation:
-              'Centered finale callout with expanding radial rings and clean fade-out.',
-            accentColor: colorTheme.accent,
-            layoutStyle: 'callout-finale' as const,
-          },
-        ];
+      : buildResilientScenesFromText({
+          topic: params.topic,
+          durationSec: params.durationSec,
+          colorTheme,
+        });
 
   const finalScenes = params.preserveExactSceneDurations
     ? safeScenes.map((s, idx) => ({ ...s, sceneNumber: idx + 1 }))
@@ -654,39 +841,280 @@ export function extractMotionRenderCode(rawText: string): string {
   return candidate.slice(0, 30_000);
 }
 
+function splitTextIntoMotionBeats(rawText: string, desiredCount: number): string[] {
+  const cleaned = rawText.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return [];
+
+  // Split cleanly on English punctuation (. ! ?), Bangla Dari (।), semicolons, em-dashes, or newlines
+  const rawSegments = cleaned
+    .split(/(?<=[.!?।])\s+|\s+[—–]\s+|\n+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 4);
+
+  let beats = rawSegments;
+  if (beats.length < 3) {
+    const clauseSplit = cleaned
+      .split(/(?<=[.!?।,;])\s+|\s+[—–]\s+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 4);
+    if (clauseSplit.length >= 2) {
+      beats = clauseSplit;
+    }
+  }
+
+  if (beats.length < 3) {
+    const words = cleaned.split(/\s+/).filter(Boolean);
+    if (words.length >= 9) {
+      const target = Math.min(desiredCount, Math.max(3, Math.ceil(words.length / 8)));
+      const chunkSize = Math.ceil(words.length / target);
+      beats = [];
+      for (let i = 0; i < words.length; i += chunkSize) {
+        const chunk = words.slice(i, i + chunkSize).join(' ').trim();
+        if (chunk) beats.push(chunk);
+      }
+    }
+  }
+
+  // Merge excess beats into desiredCount balanced segments
+  while (beats.length > desiredCount) {
+    let minIdx = 0;
+    let minLen = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < beats.length - 1; i++) {
+      const combined = beats[i].length + beats[i + 1].length;
+      if (combined < minLen) {
+        minLen = combined;
+        minIdx = i;
+      }
+    }
+    beats.splice(minIdx, 2, `${beats[minIdx]} ${beats[minIdx + 1]}`);
+  }
+
+  return beats;
+}
+
+function buildHeadlineFromBeat(beat: string, fallback: string): string {
+  const cleaned = beat.replace(/^[—–\-•\s]+/, '').replace(/[.!?।,;]+$/, '').trim();
+  if (!cleaned) return fallback;
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  if (words.length <= 6) return cleaned.slice(0, 68);
+  return words.slice(0, 6).join(' ').slice(0, 68);
+}
+
+function extractMetricFromBeat(beat: string): string | undefined {
+  const match = beat.match(
+    /\b(\d+(?:[.,]\d+)?\s?(?:%|x|X|K|M|B|\+|ms|s|hrs?|hours?|mins?)|three times|two times|ten times|তিন গুণ|দ্বিগুণ)\b/i
+  );
+  return match?.[1]?.trim().slice(0, 20);
+}
+
+function buildResilientScenesFromText(params: {
+  topic: string;
+  durationSec: number;
+  colorTheme: MotionColorTheme;
+}): MotionStoryboardScene[] {
+  const targetCount = params.durationSec <= 15 ? 3 : params.durationSec <= 30 ? 4 : 6;
+  const beats = splitTextIntoMotionBeats(params.topic, targetCount);
+
+  if (beats.length < 2) {
+    return [
+      {
+        id: 'scene-1',
+        sceneNumber: 1,
+        durationSec: Math.round(params.durationSec * 0.34),
+        title: buildHeadlineFromBeat(params.topic, 'Introducing the Story'),
+        subtitle: params.topic.trim().slice(0, 140) || 'Opening kinetic showcase.',
+        voiceoverText: params.topic.trim().slice(0, 320) || 'Welcome to our story.',
+        visualAnimation:
+          'Bold title mask reveal with expanding accent underline and ambient glow.',
+        accentColor: params.colorTheme.accent,
+        layoutStyle: 'hero-kinetic',
+        metricHighlight: extractMetricFromBeat(params.topic),
+      },
+      {
+        id: 'scene-2',
+        sceneNumber: 2,
+        durationSec: Math.round(params.durationSec * 0.36),
+        title: 'Designed for Impact',
+        subtitle: params.topic.trim().slice(0, 140) || 'Every detail built for clarity and momentum.',
+        voiceoverText: params.topic.trim().slice(0, 320),
+        visualAnimation:
+          'Split-screen motion card with animated rising bar metrics and crisp slide reveals.',
+        accentColor: params.colorTheme.primary,
+        layoutStyle: 'split-stat',
+        metricHighlight: extractMetricFromBeat(params.topic) || '3x Faster',
+      },
+      {
+        id: 'scene-3',
+        sceneNumber: 3,
+        durationSec: Math.max(2, params.durationSec - Math.round(params.durationSec * 0.7)),
+        title: 'Ready to Begin',
+        subtitle: 'Bring your vision to life with studio-grade motion.',
+        voiceoverText: params.topic.trim().slice(0, 200),
+        visualAnimation:
+          'Centered finale callout with expanding radial rings and clean kinetic lockup.',
+        accentColor: params.colorTheme.accent,
+        layoutStyle: 'callout-finale',
+      },
+    ];
+  }
+
+  const middleLayouts: MotionSceneLayout[] = ['split-stat', 'feature-grid', 'timeline-flow'];
+  const perSceneDur = Math.max(2, Number((params.durationSec / beats.length).toFixed(2)));
+
+  return beats.map((beat, idx) => {
+    const isFirst = idx === 0;
+    const isLast = idx === beats.length - 1;
+    const layoutStyle: MotionSceneLayout = isFirst
+      ? 'hero-kinetic'
+      : isLast
+      ? 'callout-finale'
+      : middleLayouts[(idx - 1) % middleLayouts.length];
+
+    return {
+      id: `scene-${idx + 1}`,
+      sceneNumber: idx + 1,
+      durationSec: perSceneDur,
+      title: buildHeadlineFromBeat(beat, `Scene ${idx + 1}`),
+      subtitle: beat.slice(0, 160),
+      voiceoverText: beat.slice(0, 400),
+      visualAnimation: isFirst
+        ? 'Bold kinetic headline sweep with glowing accent reveal.'
+        : isLast
+        ? 'Centered callout finale with expanding radial burst.'
+        : 'Staggered typography entrance with sleek geometric card motion.',
+      accentColor: idx % 2 === 0 ? params.colorTheme.accent : params.colorTheme.primary,
+      layoutStyle,
+      metricHighlight: extractMetricFromBeat(beat),
+    };
+  });
+}
+
 async function runStagePrompt(params: {
   stage: MotionPipelineStage;
   systemInstruction: string;
   userPrompt: string;
   attachments?: AttachmentPayload[];
   maxOutputTokens?: number;
+  timeoutMs?: number;
   signal: AbortSignal;
 }): Promise<{ text: string; modelDisplayName: string }> {
-  const model = resolveMotionModelForStage(params.stage);
-  const result = await routeStreamingCompletion({
-    providerSlug: model.providerSlug,
-    baseUrl: model.baseUrl,
-    envKeyName: model.envKeyName,
-    modelKey: model.modelKey,
-    messages: [
-      {
-        role: 'user',
-        content: params.userPrompt,
-        attachments: params.attachments && params.attachments.length > 0 ? params.attachments : undefined,
-      },
-    ],
-    systemInstruction: params.systemInstruction,
-    maxOutputTokens: Math.min(model.maxOutputTokens, params.maxOutputTokens ?? 4096),
-    maxRetries: 1,
-    signal: params.signal,
-    onChunk: () => {
-      // Buffered structured output
-    },
-  });
-  return {
-    text: result.fullText,
-    modelDisplayName: model.displayName,
-  };
+  const candidates = resolveMotionModelCandidatesForStage(params.stage);
+  const deadlineAt =
+    params.timeoutMs && params.timeoutMs > 0 ? Date.now() + params.timeoutMs : 0;
+  let lastError: unknown;
+
+  for (let i = 0; i < candidates.length; i++) {
+    if (params.signal.aborted) {
+      throw new Error('Request was cancelled.');
+    }
+    const remainingMs = deadlineAt ? deadlineAt - Date.now() : 0;
+    if (deadlineAt && remainingMs < 2500) {
+      lastError =
+        lastError instanceof Error
+          ? lastError
+          : new Error(`Motion video ${params.stage} stage exceeded its time budget.`);
+      break;
+    }
+
+    const remainingCandidates = candidates.length - i;
+    // Prevent a single slow/hanging provider from starving backup providers
+    const attemptTimeoutMs = deadlineAt
+      ? remainingCandidates > 1
+        ? Math.min(remainingMs, Math.max(12_000, Math.floor(remainingMs * 0.6)))
+        : remainingMs
+      : 0;
+
+    const model = candidates[i];
+    const hasAttachments = Boolean(params.attachments && params.attachments.length > 0);
+
+    // If a provider/model is text-only and rejects image attachments, retry once without attachments
+    const attachmentModes = hasAttachments ? [params.attachments, undefined] : [undefined];
+
+    for (let modeIdx = 0; modeIdx < attachmentModes.length; modeIdx++) {
+      if (params.signal.aborted) {
+        throw new Error('Request was cancelled.');
+      }
+      const modeRemainingMs = deadlineAt ? deadlineAt - Date.now() : 0;
+      if (deadlineAt && modeRemainingMs < 2000) break;
+
+      const stageController = new AbortController();
+      const onParentAbort = () => stageController.abort();
+      params.signal.addEventListener('abort', onParentAbort, { once: true });
+
+      let stageTimedOut = false;
+      const effectiveTimerMs = attemptTimeoutMs
+        ? Math.min(attemptTimeoutMs, modeRemainingMs)
+        : 0;
+      const stageTimer =
+        effectiveTimerMs > 0
+          ? setTimeout(() => {
+              stageTimedOut = true;
+              stageController.abort();
+            }, effectiveTimerMs)
+          : null;
+
+      try {
+        const result = await routeStreamingCompletion({
+          providerSlug: model.providerSlug,
+          baseUrl: model.baseUrl,
+          envKeyName: model.envKeyName,
+          modelKey: model.modelKey,
+          messages: [
+            {
+              role: 'user',
+              content: params.userPrompt,
+              attachments: attachmentModes[modeIdx],
+            },
+          ],
+          systemInstruction: params.systemInstruction,
+          maxOutputTokens: Math.min(model.maxOutputTokens, params.maxOutputTokens ?? 4096),
+          maxRetries: 0,
+          signal: stageController.signal,
+          onChunk: () => {
+            // Buffered structured output
+          },
+        });
+        if (result.fullText && result.fullText.trim().length > 0) {
+          return {
+            text: result.fullText,
+            modelDisplayName: model.displayName,
+          };
+        }
+        lastError = new Error(`Empty response from ${model.displayName}.`);
+        break; // Empty response -> move to next provider candidate
+      } catch (err) {
+        if (params.signal.aborted) {
+          throw err;
+        }
+        lastError = stageTimedOut
+          ? new Error(`${model.displayName} timed out during ${params.stage} stage.`)
+          : err;
+        const errMsg = lastError instanceof Error ? lastError.message : String(lastError);
+        console.warn(
+          `[MotionVideo] Stage "${params.stage}" failed on ${model.providerSlug}/${model.modelKey}${
+            modeIdx === 0 && hasAttachments ? ' (with attachments)' : ''
+          }:`,
+          errMsg
+        );
+        // Only retry without attachments if the first attempt had attachments and did NOT time out or fail auth
+        const shouldRetryTextOnly =
+          modeIdx === 0 &&
+          hasAttachments &&
+          !stageTimedOut &&
+          !/(401|402|403|unauthorized|invalid api key|insufficient credits)/i.test(errMsg);
+        if (!shouldRetryTextOnly) {
+          break;
+        }
+      } finally {
+        if (stageTimer) clearTimeout(stageTimer);
+        params.signal.removeEventListener('abort', onParentAbort);
+      }
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error(`Unable to complete motion video ${params.stage} stage.`);
 }
 
 // ============================================================================
@@ -760,18 +1188,50 @@ RULES:
 - User Video Footage: ${hasFootage ? `Yes (${params.footageDurationSec ? `${Math.round(params.footageDurationSec)}s` : 'attached'} clip — design motion graphics overlays over live footage)` : 'None (pure motion graphics)'}
 - Reference Images Attached: ${refCount > 0 ? `${refCount} image(s) attached — incorporate them across scenes` : 'None'}`;
 
-  const { text, modelDisplayName } = await runStagePrompt({
-    stage: 'script',
-    systemInstruction,
-    userPrompt,
-    attachments,
-    maxOutputTokens: params.durationSec >= 90 ? 4000 : 2800,
-    signal: params.signal,
-  });
+  let text = '';
+  let modelDisplayName = 'Studio Script Engine';
+  try {
+    const out = await runStagePrompt({
+      stage: 'script',
+      systemInstruction,
+      userPrompt,
+      attachments,
+      maxOutputTokens: params.durationSec >= 90 ? 4000 : 2800,
+      timeoutMs: 30_000,
+      signal: params.signal,
+    });
+    text = out.text;
+    modelDisplayName = out.modelDisplayName;
+  } catch (err) {
+    if (params.signal.aborted) {
+      throw err;
+    }
+    console.warn(
+      '[MotionVideo] Script generation failed across configured providers; using built-in Studio Script Engine:',
+      err instanceof Error ? err.message : String(err)
+    );
+  }
 
-  const parsed = extractJsonObjectFromText(text);
+  const parsed = text ? extractJsonObjectFromText(text) : null;
+  const fallbackBeats = !parsed ? splitTextIntoMotionBeats(params.topic, params.durationSec <= 15 ? 3 : 4) : [];
+  const rawPayload =
+    parsed ??
+    (fallbackBeats.length >= 2
+      ? {
+          videoTitle: buildHeadlineFromBeat(fallbackBeats[0], params.topic.slice(0, 72)),
+          conceptSummary: `${params.visualStyle} motion explainer (${params.aspectRatio}, ${params.durationSec}s).`,
+          scenes: fallbackBeats.map((beat, idx) => ({
+            id: `scene-${idx + 1}`,
+            sceneNumber: idx + 1,
+            estimatedDurationSec: Math.max(2, Math.round(params.durationSec / fallbackBeats.length)),
+            voiceoverText: beat.slice(0, 400),
+            visualCue: 'Kinetic motion typography and sleek geometric framing.',
+          })),
+        }
+      : null);
+
   const script = normalizeVoiceoverScriptPayload({
-    raw: parsed,
+    raw: rawPayload,
     topic: params.topic,
     visualStyle: params.visualStyle,
     aspectRatio: params.aspectRatio,
@@ -877,9 +1337,17 @@ async function synthesizeSceneVoiceoversWithGemini(params: {
         const cleanSpoken = scene.voiceoverText.replace(/[*_`#[\]()]/g, ' ').replace(/\s+/g, ' ').trim();
         if (!cleanSpoken) return;
         try {
-          const tts = await synthesizeSpeechWithGemini({
-            text: cleanSpoken.slice(0, 600),
-            voiceName: safeVoice,
+          let ttsTimer: ReturnType<typeof setTimeout> | null = null;
+          const tts = await Promise.race([
+            synthesizeSpeechWithGemini({
+              text: cleanSpoken.slice(0, 600),
+              voiceName: safeVoice,
+            }),
+            new Promise<never>((_, reject) => {
+              ttsTimer = setTimeout(() => reject(new Error('TTS clip timed out')), 18_000);
+            }),
+          ]).finally(() => {
+            if (ttsTimer) clearTimeout(ttsTimer);
           });
           const { wavBase64, durationSec } = ensureWavBufferAndDuration(tts.audioBase64);
           const sceneDurationSec = Math.max(2, Number((durationSec + 0.35).toFixed(2)));
@@ -1003,16 +1471,31 @@ RULES:
 - Timed Voiceover Scenes:
 ${JSON.stringify(timedScenesBlueprint, null, 2)}`;
 
-  const storyboardStage = await runStagePrompt({
-    stage: 'storyboard',
-    systemInstruction: storyboardSystemInstruction,
-    userPrompt: storyboardPrompt,
-    attachments,
-    maxOutputTokens: timedScenesBlueprint.length > 10 ? 4800 : 3400,
-    signal: params.signal,
-  });
+  let storyboardStageText = '';
+  let storyboardModelName = 'Studio Motion Engine';
+  try {
+    const storyboardStage = await runStagePrompt({
+      stage: 'storyboard',
+      systemInstruction: storyboardSystemInstruction,
+      userPrompt: storyboardPrompt,
+      attachments,
+      maxOutputTokens: timedScenesBlueprint.length > 10 ? 4800 : 3400,
+      timeoutMs: 34_000,
+      signal: params.signal,
+    });
+    storyboardStageText = storyboardStage.text;
+    storyboardModelName = storyboardStage.modelDisplayName;
+  } catch (err) {
+    if (params.signal.aborted) {
+      throw err;
+    }
+    console.warn(
+      '[MotionVideo] Storyboard generation failed across configured providers; using built-in Studio Storyboard Engine:',
+      err instanceof Error ? err.message : String(err)
+    );
+  }
 
-  const parsedSb = extractJsonObjectFromText(storyboardStage.text);
+  const parsedSb = storyboardStageText ? extractJsonObjectFromText(storyboardStageText) : null;
   const baseStoryboard = normalizeStoryboardPayload({
     raw: parsedSb,
     topic: params.script.videoTitle,
@@ -1039,12 +1522,12 @@ ${JSON.stringify(timedScenesBlueprint, null, 2)}`;
       id: bp.id,
       sceneNumber: idx + 1,
       durationSec: bp.durationSec,
-      title: matched?.title || `Scene ${idx + 1}`,
+      title: matched?.title || buildHeadlineFromBeat(bp.voiceoverText, `Scene ${idx + 1}`),
       subtitle: matched?.subtitle || bp.voiceoverText.slice(0, 140),
       visualAnimation: matched?.visualAnimation || bp.visualCue,
       accentColor: matched?.accentColor || baseStoryboard.colorTheme.accent,
       layoutStyle: matched?.layoutStyle || fallbackLayout,
-      metricHighlight: matched?.metricHighlight,
+      metricHighlight: matched?.metricHighlight || extractMetricFromBeat(bp.voiceoverText),
       voiceoverText: bp.voiceoverText,
       audioDataUrl: clip?.audioDataUrl,
       audioDurationSec: clip?.audioDurationSec,
@@ -1062,13 +1545,20 @@ ${JSON.stringify(timedScenesBlueprint, null, 2)}`;
     scenes: syncedScenes,
   };
 
-  // 3) Claude generates synced HTML5 Canvas 2D motion animation code
-  const codeStage = await generateMotionCanvasCode({
-    storyboard: syncedStoryboard,
-    referenceImageCount: refCount,
-    hasVideoFootage: hasFootage,
-    signal: params.signal,
-  });
+  // 3) Generate synced HTML5 Canvas 2D motion animation code (or instant Studio Engine if providers were unavailable)
+  const codeStage =
+    storyboardModelName === 'Studio Motion Engine'
+      ? {
+          renderCode: '',
+          modelDisplayName: 'Studio Motion Engine',
+          usedFallbackTemplate: true,
+        }
+      : await generateMotionCanvasCode({
+          storyboard: syncedStoryboard,
+          referenceImageCount: refCount,
+          hasVideoFootage: hasFootage,
+          signal: params.signal,
+        });
 
   return {
     storyboard: syncedStoryboard,
@@ -1076,7 +1566,7 @@ ${JSON.stringify(timedScenesBlueprint, null, 2)}`;
     usedFallbackTemplate: codeStage.usedFallbackTemplate,
     modelsUsed: {
       voiceover: voiceResult.engineLabel,
-      storyboard: storyboardStage.modelDisplayName,
+      storyboard: storyboardModelName,
       renderCode: codeStage.modelDisplayName,
     },
     voiceoverWarning: voiceResult.warning,
@@ -1101,6 +1591,153 @@ export async function directProduceMotionVideo(params: {
   signal: AbortSignal;
 }): Promise<MotionProduceResult> {
   const adminCfg = getMotionVideoConfig();
+  const canSynthesizeTts =
+    adminCfg.voiceoverEnabled && isProviderEnvConfigured('GEMINI_API_KEY');
+
+  // Fast single-pass storyboard generation when Gemini TTS is disabled or unavailable:
+  // Avoids 2 redundant sequential LLM calls so generation completes quickly & reliably.
+  if (!canSynthesizeTts) {
+    const refAttachments = parseReferenceImageAttachments(params.referenceImages);
+    const footageAttachments = params.hasVideoFootage
+      ? parseFootageFrameAttachments(params.footageFrames)
+      : [];
+    const attachments = [...footageAttachments, ...refAttachments];
+    const refCount = refAttachments.length;
+    const hasFootage = Boolean(params.hasVideoFootage);
+    const sceneCountHint = getSceneCountHint(params.durationSec);
+
+    const systemInstruction = `You are a world-class Motion Graphics Director.
+Return ONLY valid JSON (no prose, no markdown outside JSON) matching this exact schema:
+{
+  "videoTitle": "Short punchy title",
+  "conceptSummary": "1-2 sentence creative direction summary",
+  "colorTheme": {
+    "themeName": "Creative palette name",
+    "background": "#HEX",
+    "surface": "#HEX",
+    "primary": "#HEX",
+    "accent": "#HEX",
+    "text": "#HEX",
+    "mutedText": "#HEX"
+  },
+  "scenes": [
+    {
+      "id": "scene-1",
+      "sceneNumber": 1,
+      "durationSec": 5,
+      "title": "Crisp 3-7 word on-screen headline in the user's language",
+      "subtitle": "Concise 8-16 word supporting caption in the user's language",
+      "voiceoverText": "Natural spoken narration beat for this scene",
+      "visualAnimation": "Concrete motion graphics choreography",
+      "accentColor": "#HEX",
+      "layoutStyle": "hero-kinetic | split-stat | timeline-flow | feature-grid | callout-finale",
+      "metricHighlight": "Optional short stat like 98% or 3x"
+    }
+  ]
+}
+RULES:
+- Match the user's language naturally (Bangla, Banglish, or English) for titles, subtitles, and voiceoverText.
+- Create ${sceneCountHint} cohesive scenes whose durationSec values sum EXACTLY to ${params.durationSec}.
+- ${
+      hasFootage
+        ? `LIVE VIDEO FOOTAGE MODE: Design high-contrast transparent broadcast motion overlays over the user's footage${params.footageDurationSec ? ` (~${Math.round(params.footageDurationSec)}s)` : ''}.`
+        : `Tailor colorTheme and visualAnimation authentically to "${params.visualStyle}" and "${params.aspectRatio}".`
+    }
+- ${
+      refCount > 0
+        ? `${refCount} Reference Image${refCount > 1 ? 's are' : ' is'} attached! Harmonize colorTheme and showcase them across scenes.`
+        : 'Keep typography crisp, punchy, and broadcast-grade.'
+    }`;
+
+    const userPrompt = `Create a synchronized motion graphics storyboard directly from this voiceover script / topic:
+- Voiceover / Brief: ${params.voiceoverInput}
+- Visual Style: ${params.visualStyle}
+- Aspect Ratio: ${params.aspectRatio}
+- Total Duration: ${params.durationSec} seconds
+- User Video Footage: ${hasFootage ? 'Attached (broadcast overlay mode)' : 'None (pure motion graphics)'}
+- Reference Images Attached: ${refCount > 0 ? `${refCount} image(s)` : 'None'}`;
+
+    let storyboardStageText = '';
+    let storyboardModelName = 'Studio Motion Engine';
+    try {
+      const storyboardStage = await runStagePrompt({
+        stage: 'storyboard',
+        systemInstruction,
+        userPrompt,
+        attachments,
+        maxOutputTokens: params.durationSec >= 90 ? 4600 : 2800,
+        timeoutMs: 32_000,
+        signal: params.signal,
+      });
+      storyboardStageText = storyboardStage.text;
+      storyboardModelName = storyboardStage.modelDisplayName;
+    } catch (err) {
+      if (params.signal.aborted) {
+        throw err;
+      }
+      console.warn(
+        '[MotionVideo] All AI providers unavailable for storyboard; using built-in Studio Storyboard Engine:',
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+
+    const parsedSb = storyboardStageText ? extractJsonObjectFromText(storyboardStageText) : null;
+    const normalized = normalizeStoryboardPayload({
+      raw: parsedSb,
+      topic: params.voiceoverInput,
+      visualStyle: params.visualStyle,
+      aspectRatio: params.aspectRatio,
+      durationSec: params.durationSec,
+      voiceName: adminCfg.defaultVoiceName,
+      includeVoiceover: false,
+    });
+
+    const rawScenes = Array.isArray(parsedSb?.scenes) ? parsedSb.scenes : [];
+    const finalStoryboard: MotionStoryboard = {
+      ...normalized,
+      hasVideoFootage: hasFootage || undefined,
+      footageDurationSec: hasFootage ? params.footageDurationSec : undefined,
+      scenes: normalized.scenes.map((scene, idx) => {
+        const rawScene = rawScenes[idx] as Record<string, unknown> | undefined;
+        const spoken =
+          typeof rawScene?.voiceoverText === 'string' && rawScene.voiceoverText.trim()
+            ? rawScene.voiceoverText.trim().slice(0, 400)
+            : scene.voiceoverText || scene.subtitle;
+        return {
+          ...scene,
+          voiceoverText: spoken,
+        };
+      }),
+    };
+
+    // Only invoke custom canvas codegen if an AI provider succeeded on storyboard; otherwise
+    // render immediately with the built-in 30fps HD Studio Motion Engine with zero wait.
+    const codeStage =
+      storyboardModelName === 'Studio Motion Engine'
+        ? {
+            renderCode: '',
+            modelDisplayName: 'Studio Motion Engine',
+            usedFallbackTemplate: true,
+          }
+        : await generateMotionCanvasCode({
+            storyboard: finalStoryboard,
+            referenceImageCount: refCount,
+            hasVideoFootage: hasFootage,
+            signal: params.signal,
+          });
+
+    return {
+      storyboard: finalStoryboard,
+      renderCode: codeStage.renderCode,
+      usedFallbackTemplate: codeStage.usedFallbackTemplate,
+      modelsUsed: {
+        voiceover: adminCfg.voiceoverEnabled ? 'Silent Fallback' : 'Disabled',
+        storyboard: storyboardModelName,
+        renderCode: codeStage.modelDisplayName,
+      },
+    };
+  }
+
   const scriptStage = await generateVoiceoverScript({
     topic: params.voiceoverInput,
     visualStyle: params.visualStyle,
@@ -1298,15 +1935,30 @@ RULES:
 - Aspect Ratio: ${params.aspectRatio}
 - Total Duration: ${params.durationSec} seconds`;
 
-  const { text, modelDisplayName } = await runStagePrompt({
-    stage: 'storyboard',
-    systemInstruction,
-    userPrompt,
-    maxOutputTokens: 3200,
-    signal: params.signal,
-  });
+  let text = '';
+  let modelDisplayName = 'Studio Motion Engine';
+  try {
+    const out = await runStagePrompt({
+      stage: 'storyboard',
+      systemInstruction,
+      userPrompt,
+      maxOutputTokens: 3200,
+      timeoutMs: 32_000,
+      signal: params.signal,
+    });
+    text = out.text;
+    modelDisplayName = out.modelDisplayName;
+  } catch (err) {
+    if (params.signal.aborted) {
+      throw err;
+    }
+    console.warn(
+      '[MotionVideo] Legacy storyboard generation failed across providers; using Studio Motion Engine:',
+      err instanceof Error ? err.message : String(err)
+    );
+  }
 
-  const parsed = extractJsonObjectFromText(text);
+  const parsed = text ? extractJsonObjectFromText(text) : null;
   const storyboard = normalizeStoryboardPayload({
     raw: parsed,
     topic: params.topic,
@@ -1442,18 +2094,34 @@ ${
   }:
 ${JSON.stringify(promptStoryboard, null, 2)}`;
 
-  const { text, modelDisplayName } = await runStagePrompt({
-    stage: 'renderCode',
-    systemInstruction,
-    userPrompt,
-    maxOutputTokens: 4600,
-    signal: params.signal,
-  });
+  try {
+    const { text, modelDisplayName } = await runStagePrompt({
+      stage: 'renderCode',
+      systemInstruction,
+      userPrompt,
+      maxOutputTokens: 2400,
+      timeoutMs: 20_000,
+      signal: params.signal,
+    });
 
-  const extracted = extractMotionRenderCode(text);
-  return {
-    renderCode: extracted,
-    modelDisplayName,
-    usedFallbackTemplate: !extracted,
-  };
+    const extracted = extractMotionRenderCode(text);
+    return {
+      renderCode: extracted,
+      modelDisplayName,
+      usedFallbackTemplate: !extracted,
+    };
+  } catch (err) {
+    if (params.signal.aborted) {
+      throw err;
+    }
+    console.warn(
+      '[MotionVideo] Custom renderCode generation failed; falling back to built-in Studio Motion Engine:',
+      err instanceof Error ? err.message : String(err)
+    );
+    return {
+      renderCode: '',
+      modelDisplayName: 'Studio Motion Engine',
+      usedFallbackTemplate: true,
+    };
+  }
 }

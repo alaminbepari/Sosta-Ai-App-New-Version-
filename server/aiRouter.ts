@@ -708,10 +708,34 @@ async function streamOpenAICompatible(
     maxTokens: number,
     reasoningOpt: false | { effort: 'low' | 'medium' | 'high'; exclude?: boolean },
     extraDirectNudge?: boolean,
-    options?: { omitMaxTokens?: boolean; overrideModelKey?: string }
+    options?: {
+      omitMaxTokens?: boolean;
+      omitStreamOptions?: boolean;
+      forceCompletionTokensParam?: boolean;
+      stripImages?: boolean;
+      overrideModelKey?: string;
+    }
   ) => {
+    const baseMessages = options?.stripImages
+      ? formattedMessages.map((m) => {
+          if (!Array.isArray(m.content)) return m;
+          const textParts = m.content
+            .map((part) => {
+              if (typeof part === 'object' && part && 'type' in part && part.type === 'text' && 'text' in part) {
+                return String(part.text || '');
+              }
+              return '';
+            })
+            .filter(Boolean);
+          return {
+            role: m.role,
+            content: textParts.join('\n') || 'Continue based on the text instructions provided.',
+          };
+        })
+      : formattedMessages;
+
     const messagesToSend = extraDirectNudge
-      ? formattedMessages.map((m, idx) =>
+      ? baseMessages.map((m, idx) =>
           idx === 0 && m.role === 'system' && typeof m.content === 'string'
             ? {
                 ...m,
@@ -719,7 +743,7 @@ async function streamOpenAICompatible(
               }
             : m
         )
-      : formattedMessages;
+      : baseMessages;
 
     const mappedModelKey =
       params.providerSlug === 'freemodel'
@@ -735,13 +759,16 @@ async function streamOpenAICompatible(
       stream: true,
     };
     if (!options?.omitMaxTokens) {
-      if (usesCompletionTokensParam) {
+      if (usesCompletionTokensParam || options?.forceCompletionTokensParam) {
         payload.max_completion_tokens = effectiveMaxTokens;
       } else {
         payload.max_tokens = effectiveMaxTokens;
       }
     }
-    if (params.providerSlug === 'openai' || params.providerSlug === 'openrouter') {
+    if (
+      !options?.omitStreamOptions &&
+      (params.providerSlug === 'openai' || params.providerSlug === 'openrouter')
+    ) {
       payload.stream_options = { include_usage: true };
     }
     if (params.providerSlug === 'openrouter') {
@@ -754,6 +781,9 @@ async function streamOpenAICompatible(
   };
 
   let omitMaxTokens = false;
+  let omitStreamOptions = false;
+  let forceCompletionTokensParam = false;
+  let stripImages = false;
   let overrideModelKey: string | undefined;
 
   const sendCompletionRequest = async (
@@ -767,6 +797,9 @@ async function streamOpenAICompatible(
       body: JSON.stringify(
         buildPayload(maxTokens, reasoningOpt, extraDirectNudge, {
           omitMaxTokens,
+          omitStreamOptions,
+          forceCompletionTokensParam,
+          stripImages,
           overrideModelKey,
         })
       ),
@@ -928,10 +961,12 @@ async function streamOpenAICompatible(
   let currentMaxTokens = initialMaxTokens;
   let response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
 
-  // If an upstream model rejects optional params or FreeModel hits a model/token constraint, recover cleanly.
+  // If an upstream model rejects optional params (reasoning, stream_options, max_tokens, image_url)
+  // or FreeModel hits a model/token constraint, recover cleanly across any OpenAI-compatible provider.
   if (
     !response.ok &&
     (response.status === 400 ||
+      response.status === 422 ||
       (params.providerSlug === 'freemodel' &&
         response.status !== 401 &&
         response.status !== 403))
@@ -940,18 +975,34 @@ async function streamOpenAICompatible(
     if (reasoningOpt && /reasoning/i.test(errText)) {
       reasoningOpt = false;
       response = await sendCompletionRequest(currentMaxTokens, false);
+    } else if (!omitStreamOptions && /stream_options/i.test(errText)) {
+      omitStreamOptions = true;
+      response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
+    } else if (
+      !stripImages &&
+      /(image_url|image input|vision|multimodal|does not support image|cannot read image|invalid content type)/i.test(
+        errText
+      )
+    ) {
+      stripImages = true;
+      response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
+    } else if (
+      !forceCompletionTokensParam &&
+      !usesCompletionTokensParam &&
+      /max_completion_tokens/i.test(errText)
+    ) {
+      forceCompletionTokensParam = true;
+      response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
+    } else if (!omitMaxTokens && /max_tokens|max_completion_tokens|token/i.test(errText)) {
+      omitMaxTokens = true;
+      response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
     } else if (params.providerSlug === 'freemodel') {
-      if (!omitMaxTokens && /max_tokens|max_completion_tokens|token/i.test(errText)) {
+      overrideModelKey = 'gpt-6-luna';
+      response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
+      if (!response.ok && response.status !== 401 && response.status !== 403) {
+        overrideModelKey = 'claude-haiku-5.5';
         omitMaxTokens = true;
         response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
-      } else {
-        overrideModelKey = 'gpt-6-luna';
-        response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
-        if (!response.ok && response.status !== 401 && response.status !== 403) {
-          overrideModelKey = 'claude-haiku-5.5';
-          omitMaxTokens = true;
-          response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
-        }
       }
     } else {
       console.error(`[AI Router] ${params.providerSlug} HTTP ${response.status}:`, errText.slice(0, 400));

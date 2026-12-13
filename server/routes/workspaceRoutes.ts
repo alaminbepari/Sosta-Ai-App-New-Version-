@@ -4946,8 +4946,12 @@ workspaceRouter.post('/motion-video/direct-produce', requireAuth, aiRateLimit, a
   if (!checkMotionVideoAccess(req, res, parsed.data.durationSec)) return;
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 200_000);
-  req.on('close', () => {
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 200_000);
+  res.on('close', () => {
     if (!res.writableEnded) controller.abort();
   });
 
@@ -4963,9 +4967,19 @@ workspaceRouter.post('/motion-video/direct-produce', requireAuth, aiRateLimit, a
       footageFrames: parsed.data.footageFrames,
       signal: controller.signal,
     });
-    res.json(result);
+    if (!res.writableEnded && !res.headersSent) {
+      res.json(result);
+    }
   } catch (err) {
+    if (res.writableEnded || res.headersSent) return;
+    if (timedOut) {
+      res.status(504).json({
+        error: 'Motion video generation timed out. Please try again or pick a shorter duration.',
+      });
+      return;
+    }
     const msg = err instanceof Error ? err.message : 'Unable to generate motion video right now.';
+    console.warn('[MotionVideo] direct-produce failed:', msg);
     res.status(500).json({ error: parseFriendlyProviderError(msg, 'chat') });
   } finally {
     clearTimeout(timeout);
@@ -4983,8 +4997,12 @@ workspaceRouter.post('/motion-video/script', requireAuth, aiRateLimit, async (re
   if (!checkMotionVideoAccess(req, res, parsed.data.durationSec)) return;
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 65_000);
-  req.on('close', () => {
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 65_000);
+  res.on('close', () => {
     if (!res.writableEnded) controller.abort();
   });
 
@@ -5003,9 +5021,17 @@ workspaceRouter.post('/motion-video/script', requireAuth, aiRateLimit, async (re
       footageFrames: parsed.data.footageFrames,
       signal: controller.signal,
     });
-    res.json(result);
+    if (!res.writableEnded && !res.headersSent) {
+      res.json(result);
+    }
   } catch (err) {
+    if (res.writableEnded || res.headersSent) return;
+    if (timedOut) {
+      res.status(504).json({ error: 'Voiceover script generation timed out. Please try again.' });
+      return;
+    }
     const msg = err instanceof Error ? err.message : 'Unable to generate voiceover script.';
+    console.warn('[MotionVideo] script failed:', msg);
     res.status(500).json({ error: parseFriendlyProviderError(msg, 'chat') });
   } finally {
     clearTimeout(timeout);
@@ -5023,8 +5049,12 @@ workspaceRouter.post('/motion-video/revise-script', requireAuth, aiRateLimit, as
   if (!checkMotionVideoAccess(req, res, parsed.data.script.totalDurationSec)) return;
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 65_000);
-  req.on('close', () => {
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 65_000);
+  res.on('close', () => {
     if (!res.writableEnded) controller.abort();
   });
 
@@ -5036,9 +5066,17 @@ workspaceRouter.post('/motion-video/revise-script', requireAuth, aiRateLimit, as
       referenceImages: parsed.data.referenceImages,
       signal: controller.signal,
     });
-    res.json(result);
+    if (!res.writableEnded && !res.headersSent) {
+      res.json(result);
+    }
   } catch (err) {
+    if (res.writableEnded || res.headersSent) return;
+    if (timedOut) {
+      res.status(504).json({ error: 'Voiceover script revision timed out. Please try again.' });
+      return;
+    }
     const msg = err instanceof Error ? err.message : 'Unable to revise voiceover script.';
+    console.warn('[MotionVideo] revise-script failed:', msg);
     res.status(500).json({ error: parseFriendlyProviderError(msg, 'chat') });
   } finally {
     clearTimeout(timeout);
@@ -5056,8 +5094,12 @@ workspaceRouter.post('/motion-video/produce', requireAuth, aiRateLimit, async (r
   if (!checkMotionVideoAccess(req, res, parsed.data.script.totalDurationSec)) return;
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 180_000);
-  req.on('close', () => {
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 180_000);
+  res.on('close', () => {
     if (!res.writableEnded) controller.abort();
   });
 
@@ -5071,9 +5113,17 @@ workspaceRouter.post('/motion-video/produce', requireAuth, aiRateLimit, async (r
       footageFrames: parsed.data.footageFrames,
       signal: controller.signal,
     });
-    res.json(result);
+    if (!res.writableEnded && !res.headersSent) {
+      res.json(result);
+    }
   } catch (err) {
+    if (res.writableEnded || res.headersSent) return;
+    if (timedOut) {
+      res.status(504).json({ error: 'Motion video production timed out. Please try again.' });
+      return;
+    }
     const msg = err instanceof Error ? err.message : 'Unable to produce voiceover and motion animation.';
+    console.warn('[MotionVideo] produce failed:', msg);
     res.status(500).json({ error: parseFriendlyProviderError(msg, 'chat') });
   } finally {
     clearTimeout(timeout);
@@ -5091,8 +5141,12 @@ workspaceRouter.post('/motion-video/revise-animation', requireAuth, aiRateLimit,
   if (!checkMotionVideoAccess(req, res, parsed.data.storyboard.targetDurationSec)) return;
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 100_000);
-  req.on('close', () => {
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 100_000);
+  res.on('close', () => {
     if (!res.writableEnded) controller.abort();
   });
 
@@ -5106,9 +5160,17 @@ workspaceRouter.post('/motion-video/revise-animation', requireAuth, aiRateLimit,
       footageFrames: parsed.data.footageFrames,
       signal: controller.signal,
     });
-    res.json(result);
+    if (!res.writableEnded && !res.headersSent) {
+      res.json(result);
+    }
   } catch (err) {
+    if (res.writableEnded || res.headersSent) return;
+    if (timedOut) {
+      res.status(504).json({ error: 'Animation revision timed out. Please try again.' });
+      return;
+    }
     const msg = err instanceof Error ? err.message : 'Unable to revise storyboard and animation.';
+    console.warn('[MotionVideo] revise-animation failed:', msg);
     res.status(500).json({ error: parseFriendlyProviderError(msg, 'chat') });
   } finally {
     clearTimeout(timeout);
@@ -5125,8 +5187,12 @@ workspaceRouter.post('/motion-video/storyboard', requireAuth, aiRateLimit, async
   if (!checkMotionVideoAccess(req, res, parsed.data.durationSec)) return;
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 60_000);
-  req.on('close', () => {
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 60_000);
+  res.on('close', () => {
     if (!res.writableEnded) controller.abort();
   });
 
@@ -5138,9 +5204,17 @@ workspaceRouter.post('/motion-video/storyboard', requireAuth, aiRateLimit, async
       durationSec: parsed.data.durationSec,
       signal: controller.signal,
     });
-    res.json(result);
+    if (!res.writableEnded && !res.headersSent) {
+      res.json(result);
+    }
   } catch (err) {
+    if (res.writableEnded || res.headersSent) return;
+    if (timedOut) {
+      res.status(504).json({ error: 'Storyboard generation timed out. Please try again.' });
+      return;
+    }
     const msg = err instanceof Error ? err.message : 'Unable to generate motion storyboard.';
+    console.warn('[MotionVideo] storyboard failed:', msg);
     res.status(500).json({ error: parseFriendlyProviderError(msg, 'chat') });
   } finally {
     clearTimeout(timeout);
@@ -5157,8 +5231,12 @@ workspaceRouter.post('/motion-video/revise', requireAuth, aiRateLimit, async (re
   if (!checkMotionVideoAccess(req, res, parsed.data.storyboard.targetDurationSec)) return;
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 60_000);
-  req.on('close', () => {
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 60_000);
+  res.on('close', () => {
     if (!res.writableEnded) controller.abort();
   });
 
@@ -5168,9 +5246,17 @@ workspaceRouter.post('/motion-video/revise', requireAuth, aiRateLimit, async (re
       revisionPrompt: parsed.data.revisionPrompt,
       signal: controller.signal,
     });
-    res.json(result);
+    if (!res.writableEnded && !res.headersSent) {
+      res.json(result);
+    }
   } catch (err) {
+    if (res.writableEnded || res.headersSent) return;
+    if (timedOut) {
+      res.status(504).json({ error: 'Storyboard revision timed out. Please try again.' });
+      return;
+    }
     const msg = err instanceof Error ? err.message : 'Unable to revise storyboard.';
+    console.warn('[MotionVideo] revise failed:', msg);
     res.status(500).json({ error: parseFriendlyProviderError(msg, 'chat') });
   } finally {
     clearTimeout(timeout);
@@ -5187,8 +5273,12 @@ workspaceRouter.post('/motion-video/render-code', requireAuth, aiRateLimit, asyn
   if (!checkMotionVideoAccess(req, res, parsed.data.storyboard.targetDurationSec)) return;
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 75_000);
-  req.on('close', () => {
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 75_000);
+  res.on('close', () => {
     if (!res.writableEnded) controller.abort();
   });
 
@@ -5202,9 +5292,17 @@ workspaceRouter.post('/motion-video/render-code', requireAuth, aiRateLimit, asyn
       hasVideoFootage: parsed.data.hasVideoFootage ?? parsed.data.storyboard.hasVideoFootage,
       signal: controller.signal,
     });
-    res.json(result);
+    if (!res.writableEnded && !res.headersSent) {
+      res.json(result);
+    }
   } catch (err) {
+    if (res.writableEnded || res.headersSent) return;
+    if (timedOut) {
+      res.status(504).json({ error: 'Animation code generation timed out. Please try again.' });
+      return;
+    }
     const msg = err instanceof Error ? err.message : 'Unable to generate motion animation code.';
+    console.warn('[MotionVideo] render-code failed:', msg);
     res.status(500).json({ error: parseFriendlyProviderError(msg, 'chat') });
   } finally {
     clearTimeout(timeout);

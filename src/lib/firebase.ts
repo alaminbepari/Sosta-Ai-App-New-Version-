@@ -10,6 +10,7 @@ import {
   memoryLocalCache,
   persistentLocalCache,
   persistentMultipleTabManager,
+  setLogLevel,
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -19,6 +20,11 @@ import {
   isFirestoreOfflineError,
   type FirestoreConfigProbeResult,
 } from './firestoreErrorUtils';
+
+// Suppress noisy internal SDK offline-mode timeout warnings on slow mobile/iframe networks.
+// Real permission, schema, and configuration errors are explicitly surfaced via handleFirestoreError
+// and testConnection's config probe.
+setLogLevel('silent');
 
 const app = initializeApp(firebaseConfig);
 
@@ -31,12 +37,16 @@ function isEmbeddedIframe(): boolean {
   }
 }
 
+function isDocumentHidden(): boolean {
+  return typeof document !== 'undefined' && document.visibilityState === 'hidden';
+}
+
 function initFirestoreClient(): Firestore {
-  // Force HTTPS long-polling so Firestore connects reliably behind preview iframes,
-  // mobile carrier proxies, and reverse proxies that buffer WebChannel streaming responses.
+  // Auto-detect buffering proxies/mobile carrier NAT while keeping fast WebChannel streaming
+  // on healthy networks, with a responsive 5s long-polling timeout (well below the 10s threshold).
   const transportSettings = {
-    experimentalForceLongPolling: true,
-    experimentalLongPollingOptions: { timeoutSeconds: 15 },
+    experimentalAutoDetectLongPolling: true,
+    experimentalLongPollingOptions: { timeoutSeconds: 5 },
   };
   const useMemoryOnly = isEmbeddedIframe();
   if (!useMemoryOnly) {
@@ -140,10 +150,15 @@ async function probeFirestoreRestEndpoint(): Promise<FirestoreConfigProbeResult>
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timeout = controller ? setTimeout(() => controller.abort(), 5000) : null;
   try {
-    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/appConfig/settings?key=${encodeURIComponent(apiKey)}`;
+    const docBase = `projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents`;
+    const url = `https://firestore.googleapis.com/v1/${docBase}:batchGet?key=${encodeURIComponent(apiKey)}`;
     const res = await fetch(url, {
-      method: 'GET',
+      method: 'POST',
       cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        documents: [`projects/${projectId}/databases/${databaseId}/documents/appConfig/settings`],
+      }),
       signal: controller?.signal,
     });
     const bodyText = res.status === 404 ? await res.text().catch(() => '') : '';
@@ -159,7 +174,7 @@ let connectionVerified = false;
 let connectionCheckInFlight = false;
 
 async function testConnection() {
-  if (connectionVerified || connectionCheckInFlight || isBrowserOffline()) {
+  if (connectionVerified || connectionCheckInFlight || isBrowserOffline() || isDocumentHidden()) {
     return;
   }
   connectionCheckInFlight = true;
@@ -181,7 +196,7 @@ async function testConnection() {
       return;
     }
 
-    if (probeResult === 'valid') {
+    if (probeResult === 'valid' && !isBrowserOffline() && !isDocumentHidden()) {
       // Config is valid and backend is reachable; recycle the Firestore network
       // connection cleanly so any stalled WebChannel stream recovers automatically.
       try {
@@ -212,6 +227,15 @@ if (typeof window !== 'undefined') {
       .then(() => testConnection())
       .catch(() => {});
   });
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && !connectionVerified && !isBrowserOffline()) {
+        void enableNetwork(db)
+          .then(() => testConnection())
+          .catch(() => {});
+      }
+    });
+  }
 }
 
 void testConnection();
