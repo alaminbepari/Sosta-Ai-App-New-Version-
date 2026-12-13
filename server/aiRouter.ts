@@ -59,8 +59,12 @@ const PROVIDER_ENV_ALIASES: Record<string, string[]> = {
     'FREEMODEL_API_KEY',
     'FREE_MODEL_API_KEY',
     'FREEMODEL_KEY',
+    'FREE_MODEL_KEY',
     'FREEMODEL_IN_API_KEY',
+    'FREEMODEL_API',
+    'FREEMODEL_TOKEN',
     'FREEMODEL',
+    'FREE_MODEL',
   ],
   GEMINI_API_KEY: [
     'GEMINI_API_KEY',
@@ -210,9 +214,56 @@ export function mapModelKeyToFreeModel(modelKey: string): string {
   return 'gpt-6-luna';
 }
 
+export class ProviderHttpError extends Error {
+  status: number;
+  rawBody: string;
+
+  constructor(message: string, status: number, rawBody = '') {
+    super(message);
+    this.name = 'ProviderHttpError';
+    this.status = status;
+    this.rawBody = rawBody;
+  }
+}
+
+export function normalizeProviderBaseUrl(baseUrl: string, providerSlug: string): string {
+  const trimmed = (baseUrl || '').trim().replace(/\/+$/, '');
+  if (providerSlug.toLowerCase() === 'freemodel') {
+    if (!trimmed) return FREEMODEL_BASE_URL;
+    if (/\/v1$/i.test(trimmed)) return trimmed;
+    if (/^https:\/\/[^/]+$/i.test(trimmed)) return `${trimmed}/v1`;
+  }
+  return trimmed;
+}
+
+export function shouldFallbackFromOpenRouter(err: unknown): boolean {
+  if (err instanceof ProviderHttpError) {
+    return (
+      err.status === 400 ||
+      err.status === 401 ||
+      err.status === 402 ||
+      err.status === 403 ||
+      err.status === 404 ||
+      err.status === 429 ||
+      err.status >= 500
+    );
+  }
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    msg.includes('(400)') ||
+    msg.includes('(401)') ||
+    msg.includes('(402)') ||
+    msg.includes('(403)') ||
+    msg.includes('invalid, revoked, or expired') ||
+    msg.includes('user not found') ||
+    msg.includes('credit or monthly spending limit') ||
+    msg.includes('service interruption')
+  );
+}
+
 function cleanApiKeyValue(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
-  let cleaned = raw.trim();
+  let cleaned = raw.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
   // Strip accidental surrounding quotes from .env or Secrets paste
   if (
     (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
@@ -553,7 +604,7 @@ async function streamOpenAICompatible(
   params: StreamCompletionParams,
   apiKey: string
 ): Promise<StreamCompletionResult> {
-  const endpoint = `${params.baseUrl.replace(/\/$/, '')}/chat/completions`;
+  const endpoint = `${normalizeProviderBaseUrl(params.baseUrl, params.providerSlug)}/chat/completions`;
   const useCacheControl =
     params.providerSlug === 'openrouter' && shouldUseOpenRouterCacheControl(params.modelKey);
   const cacheBreakpointIdx =
@@ -617,6 +668,8 @@ async function streamOpenAICompatible(
   if (params.providerSlug === 'openrouter') {
     requestHeaders['HTTP-Referer'] = process.env.APP_URL || 'http://localhost:3000';
     requestHeaders['X-Title'] = 'SostaAI';
+  } else if (params.providerSlug === 'freemodel') {
+    requestHeaders['User-Agent'] = 'SostaAI/1.0';
   }
 
   const isReasoningModel = isReasoningCapableModelKey(params.modelKey);
@@ -646,7 +699,8 @@ async function streamOpenAICompatible(
   const buildPayload = (
     maxTokens: number,
     reasoningOpt: false | { effort: 'low' | 'medium' | 'high'; exclude?: boolean },
-    extraDirectNudge?: boolean
+    extraDirectNudge?: boolean,
+    options?: { omitMaxTokens?: boolean; overrideModelKey?: string }
   ) => {
     const messagesToSend = extraDirectNudge
       ? formattedMessages.map((m, idx) =>
@@ -659,10 +713,11 @@ async function streamOpenAICompatible(
         )
       : formattedMessages;
 
-    const effectiveModelKey =
+    const mappedModelKey =
       params.providerSlug === 'freemodel'
         ? mapModelKeyToFreeModel(params.modelKey)
         : params.modelKey;
+    const effectiveModelKey = options?.overrideModelKey || mappedModelKey;
     const effectiveMaxTokens =
       params.providerSlug === 'freemodel' ? Math.max(16, maxTokens) : maxTokens;
 
@@ -671,10 +726,12 @@ async function streamOpenAICompatible(
       messages: messagesToSend,
       stream: true,
     };
-    if (usesCompletionTokensParam) {
-      payload.max_completion_tokens = effectiveMaxTokens;
-    } else {
-      payload.max_tokens = effectiveMaxTokens;
+    if (!options?.omitMaxTokens) {
+      if (usesCompletionTokensParam) {
+        payload.max_completion_tokens = effectiveMaxTokens;
+      } else {
+        payload.max_tokens = effectiveMaxTokens;
+      }
     }
     if (params.providerSlug === 'openai' || params.providerSlug === 'openrouter') {
       payload.stream_options = { include_usage: true };
@@ -688,6 +745,9 @@ async function streamOpenAICompatible(
     return payload;
   };
 
+  let omitMaxTokens = false;
+  let overrideModelKey: string | undefined;
+
   const sendCompletionRequest = async (
     maxTokens: number,
     reasoningOpt: false | { effort: 'low' | 'medium' | 'high'; exclude?: boolean },
@@ -696,7 +756,12 @@ async function streamOpenAICompatible(
     fetch(endpoint, {
       method: 'POST',
       headers: requestHeaders,
-      body: JSON.stringify(buildPayload(maxTokens, reasoningOpt, extraDirectNudge)),
+      body: JSON.stringify(
+        buildPayload(maxTokens, reasoningOpt, extraDirectNudge, {
+          omitMaxTokens,
+          overrideModelKey,
+        })
+      ),
       signal: params.signal,
     });
 
@@ -780,6 +845,7 @@ async function streamOpenAICompatible(
         if (dataStr === '[DONE]') continue;
         try {
           const parsed = JSON.parse(dataStr) as {
+            error?: { message?: string; code?: number | string } | string;
             choices?: Array<{
               finish_reason?: string | null;
               delta?: Record<string, unknown>;
@@ -787,6 +853,17 @@ async function streamOpenAICompatible(
             }>;
             usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number };
           };
+          if (parsed.error) {
+            const errMsg =
+              typeof parsed.error === 'string'
+                ? parsed.error
+                : parsed.error.message || 'Upstream streaming error';
+            const statusCode =
+              typeof parsed.error === 'object' && typeof parsed.error.code === 'number'
+                ? parsed.error.code
+                : 500;
+            throw new ProviderHttpError(parseFriendlyProviderError(errMsg, 'chat'), statusCode, errMsg);
+          }
           const choice = parsed.choices?.[0];
           if (choice?.finish_reason) {
             finishReason = choice.finish_reason;
@@ -812,7 +889,10 @@ async function streamOpenAICompatible(
               costUsd = parsed.usage.cost;
             }
           }
-        } catch {
+        } catch (parseErr) {
+          if (parseErr instanceof ProviderHttpError) {
+            throw parseErr;
+          }
           // Ignore partial keepalive frames
         }
       }
@@ -840,15 +920,34 @@ async function streamOpenAICompatible(
   let currentMaxTokens = initialMaxTokens;
   let response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
 
-  // If an upstream model rejects the optional `reasoning` parameter with 400, retry once cleanly without it.
-  if (!response.ok && response.status === 400 && reasoningOpt) {
+  // If an upstream model rejects optional params or FreeModel hits a model/token constraint, recover cleanly.
+  if (
+    !response.ok &&
+    (response.status === 400 ||
+      (params.providerSlug === 'freemodel' &&
+        response.status !== 401 &&
+        response.status !== 403))
+  ) {
     const errText = await response.text().catch(() => '');
-    if (/reasoning/i.test(errText)) {
+    if (reasoningOpt && /reasoning/i.test(errText)) {
       reasoningOpt = false;
       response = await sendCompletionRequest(currentMaxTokens, false);
+    } else if (params.providerSlug === 'freemodel') {
+      if (!omitMaxTokens && /max_tokens|max_completion_tokens|token/i.test(errText)) {
+        omitMaxTokens = true;
+        response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
+      } else {
+        overrideModelKey = 'gpt-6-luna';
+        response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
+        if (!response.ok && response.status !== 401 && response.status !== 403) {
+          overrideModelKey = 'claude-haiku-5.5';
+          omitMaxTokens = true;
+          response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
+        }
+      }
     } else {
-      console.error(`[AI Router] ${params.providerSlug} HTTP 400:`, errText.slice(0, 400));
-      throw new Error(parseFriendlyProviderError(errText || `HTTP 400`, 'chat'));
+      console.error(`[AI Router] ${params.providerSlug} HTTP ${response.status}:`, errText.slice(0, 400));
+      throw new ProviderHttpError(parseFriendlyProviderError(errText || `HTTP ${response.status}`, 'chat'), response.status, errText);
     }
   }
 
@@ -868,15 +967,17 @@ async function streamOpenAICompatible(
       response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
     } else {
       console.error(`[AI Router] ${params.providerSlug} HTTP 402:`, errText.slice(0, 400));
-      throw new Error(parseFriendlyProviderError(errText || 'HTTP 402', 'chat'));
+      throw new ProviderHttpError(parseFriendlyProviderError(errText || 'HTTP 402', 'chat'), 402, errText);
     }
   }
 
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
     console.error(`[AI Router] ${params.providerSlug} HTTP ${response.status}:`, errText.slice(0, 400));
-    throw new Error(
-      parseFriendlyProviderError(errText || `Upstream error (${response.status})`, 'chat')
+    throw new ProviderHttpError(
+      parseFriendlyProviderError(errText || `Upstream error (${response.status})`, 'chat'),
+      response.status,
+      errText
     );
   }
 
@@ -1071,16 +1172,22 @@ export async function routeStreamingCompletion(
   const apiKey = resolveProviderApiKey(params.envKeyName);
   if (!apiKey) {
     if (isOpenRouterProvider && freeModelApiKey) {
-      return await streamOpenAICompatible(
-        {
-          ...params,
-          providerSlug: 'freemodel',
-          baseUrl: FREEMODEL_BASE_URL,
-          envKeyName: 'FREEMODEL_API_KEY',
-          modelKey: mapModelKeyToFreeModel(params.modelKey),
-        },
-        freeModelApiKey
-      );
+      try {
+        return await streamOpenAICompatible(
+          {
+            ...params,
+            providerSlug: 'freemodel',
+            baseUrl: FREEMODEL_BASE_URL,
+            envKeyName: 'FREEMODEL_API_KEY',
+            modelKey: mapModelKeyToFreeModel(params.modelKey),
+          },
+          freeModelApiKey
+        );
+      } catch (fmErr) {
+        if (!hasDirectGeminiKey || params.signal.aborted) {
+          throw fmErr;
+        }
+      }
     }
     if (isOpenRouterProvider && hasDirectGeminiKey) {
       return await streamGoogleGemini({
@@ -1114,26 +1221,45 @@ export async function routeStreamingCompletion(
         throw err;
       }
       const msg = err instanceof Error ? err.message : String(err);
-      const isOpenRouterAuthOrLimit =
+      if (
         isOpenRouterProvider &&
         (Boolean(freeModelApiKey) || hasDirectGeminiKey) &&
-        (msg.includes('(401)') ||
-          msg.includes('(402)') ||
-          msg.toLowerCase().includes('invalid, revoked, or expired') ||
-          msg.toLowerCase().includes('user not found') ||
-          msg.toLowerCase().includes('credit or monthly spending limit'));
-      if (isOpenRouterAuthOrLimit) {
+        shouldFallbackFromOpenRouter(err)
+      ) {
         if (freeModelApiKey) {
-          return await streamOpenAICompatible(
-            {
-              ...params,
-              providerSlug: 'freemodel',
-              baseUrl: FREEMODEL_BASE_URL,
-              envKeyName: 'FREEMODEL_API_KEY',
-              modelKey: mapModelKeyToFreeModel(params.modelKey),
-            },
-            freeModelApiKey
-          );
+          const freeModelKey = mapModelKeyToFreeModel(params.modelKey);
+          try {
+            return await streamOpenAICompatible(
+              {
+                ...params,
+                providerSlug: 'freemodel',
+                baseUrl: FREEMODEL_BASE_URL,
+                envKeyName: 'FREEMODEL_API_KEY',
+                modelKey: freeModelKey,
+              },
+              freeModelApiKey
+            );
+          } catch (fmErr) {
+            if (freeModelKey !== 'gpt-6-luna' && !params.signal.aborted) {
+              try {
+                return await streamOpenAICompatible(
+                  {
+                    ...params,
+                    providerSlug: 'freemodel',
+                    baseUrl: FREEMODEL_BASE_URL,
+                    envKeyName: 'FREEMODEL_API_KEY',
+                    modelKey: 'gpt-6-luna',
+                  },
+                  freeModelApiKey
+                );
+              } catch {
+                // Fall through to Gemini or throw original error
+              }
+            }
+            if (!hasDirectGeminiKey || params.signal.aborted) {
+              throw fmErr;
+            }
+          }
         }
         return await streamGoogleGemini({
           ...params,
@@ -2143,7 +2269,7 @@ async function completeOpenAiWithTools(
   params: ToolTurnParams,
   apiKey: string
 ): Promise<ToolTurnResult> {
-  const endpoint = `${params.baseUrl.replace(/\/$/, '')}/chat/completions`;
+  const endpoint = `${normalizeProviderBaseUrl(params.baseUrl, params.providerSlug)}/chat/completions`;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${apiKey}`,
@@ -2270,18 +2396,31 @@ async function completeOpenAiWithTools(
         )
       : Math.max(params.maxOutputTokens, minFloor);
 
+  let omitToolMaxTokens = false;
+  let overrideToolModelKey: string | undefined;
+
   const sendReq = async (useNativeTools: boolean, tokenCap: number, stripImages = false) => {
+    const effectiveModelKey =
+      overrideToolModelKey ||
+      (params.providerSlug === 'freemodel'
+        ? mapModelKeyToFreeModel(params.modelKey)
+        : params.modelKey);
+    const effectiveTokenCap =
+      params.providerSlug === 'freemodel' ? Math.max(16, tokenCap) : tokenCap;
+
     const body: Record<string, unknown> = {
-      model: params.modelKey,
+      model: effectiveModelKey,
       messages: formatMessages(!useNativeTools, stripImages),
       stream: false,
     };
     const usesCompletionTokensParam =
-      params.providerSlug === 'openai' && /^(o1|o3|o4|gpt-5)/i.test(params.modelKey);
-    if (usesCompletionTokensParam) {
-      body.max_completion_tokens = tokenCap;
-    } else {
-      body.max_tokens = tokenCap;
+      params.providerSlug === 'openai' && /^(o1|o3|o4|gpt-5)/i.test(effectiveModelKey);
+    if (!omitToolMaxTokens) {
+      if (usesCompletionTokensParam) {
+        body.max_completion_tokens = effectiveTokenCap;
+      } else {
+        body.max_tokens = effectiveTokenCap;
+      }
     }
     if (useNativeTools && params.tools.length > 0) {
       body.tools = params.tools.map((t) => ({
@@ -2309,7 +2448,7 @@ async function completeOpenAiWithTools(
   let stripImagesFallback = false;
   let response = await sendReq(useNativeTools, maxTokens, stripImagesFallback);
 
-  if (!response.ok && response.status === 400) {
+  if (!response.ok && (response.status === 400 || (params.providerSlug === 'freemodel' && response.status === 404))) {
     const errText = await response.text().catch(() => '');
     if (!stripImagesFallback && /image|vision|multimodal|image_url|media/i.test(errText)) {
       stripImagesFallback = true;
@@ -2317,9 +2456,17 @@ async function completeOpenAiWithTools(
     } else if (useNativeTools && /tool|function|choice|schema/i.test(errText)) {
       useNativeTools = false;
       response = await sendReq(false, maxTokens, stripImagesFallback);
+    } else if (params.providerSlug === 'freemodel') {
+      if (!omitToolMaxTokens && /max_tokens|max_completion_tokens|token/i.test(errText)) {
+        omitToolMaxTokens = true;
+        response = await sendReq(useNativeTools, maxTokens, stripImagesFallback);
+      } else {
+        overrideToolModelKey = 'gpt-6-luna';
+        response = await sendReq(false, maxTokens, stripImagesFallback);
+      }
     } else {
-      console.error(`[AI Router] Agent ${params.providerSlug} HTTP 400:`, errText.slice(0, 400));
-      throw new Error(parseFriendlyProviderError(errText || 'HTTP 400', 'chat'));
+      console.error(`[AI Router] Agent ${params.providerSlug} HTTP ${response.status}:`, errText.slice(0, 400));
+      throw new ProviderHttpError(parseFriendlyProviderError(errText || `HTTP ${response.status}`, 'chat'), response.status, errText);
     }
   }
 
@@ -2337,15 +2484,17 @@ async function completeOpenAiWithTools(
       response = await sendReq(useNativeTools, maxTokens);
     } else {
       console.error(`[AI Router] Agent ${params.providerSlug} HTTP 402:`, errText.slice(0, 400));
-      throw new Error(parseFriendlyProviderError(errText || 'HTTP 402', 'chat'));
+      throw new ProviderHttpError(parseFriendlyProviderError(errText || 'HTTP 402', 'chat'), 402, errText);
     }
   }
 
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
     console.error(`[AI Router] Agent ${params.providerSlug} HTTP ${response.status}:`, errText.slice(0, 400));
-    throw new Error(
-      parseFriendlyProviderError(errText || `Upstream error (${response.status})`, 'chat')
+    throw new ProviderHttpError(
+      parseFriendlyProviderError(errText || `Upstream error (${response.status})`, 'chat'),
+      response.status,
+      errText
     );
   }
 
@@ -2690,16 +2839,22 @@ export async function completeTurnWithTools(params: ToolTurnParams): Promise<Too
 
   if (!apiKey) {
     if (isOpenRouterProvider && freeModelApiKey) {
-      return completeOpenAiWithTools(
-        {
-          ...params,
-          providerSlug: 'freemodel',
-          baseUrl: FREEMODEL_BASE_URL,
-          envKeyName: 'FREEMODEL_API_KEY',
-          modelKey: mapModelKeyToFreeModel(params.modelKey),
-        },
-        freeModelApiKey
-      );
+      try {
+        return await completeOpenAiWithTools(
+          {
+            ...params,
+            providerSlug: 'freemodel',
+            baseUrl: FREEMODEL_BASE_URL,
+            envKeyName: 'FREEMODEL_API_KEY',
+            modelKey: mapModelKeyToFreeModel(params.modelKey),
+          },
+          freeModelApiKey
+        );
+      } catch (fmErr) {
+        if (!hasDirectGeminiKey || params.signal.aborted) {
+          throw fmErr;
+        }
+      }
     }
     if (isOpenRouterProvider && hasDirectGeminiKey) {
       return completeGeminiWithTools({
@@ -2724,27 +2879,45 @@ export async function completeTurnWithTools(params: ToolTurnParams): Promise<Too
     return await completeOpenAiWithTools(params, apiKey);
   } catch (err) {
     if (params.signal.aborted) throw err;
-    const msg = err instanceof Error ? err.message : String(err);
-    const isOpenRouterAuthOrLimit =
+    if (
       isOpenRouterProvider &&
       (Boolean(freeModelApiKey) || hasDirectGeminiKey) &&
-      (msg.includes('(401)') ||
-        msg.includes('(402)') ||
-        msg.toLowerCase().includes('invalid, revoked, or expired') ||
-        msg.toLowerCase().includes('user not found') ||
-        msg.toLowerCase().includes('credit or monthly spending limit'));
-    if (isOpenRouterAuthOrLimit) {
+      shouldFallbackFromOpenRouter(err)
+    ) {
       if (freeModelApiKey) {
-        return completeOpenAiWithTools(
-          {
-            ...params,
-            providerSlug: 'freemodel',
-            baseUrl: FREEMODEL_BASE_URL,
-            envKeyName: 'FREEMODEL_API_KEY',
-            modelKey: mapModelKeyToFreeModel(params.modelKey),
-          },
-          freeModelApiKey
-        );
+        const freeModelKey = mapModelKeyToFreeModel(params.modelKey);
+        try {
+          return await completeOpenAiWithTools(
+            {
+              ...params,
+              providerSlug: 'freemodel',
+              baseUrl: FREEMODEL_BASE_URL,
+              envKeyName: 'FREEMODEL_API_KEY',
+              modelKey: freeModelKey,
+            },
+            freeModelApiKey
+          );
+        } catch (fmErr) {
+          if (freeModelKey !== 'gpt-6-luna' && !params.signal.aborted) {
+            try {
+              return await completeOpenAiWithTools(
+                {
+                  ...params,
+                  providerSlug: 'freemodel',
+                  baseUrl: FREEMODEL_BASE_URL,
+                  envKeyName: 'FREEMODEL_API_KEY',
+                  modelKey: 'gpt-6-luna',
+                },
+                freeModelApiKey
+              );
+            } catch {
+              // Fall through to Gemini or throw original error
+            }
+          }
+          if (!hasDirectGeminiKey || params.signal.aborted) {
+            throw fmErr;
+          }
+        }
       }
       return completeGeminiWithTools({
         ...params,

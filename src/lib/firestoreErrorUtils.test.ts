@@ -76,6 +76,20 @@ test('classifyFirestoreConfigProbeStatus distinguishes valid, misconfigured, and
   assert.equal(classifyFirestoreConfigProbeStatus(200), 'valid');
   assert.equal(classifyFirestoreConfigProbeStatus(403), 'valid');
   assert.equal(classifyFirestoreConfigProbeStatus(401), 'valid');
+  assert.equal(
+    classifyFirestoreConfigProbeStatus(
+      404,
+      '{"error":{"code":404,"message":"Document \\"projects/p/databases/d/documents/appConfig/settings\\" not found.","status":"NOT_FOUND"}}'
+    ),
+    'valid'
+  );
+  assert.equal(
+    classifyFirestoreConfigProbeStatus(
+      404,
+      '{"error":{"code":404,"message":"Database projects/p/databases/d does not exist."}}'
+    ),
+    'invalid-config'
+  );
   assert.equal(classifyFirestoreConfigProbeStatus(404), 'invalid-config');
   assert.equal(classifyFirestoreConfigProbeStatus(400), 'invalid-config');
   assert.equal(classifyFirestoreConfigProbeStatus(503), 'transient');

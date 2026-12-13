@@ -113,11 +113,23 @@ export type FirestoreConfigProbeResult = 'valid' | 'invalid-config' | 'transient
  * - 400 / 404       -> project ID, API key, or database ID is misconfigured.
  * - 408 / 429 / 5xx -> transient backend or proxy hiccup (not a config error).
  */
-export function classifyFirestoreConfigProbeStatus(httpStatus: number): FirestoreConfigProbeResult {
+export function classifyFirestoreConfigProbeStatus(
+  httpStatus: number,
+  responseBody?: string
+): FirestoreConfigProbeResult {
   if (httpStatus === 200 || httpStatus === 401 || httpStatus === 403) {
     return 'valid';
   }
-  if (httpStatus === 400 || httpStatus === 404) {
+  if (httpStatus === 404) {
+    const bodyLower = (responseBody || '').toLowerCase();
+    // Firestore returns 404 NOT_FOUND with 'Document "..." not found.' when the configured
+    // project & database exist and are reachable, whereas a missing database returns 'does not exist'.
+    if (bodyLower.includes('document ') && bodyLower.includes('not found') && !bodyLower.includes('does not exist')) {
+      return 'valid';
+    }
+    return 'invalid-config';
+  }
+  if (httpStatus === 400) {
     return 'invalid-config';
   }
   return 'transient';

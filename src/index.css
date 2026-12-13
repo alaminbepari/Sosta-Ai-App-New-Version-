@@ -27,7 +27,7 @@
     -webkit-tap-highlight-color: transparent;
     overscroll-behavior: none;
     overflow-x: hidden;
-    touch-action: manipulation;
+    touch-action: pan-x pan-y;
   }
 
   html.dark {
@@ -98,6 +98,14 @@
   :focus-visible {
     outline: 2px solid rgba(59, 91, 255, 0.55);
     outline-offset: 2px;
+  }
+
+  @media (max-width: 767px) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+    textarea,
+    select {
+      font-size: max(16px, 1em) !important;
+    }
   }
 }
 

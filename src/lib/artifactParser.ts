@@ -31,6 +31,29 @@ interface RawCodeBlock {
 
 const PREVIEW_BRIDGE_SCRIPT = `<script>
 (function () {
+  function makeMemoryStorage() {
+    var store = Object.create(null);
+    return {
+      getItem: function (k) { return Object.prototype.hasOwnProperty.call(store, String(k)) ? store[String(k)] : null; },
+      setItem: function (k, v) { store[String(k)] = String(v); },
+      removeItem: function (k) { delete store[String(k)]; },
+      clear: function () { store = Object.create(null); },
+      key: function (i) { return Object.keys(store)[i] || null; },
+      get length() { return Object.keys(store).length; }
+    };
+  }
+  ['localStorage', 'sessionStorage'].forEach(function (prop) {
+    try {
+      var s = window[prop];
+      var testKey = '__sosta_probe__';
+      s.setItem(testKey, '1');
+      s.removeItem(testKey);
+    } catch (e) {
+      try {
+        Object.defineProperty(window, prop, { value: makeMemoryStorage(), configurable: true });
+      } catch (e2) {}
+    }
+  });
   function send(type, payload) {
     try {
       window.parent && window.parent.postMessage(Object.assign({ type: type }, payload), '*');
@@ -280,11 +303,15 @@ function defaultFileNameForLanguage(lang: string, index: number, isNext = false)
 
 interface ExtractedImports {
   lucideNames: string[];
+  nextFontBindings: Array<{ fontName: string; local: string }>;
   hasFramerMotion: boolean;
   hasNextLink: boolean;
   hasNextImage: boolean;
   hasNextNav: boolean;
+  hasNextHead: boolean;
   hasRecharts: boolean;
+  hasUiUtils: boolean;
+  hasSonner: boolean;
   localImports: Array<{
     targetKey: string;
     defaultBinding?: string;
@@ -350,11 +377,15 @@ function parseImportClause(spec: string): {
 
 function extractImportedBindings(code: string, fromFilePath = 'app/page.tsx'): ExtractedImports {
   const lucideSet = new Set<string>();
+  const nextFontBindings: Array<{ fontName: string; local: string }> = [];
   let hasFramerMotion = false;
   let hasNextLink = false;
   let hasNextImage = false;
   let hasNextNav = false;
+  let hasNextHead = false;
   let hasRecharts = false;
+  let hasUiUtils = false;
+  let hasSonner = false;
   const localImports: ExtractedImports['localImports'] = [];
 
   const importRegex = /^\s*import\s+([\s\S]*?)\s+from\s+['"]([^'"]+)['"];?\s*$/gm;
@@ -373,8 +404,22 @@ function extractImportedBindings(code: string, fromFilePath = 'app/page.tsx'): E
       hasNextImage = true;
     } else if (pkg === 'next/navigation' || pkg === 'next/router') {
       hasNextNav = true;
+    } else if (pkg === 'next/head' || pkg === 'next/script') {
+      hasNextHead = true;
+    } else if (pkg === 'next/font/google' || pkg === 'next/font/local') {
+      const parsed = parseImportClause(spec);
+      if (parsed.defaultBinding) {
+        nextFontBindings.push({ fontName: parsed.defaultBinding, local: parsed.defaultBinding });
+      }
+      parsed.namedBindings.forEach((b) =>
+        nextFontBindings.push({ fontName: b.imported, local: b.local })
+      );
     } else if (pkg === 'recharts') {
       hasRecharts = true;
+    } else if (pkg === 'clsx' || pkg === 'tailwind-merge' || pkg === 'class-variance-authority') {
+      hasUiUtils = true;
+    } else if (pkg === 'sonner') {
+      hasSonner = true;
     } else if (pkg.startsWith('.') || pkg.startsWith('@/')) {
       const parsed = parseImportClause(spec);
       if (parsed.defaultBinding || parsed.namedBindings.length > 0) {
@@ -389,11 +434,15 @@ function extractImportedBindings(code: string, fromFilePath = 'app/page.tsx'): E
 
   return {
     lucideNames: Array.from(lucideSet),
+    nextFontBindings,
     hasFramerMotion,
     hasNextLink,
     hasNextImage,
     hasNextNav,
+    hasNextHead,
     hasRecharts,
+    hasUiUtils,
+    hasSonner,
     localImports,
   };
 }
@@ -405,10 +454,22 @@ function buildShimPreludeLines(imports: ExtractedImports, cleaned: string): stri
       ...imports.lucideNames.map((n) => `const ${n} = window.__SostaShims.lucideIcon('${n}');`)
     );
   }
+  if (imports.nextFontBindings.length > 0) {
+    const seenFontLocals = new Set<string>();
+    for (const fb of imports.nextFontBindings) {
+      if (seenFontLocals.has(fb.local)) continue;
+      seenFontLocals.add(fb.local);
+      preludeLines.push(
+        `const ${fb.local} = window.__SostaShims.nextFont(${JSON.stringify(fb.fontName)});`
+      );
+    }
+  }
   if (imports.hasFramerMotion || /\bmotion\./.test(cleaned) || /\bAnimatePresence\b/.test(cleaned)) {
     preludeLines.push(
       'const motion = window.__SostaShims.motion;',
-      'const AnimatePresence = window.__SostaShims.AnimatePresence;'
+      'const m = window.__SostaShims.motion;',
+      'const AnimatePresence = window.__SostaShims.AnimatePresence;',
+      'const MotionConfig = window.__SostaShims.AnimatePresence;'
     );
   }
   if (imports.hasNextLink || /\b<Link[\s>]/.test(cleaned)) {
@@ -416,6 +477,12 @@ function buildShimPreludeLines(imports: ExtractedImports, cleaned: string): stri
   }
   if (imports.hasNextImage || /\b<Image[\s>]/.test(cleaned)) {
     preludeLines.push('const Image = window.__SostaShims.NextImage;');
+  }
+  if (imports.hasNextHead) {
+    preludeLines.push(
+      'const Head = window.__SostaShims.NoopComponent;',
+      'const Script = window.__SostaShims.NoopComponent;'
+    );
   }
   if (
     imports.hasNextNav ||
@@ -427,6 +494,19 @@ function buildShimPreludeLines(imports: ExtractedImports, cleaned: string): stri
       'const usePathname = window.__SostaShims.usePathname;',
       'const useSearchParams = window.__SostaShims.useSearchParams;',
       'const useParams = window.__SostaShims.useParams;'
+    );
+  }
+  if (imports.hasUiUtils) {
+    preludeLines.push(
+      'const twMerge = window.cn;',
+      'const twJoin = window.cn;',
+      'const cva = window.__SostaShims.cva;'
+    );
+  }
+  if (imports.hasSonner) {
+    preludeLines.push(
+      'const toast = window.__SostaShims.toast;',
+      'const Toaster = window.__SostaShims.NoopComponent;'
     );
   }
   if (imports.hasRecharts || /\bResponsiveContainer\b/.test(cleaned)) {
@@ -884,12 +964,47 @@ const RUNTIME_SHIMS_SCRIPT = `<script>
     };
   }
 
+  var toastShim = function (msg) { return msg; };
+  toastShim.success = function (m) { return m; };
+  toastShim.error = function (m) { return m; };
+  toastShim.info = function (m) { return m; };
+  toastShim.warning = function (m) { return m; };
+  toastShim.loading = function (m) { return m; };
+  toastShim.dismiss = function () {};
+
   window.__SostaShims = {
     lucideIcon: lucideIcon,
     motion: motionProxy,
     AnimatePresence: AnimatePresence,
     NextLink: NextLink,
     NextImage: NextImage,
+    NoopComponent: function () { return null; },
+    nextFont: function (fontName) {
+      return function (opts) {
+        return {
+          className: 'font-sans',
+          style: { fontFamily: String(fontName || 'sans-serif').replace(/_/g, ' ') + ', system-ui, sans-serif' },
+          variable: (opts && opts.variable) || '--font-preview',
+        };
+      };
+    },
+    cva: function (base, config) {
+      return function (props) {
+        var out = [];
+        if (base) out.push(base);
+        var variants = (config && config.variants) || {};
+        var defaults = (config && config.defaultVariants) || {};
+        var merged = Object.assign({}, defaults, props || {});
+        Object.keys(variants).forEach(function (key) {
+          var val = merged[key];
+          if (val != null && variants[key] && variants[key][val]) out.push(variants[key][val]);
+        });
+        if (props && props.className) out.push(props.className);
+        if (props && props.class) out.push(props.class);
+        return out.flat(Infinity).filter(Boolean).join(' ');
+      };
+    },
+    toast: toastShim,
     useRouter: function () { return { push: function () {}, replace: function () {}, back: function () {}, refresh: function () {}, prefetch: function () { return Promise.resolve(); } }; },
     usePathname: function () { return '/'; },
     useSearchParams: function () { return new URLSearchParams(); },
@@ -901,11 +1016,50 @@ const RUNTIME_SHIMS_SCRIPT = `<script>
 })();
 </script>`;
 
+function stripAtBlockCssDirective(css: string, directiveName: string): string {
+  const re = new RegExp(`@${directiveName}\\b`, 'g');
+  let out = '';
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(css)) !== null) {
+    const start = match.index;
+    const openBrace = css.indexOf('{', start);
+    const semi = css.indexOf(';', start);
+    if (openBrace === -1 || (semi !== -1 && semi < openBrace)) {
+      continue;
+    }
+    let depth = 0;
+    let end = openBrace;
+    while (end < css.length) {
+      if (css[end] === '{') depth += 1;
+      else if (css[end] === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          end += 1;
+          break;
+        }
+      }
+      end += 1;
+    }
+    out += css.slice(lastIdx, start);
+    lastIdx = end;
+    re.lastIndex = end;
+  }
+  out += css.slice(lastIdx);
+  return out;
+}
+
 function cleanCssForBrowserPreview(cssText: string): string {
-  return cssText
-    .replace(/^\s*@import\s+['"]tailwindcss['"];?\s*$/gm, '')
+  let cleaned = cssText
+    .replace(/^\s*@import\s+['"]tailwindcss(?:\/[^'"]*)?['"];?\s*$/gm, '')
+    .replace(/^\s*@import\s+['"]tw-animate-css['"];?\s*$/gm, '')
     .replace(/^\s*@tailwind\s+[^;]+;\s*$/gm, '')
-    .trim();
+    .replace(/^\s*@custom-variant\s+[^;]+;\s*$/gm, '')
+    .replace(/^\s*@plugin\s+[^;]+;\s*$/gm, '')
+    .replace(/^\s*@source\s+[^;]+;\s*$/gm, '');
+  cleaned = stripAtBlockCssDirective(cleaned, 'theme');
+  cleaned = stripAtBlockCssDirective(cleaned, 'utility');
+  return cleaned.trim();
 }
 
 export function buildArtifactSrcDoc(params: {
@@ -915,14 +1069,17 @@ export function buildArtifactSrcDoc(params: {
   extraJs?: string;
   files?: ArtifactProjectFile[];
 }): string {
+  const mobileSafetyMeta = `<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />`;
+  const mobileSafetyCss = `html,body{max-width:100%;overflow-x:hidden;touch-action:pan-x pan-y;}`;
+
   if (params.kind === 'svg') {
     return `<!doctype html>
 <html>
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
+${mobileSafetyMeta}
 <style>
-  html, body { margin: 0; padding: 24px; min-height: 100vh; box-sizing: border-box; display: flex; align-items: center; justify-content: center; background: #ffffff; font-family: system-ui, -apple-system, sans-serif; }
+  html, body { margin: 0; padding: 24px; min-height: 100vh; box-sizing: border-box; display: flex; align-items: center; justify-content: center; background: #ffffff; font-family: system-ui, -apple-system, sans-serif; ${mobileSafetyCss} }
   svg { max-width: 100%; max-height: 85vh; height: auto; }
 </style>
 ${PREVIEW_BRIDGE_SCRIPT}
@@ -955,14 +1112,14 @@ ${PREVIEW_BRIDGE_SCRIPT}
 <html>
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
+${mobileSafetyMeta}
 <script src="https://cdn.tailwindcss.com"></script>
 <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
 <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
 <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
 <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
 <style>
-  body { margin: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #ffffff; color: #0f172a; }
+  html, body { margin: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #ffffff; color: #0f172a; ${mobileSafetyCss} }
   ${combinedCss}
 </style>
 ${PREVIEW_BRIDGE_SCRIPT}
@@ -1004,7 +1161,7 @@ ${RUNTIME_SHIMS_SCRIPT}
   const cssCombined = cssFromFiles || params.extraCss || '';
   const jsCombined = jsFromFiles || params.extraJs || '';
 
-  const cssTag = cssCombined ? `<style>\n${cssCombined}\n</style>` : '';
+  const cssTag = `<style>\n${mobileSafetyCss}\n${cssCombined}\n</style>`;
   const jsTag = jsCombined ? `<script>\n${jsCombined}\n</script>` : '';
   const tailwindTag = /tailwindcss/i.test(rawHtml)
     ? ''
@@ -1017,7 +1174,7 @@ ${RUNTIME_SHIMS_SCRIPT}
     } else {
       doc = doc.replace(
         /<html([^>]*)>/i,
-        `<html$1><head>${PREVIEW_BRIDGE_SCRIPT}\n${tailwindTag}\n${cssTag}</head>`
+        `<html$1><head>${mobileSafetyMeta}${PREVIEW_BRIDGE_SCRIPT}\n${tailwindTag}\n${cssTag}</head>`
       );
     }
     if (jsTag && /<\/body>/i.test(doc)) {
@@ -1032,10 +1189,10 @@ ${RUNTIME_SHIMS_SCRIPT}
 <html>
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
+${mobileSafetyMeta}
 ${tailwindTag}
 <style>
-  body { margin: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+  html, body { margin: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; ${mobileSafetyCss} }
   ${cssCombined}
 </style>
 ${PREVIEW_BRIDGE_SCRIPT}
@@ -1182,11 +1339,13 @@ export function extractArtifactsFromMessage(params: {
         framework: isExplicitNext ? 'nextjs' : 'react',
         code: entryFile.content,
         files: fullProjectFiles,
-        combinedHtml: buildArtifactSrcDoc({
-          kind: 'react',
-          code: entryFile.content,
-          files: fullProjectFiles,
-        }),
+        combinedHtml: !params.isStreaming
+          ? buildArtifactSrcDoc({
+              kind: 'react',
+              code: entryFile.content,
+              files: fullProjectFiles,
+            })
+          : undefined,
         isPreviewable: true,
       },
     ];
@@ -1242,13 +1401,15 @@ export function extractArtifactsFromMessage(params: {
         framework: 'html',
         code: block.code,
         files: htmlFiles,
-        combinedHtml: buildArtifactSrcDoc({
-          kind: 'html',
-          code: block.code,
-          extraCss,
-          extraJs,
-          files: htmlFiles,
-        }),
+        combinedHtml: !params.isStreaming
+          ? buildArtifactSrcDoc({
+              kind: 'html',
+              code: block.code,
+              extraCss,
+              extraJs,
+              files: htmlFiles,
+            })
+          : undefined,
         isPreviewable: true,
       });
       return;
@@ -1267,10 +1428,12 @@ export function extractArtifactsFromMessage(params: {
         framework: 'svg',
         code: block.code,
         files: [{ path: filePath, language: 'svg', content: block.code }],
-        combinedHtml: buildArtifactSrcDoc({
-          kind: 'svg',
-          code: block.code,
-        }),
+        combinedHtml: !params.isStreaming
+          ? buildArtifactSrcDoc({
+              kind: 'svg',
+              code: block.code,
+            })
+          : undefined,
         isPreviewable: true,
       });
       return;

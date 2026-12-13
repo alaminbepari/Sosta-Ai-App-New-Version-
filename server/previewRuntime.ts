@@ -31,9 +31,27 @@ const ALLOWED_SANDBOX_PACKAGES = [
   'react-dom',
   'lucide-react',
   'recharts',
+];
+const VIRTUAL_UI_SHIM_PACKAGES = new Set([
   'clsx',
   'tailwind-merge',
-];
+  'class-variance-authority',
+  'sonner',
+]);
+const VIRTUAL_NEXT_PACKAGES = new Set([
+  'next',
+  'next/link',
+  'next/image',
+  'next/navigation',
+  'next/router',
+  'next/font/google',
+  'next/font/local',
+  'next/head',
+  'next/script',
+  'next/headers',
+  'framer-motion',
+  'motion/react',
+]);
 const sessionBuildLocks = new Map<string, Promise<unknown>>();
 const BLOCKED_NODE_BUILTINS = new Set([
   'fs',
@@ -61,6 +79,29 @@ let activePreviewPort: number | null = null;
 
 const PREVIEW_BRIDGE_INLINE = `<script>
 (function () {
+  function makeMemoryStorage() {
+    var store = Object.create(null);
+    return {
+      getItem: function (k) { return Object.prototype.hasOwnProperty.call(store, String(k)) ? store[String(k)] : null; },
+      setItem: function (k, v) { store[String(k)] = String(v); },
+      removeItem: function (k) { delete store[String(k)]; },
+      clear: function () { store = Object.create(null); },
+      key: function (i) { return Object.keys(store)[i] || null; },
+      get length() { return Object.keys(store).length; }
+    };
+  }
+  ['localStorage', 'sessionStorage'].forEach(function (prop) {
+    try {
+      var s = window[prop];
+      var testKey = '__sosta_probe__';
+      s.setItem(testKey, '1');
+      s.removeItem(testKey);
+    } catch (e) {
+      try {
+        Object.defineProperty(window, prop, { value: makeMemoryStorage(), configurable: true });
+      } catch (e2) {}
+    }
+  });
   function send(type, payload) {
     try {
       window.parent && window.parent.postMessage(Object.assign({ type: type }, payload), '*');
@@ -141,11 +182,50 @@ function pruneOldSandboxes(keepId: string): void {
   }
 }
 
+function stripAtBlockDirective(css: string, directiveName: string): string {
+  const re = new RegExp(`@${directiveName}\\b`, 'g');
+  let out = '';
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(css)) !== null) {
+    const start = match.index;
+    const openBrace = css.indexOf('{', start);
+    const semi = css.indexOf(';', start);
+    if (openBrace === -1 || (semi !== -1 && semi < openBrace)) {
+      continue;
+    }
+    let depth = 0;
+    let end = openBrace;
+    while (end < css.length) {
+      if (css[end] === '{') depth += 1;
+      else if (css[end] === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          end += 1;
+          break;
+        }
+      }
+      end += 1;
+    }
+    out += css.slice(lastIdx, start);
+    lastIdx = end;
+    re.lastIndex = end;
+  }
+  out += css.slice(lastIdx);
+  return out;
+}
+
 function cleanCssForPreview(css: string): string {
-  return css
-    .replace(/^\s*@import\s+['"]tailwindcss['"];?\s*$/gm, '')
+  let cleaned = css
+    .replace(/^\s*@import\s+['"]tailwindcss(?:\/[^'"]*)?['"];?\s*$/gm, '')
+    .replace(/^\s*@import\s+['"]tw-animate-css['"];?\s*$/gm, '')
     .replace(/^\s*@tailwind\s+[^;]+;\s*$/gm, '')
-    .trim();
+    .replace(/^\s*@custom-variant\s+[^;]+;\s*$/gm, '')
+    .replace(/^\s*@plugin\s+[^;]+;\s*$/gm, '')
+    .replace(/^\s*@source\s+[^;]+;\s*$/gm, '');
+  cleaned = stripAtBlockDirective(cleaned, 'theme');
+  cleaned = stripAtBlockDirective(cleaned, 'utility');
+  return cleaned.trim();
 }
 
 function escapeHtml(text: string): string {
@@ -180,7 +260,48 @@ function routePathFromPageFile(relPath: string): string {
   return cleanedSegments ? `/${cleanedSegments}` : '/';
 }
 
-function createNextPreviewPlugin(sandboxDir: string): esbuild.Plugin {
+const VALID_JS_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+function collectNamedImportsBySpec(files: ArtifactProjectFile[]): Map<string, Set<string>> {
+  const map = new Map<string, Set<string>>();
+  const importRe = /import\s+(?:type\s+)?([\s\S]*?)\s+from\s+['"]([^'"]+)['"]/g;
+
+  const addSymbol = (spec: string, sym: string) => {
+    if (!VALID_JS_IDENT_RE.test(sym) || sym === 'default') return;
+    let set = map.get(spec);
+    if (!set) {
+      set = new Set<string>();
+      map.set(spec, set);
+    }
+    set.add(sym);
+  };
+
+  for (const f of files) {
+    if (!/\.(tsx|ts|jsx|js|mjs)$/i.test(f.path)) continue;
+    let m: RegExpExecArray | null;
+    while ((m = importRe.exec(f.content)) !== null) {
+      const clause = m[1];
+      const spec = m[2].trim();
+      const braceMatch = /\{([\s\S]*?)\}/.exec(clause);
+      if (braceMatch) {
+        for (const item of braceMatch[1].split(',')) {
+          const clean = item.replace(/^type\s+/, '').trim();
+          if (!clean) continue;
+          const importedName = clean.split(/\s+as\s+/i)[0]?.trim();
+          if (importedName) {
+            addSymbol(spec, importedName);
+          }
+        }
+      }
+    }
+  }
+  return map;
+}
+
+function createNextPreviewPlugin(
+  sandboxDir: string,
+  namedImportsBySpec: Map<string, Set<string>>
+): esbuild.Plugin {
   const nodeModulesDir = path.resolve(process.cwd(), 'node_modules');
 
   return {
@@ -198,7 +319,8 @@ function createNextPreviewPlugin(sandboxDir: string): esbuild.Plugin {
         const importerIsInSandbox =
           !args.importer ||
           args.importer.startsWith(sandboxDir + path.sep) ||
-          args.namespace === 'sosta-next-shim';
+          args.namespace === 'sosta-next-shim' ||
+          args.namespace === 'sosta-ui-shim';
         if (!importerIsInSandbox) {
           return undefined;
         }
@@ -212,15 +334,25 @@ function createNextPreviewPlugin(sandboxDir: string): esbuild.Plugin {
           return { path: spec, namespace: 'sosta-empty-shim' };
         }
 
+        // Virtual shims for popular UI utility libraries not installed in root node_modules
+        if (VIRTUAL_UI_SHIM_PACKAGES.has(spec)) {
+          return { path: spec, namespace: 'sosta-ui-shim' };
+        }
+
         // Map Next.js & framer-motion shims
-        if (spec === 'next/link') {
-          return { path: 'next/link', namespace: 'sosta-next-shim' };
-        }
-        if (spec === 'next/image') {
-          return { path: 'next/image', namespace: 'sosta-next-shim' };
-        }
-        if (spec === 'next/navigation' || spec === 'next/router') {
-          return { path: 'next/navigation', namespace: 'sosta-next-shim' };
+        if (
+          spec === 'next/link' ||
+          spec === 'next/image' ||
+          spec === 'next/navigation' ||
+          spec === 'next/router' ||
+          spec === 'next/font/google' ||
+          spec === 'next/font/local' ||
+          spec === 'next/head' ||
+          spec === 'next/script' ||
+          spec === 'next/headers' ||
+          spec === 'next'
+        ) {
+          return { path: spec, namespace: 'sosta-next-shim' };
         }
         if (spec === 'framer-motion' || spec === 'motion/react') {
           return { path: 'framer-motion', namespace: 'sosta-next-shim' };
@@ -269,18 +401,109 @@ function createNextPreviewPlugin(sandboxDir: string): esbuild.Plugin {
         loader: 'js',
       }));
 
-      build.onLoad({ filter: /.*/, namespace: 'sosta-missing-module' }, (args) => {
-        const modLabel = JSON.stringify(args.path);
+      build.onLoad({ filter: /.*/, namespace: 'sosta-ui-shim' }, (args) => {
+        if (args.path === 'clsx') {
+          return {
+            contents: `
+export function clsx() {
+  const out = [];
+  for (let i = 0; i < arguments.length; i++) {
+    const arg = arguments[i];
+    if (!arg) continue;
+    if (typeof arg === 'string' || typeof arg === 'number') {
+      out.push(String(arg));
+    } else if (Array.isArray(arg)) {
+      const inner = clsx.apply(null, arg);
+      if (inner) out.push(inner);
+    } else if (typeof arg === 'object') {
+      for (const k of Object.keys(arg)) {
+        if (arg[k]) out.push(k);
+      }
+    }
+  }
+  return out.join(' ');
+}
+export default clsx;
+`,
+            loader: 'js',
+          };
+        }
+        if (args.path === 'tailwind-merge') {
+          return {
+            contents: `
+const mergeCls = (...args) => args.flat(Infinity).filter((v) => typeof v === 'string' || typeof v === 'number').join(' ');
+export const twMerge = mergeCls;
+export const twJoin = mergeCls;
+export function extendTailwindMerge() { return mergeCls; }
+export default mergeCls;
+`,
+            loader: 'js',
+          };
+        }
+        if (args.path === 'class-variance-authority') {
+          return {
+            contents: `
+export function cva(base, config) {
+  return function (props) {
+    const out = [];
+    if (base) out.push(base);
+    const variants = (config && config.variants) || {};
+    const defaults = (config && config.defaultVariants) || {};
+    const merged = Object.assign({}, defaults, props || {});
+    for (const key of Object.keys(variants)) {
+      const val = merged[key];
+      if (val != null && variants[key] && variants[key][val]) {
+        out.push(variants[key][val]);
+      }
+    }
+    if (props && props.className) out.push(props.className);
+    if (props && props.class) out.push(props.class);
+    return out.flat(Infinity).filter(Boolean).join(' ');
+  };
+}
+export default cva;
+`,
+            loader: 'js',
+          };
+        }
+        // sonner shim
         return {
           contents: `
 import React from 'react';
-const Fallback = function MissingComponent() {
+export function toast(msg) { return msg; }
+toast.success = (m) => m;
+toast.error = (m) => m;
+toast.info = (m) => m;
+toast.warning = (m) => m;
+toast.loading = (m) => m;
+toast.dismiss = () => {};
+export function Toaster() { return null; }
+export default toast;
+`,
+          loader: 'js',
+          resolveDir: nodeModulesDir,
+        };
+      });
+
+      build.onLoad({ filter: /.*/, namespace: 'sosta-missing-module' }, (args) => {
+        const modLabel = JSON.stringify(args.path);
+        const importedNames = Array.from(namedImportsBySpec.get(args.path) || []).filter(
+          (n) => n !== 'cn' && n !== 'default'
+        );
+        const namedExportsCode = importedNames
+          .map((name) => `export const ${name} = Fallback;`)
+          .join('\n');
+        return {
+          contents: `
+import React from 'react';
+const Fallback = function MissingComponent(props) {
   return React.createElement('div', {
     style: { padding: '10px 14px', margin: '8px 0', borderRadius: '8px', border: '1px dashed #cbd5e1', background: '#f8fafc', color: '#475569', fontSize: '12px', fontFamily: 'sans-serif' }
-  }, 'Preview placeholder for ' + ${modLabel});
+  }, (props && props.children) ? props.children : ('Preview placeholder for ' + ${modLabel}));
 };
 export default Fallback;
 export const cn = (...cls) => cls.flat(Infinity).filter(Boolean).join(' ');
+${namedExportsCode}
 `,
           loader: 'js',
           resolveDir: nodeModulesDir,
@@ -325,6 +548,7 @@ export default function NextImage({ src = '', alt = '', width, height, fill, cla
     className: cls,
     style,
     loading: 'lazy',
+    referrerPolicy: 'no-referrer',
   });
 }
 `,
@@ -332,7 +556,7 @@ export default function NextImage({ src = '', alt = '', width, height, fill, cla
             resolveDir: nodeModulesDir,
           };
         }
-        if (args.path === 'next/navigation') {
+        if (args.path === 'next/navigation' || args.path === 'next/router') {
           return {
             contents: `
 export function useRouter() {
@@ -354,9 +578,91 @@ export function useSearchParams() {
 export function useParams() {
   return {};
 }
+export function useSelectedLayoutSegment() { return null; }
+export function useSelectedLayoutSegments() { return []; }
+export function redirect(href) { if (window.__sostaNavigate) window.__sostaNavigate(href); }
+export function permanentRedirect(href) { if (window.__sostaNavigate) window.__sostaNavigate(href); }
+export function notFound() { return null; }
+export default { useRouter, usePathname, useSearchParams, useParams };
 `,
             loader: 'js',
             resolveDir: nodeModulesDir,
+          };
+        }
+        if (args.path === 'next/font/google' || args.path === 'next/font/local') {
+          const commonFonts = [
+            'Inter',
+            'Plus_Jakarta_Sans',
+            'DM_Sans',
+            'Geist',
+            'Geist_Mono',
+            'Roboto',
+            'Open_Sans',
+            'Poppins',
+            'Montserrat',
+            'Lato',
+            'Outfit',
+            'Space_Grotesk',
+            'JetBrains_Mono',
+            'Playfair_Display',
+            'Merriweather',
+            'Manrope',
+            'Nunito',
+          ];
+          const requestedFonts = Array.from(namedImportsBySpec.get(args.path) || []);
+          const allFonts = Array.from(new Set([...commonFonts, ...requestedFonts]));
+          const fontExports = allFonts
+            .map(
+              (f) =>
+                `export function ${f}(opts) { return makeFont(${JSON.stringify(f)}, opts); }`
+            )
+            .join('\n');
+          return {
+            contents: `
+function makeFont(name, opts) {
+  return {
+    className: 'font-sans',
+    style: { fontFamily: name.replace(/_/g, ' ') + ', system-ui, -apple-system, sans-serif' },
+    variable: (opts && opts.variable) || ('--font-' + name.toLowerCase()),
+  };
+}
+export default function localFont(opts) {
+  return makeFont('LocalFont', opts);
+}
+${fontExports}
+`,
+            loader: 'js',
+          };
+        }
+        if (args.path === 'next/head') {
+          return {
+            contents: `
+import React from 'react';
+export default function Head() { return null; }
+`,
+            loader: 'js',
+            resolveDir: nodeModulesDir,
+          };
+        }
+        if (args.path === 'next/script') {
+          return {
+            contents: `
+import React from 'react';
+export default function Script() { return null; }
+`,
+            loader: 'js',
+            resolveDir: nodeModulesDir,
+          };
+        }
+        if (args.path === 'next/headers' || args.path === 'next') {
+          return {
+            contents: `
+export function headers() { return new Map(); }
+export function cookies() { return { get: () => undefined, getAll: () => [], has: () => false }; }
+export const NextResponse = { json: (d) => d, next: () => null, redirect: () => null };
+export default {};
+`,
+            loader: 'js',
           };
         }
         // framer-motion / motion/react lightweight shim
@@ -373,9 +679,30 @@ export const motion = new Proxy({}, {
     return React.createElement(String(tag), clean, clean.children);
   }
 });
+export const m = motion;
 export function AnimatePresence({ children }) {
   return React.createElement(React.Fragment, null, children);
 }
+export function MotionConfig({ children }) {
+  return React.createElement(React.Fragment, null, children);
+}
+export function LazyMotion({ children }) {
+  return React.createElement(React.Fragment, null, children);
+}
+export const domAnimation = {};
+export function useScroll() {
+  const mv = { get: () => 0, set: () => {}, on: () => () => {} };
+  return { scrollX: mv, scrollY: mv, scrollXProgress: mv, scrollYProgress: mv };
+}
+export function useTransform(v) { return v; }
+export function useSpring(v) { return v; }
+export function useMotionValue(v) { return { get: () => v, set: () => {}, on: () => () => {} }; }
+export function useMotionTemplate() { return ''; }
+export function useInView() { return true; }
+export function useAnimation() { return { start: async () => {}, stop: () => {}, set: () => {} }; }
+export const useAnimationControls = useAnimation;
+export function useReducedMotion() { return false; }
+export default { motion, m, AnimatePresence, MotionConfig };
 `,
           loader: 'js',
           resolveDir: nodeModulesDir,
@@ -425,7 +752,13 @@ export async function validateWorkspaceSourceFiles(
       let match: RegExpExecArray | null;
       while ((match = importRe.exec(file.content)) !== null) {
         const spec = match[1].trim();
-        if (!spec || spec.endsWith('.css') || spec === 'next/link' || spec === 'next/image' || spec === 'next/navigation' || spec === 'next/router' || spec === 'next' || spec === 'framer-motion' || spec === 'motion/react') {
+        if (
+          !spec ||
+          spec.endsWith('.css') ||
+          VIRTUAL_NEXT_PACKAGES.has(spec) ||
+          VIRTUAL_UI_SHIM_PACKAGES.has(spec) ||
+          spec.startsWith('next/')
+        ) {
           continue;
         }
         if (spec.startsWith('@/')) {
@@ -488,6 +821,8 @@ async function buildPreviewSessionUnlocked(
   }
 
   const baseHref = `/p/${sessionId}/`;
+  const mobileSafetyMeta = `<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />`;
+  const mobileSafetyCss = `html,body{max-width:100%;overflow-x:hidden;touch-action:pan-x pan-y;}`;
 
   // HTML / SVG static projects: serve directly on localhost without bundler
   if (input.kind === 'html' || input.kind === 'svg') {
@@ -508,16 +843,16 @@ async function buildPreviewSessionUnlocked(
 <html>
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
+${mobileSafetyMeta}
 <title>${escapeHtml(input.title)}</title>
-<style>html,body{margin:0;padding:24px;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#fff;box-sizing:border-box}svg{max-width:100%;max-height:85vh;height:auto}</style>
+<style>html,body{margin:0;padding:24px;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#fff;box-sizing:border-box}${mobileSafetyCss}svg{max-width:100%;max-height:85vh;height:auto}</style>
 ${PREVIEW_BRIDGE_INLINE}
 </head>
 <body>${svgContent}</body>
 </html>`;
     } else {
       const rawHtml = htmlFile?.content || writtenFiles[0]?.content || '<h1>Empty HTML</h1>';
-      const cssTag = cssText ? `<style>\n${cssText}\n</style>` : '';
+      const cssTag = `<style>\n${mobileSafetyCss}\n${cssText}\n</style>`;
       const jsTag = jsText ? `<script>\n${jsText}\n</script>` : '';
       const tailwindTag = /tailwindcss/i.test(rawHtml)
         ? ''
@@ -526,7 +861,7 @@ ${PREVIEW_BRIDGE_INLINE}
       if (/<head[\s>]/i.test(rawHtml)) {
         doc = rawHtml.replace(/<\/head>/i, `${PREVIEW_BRIDGE_INLINE}\n${tailwindTag}\n${cssTag}\n</head>`);
       } else {
-        doc = `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>${PREVIEW_BRIDGE_INLINE}${tailwindTag}${cssTag}</head><body>${rawHtml}</body></html>`;
+        doc = `<!doctype html><html><head><meta charset="utf-8"/>${mobileSafetyMeta}${PREVIEW_BRIDGE_INLINE}${tailwindTag}${cssTag}</head><body>${rawHtml}</body></html>`;
       }
       if (jsTag && /<\/body>/i.test(doc)) {
         doc = doc.replace(/<\/body>/i, `${jsTag}\n</body>`);
@@ -551,6 +886,7 @@ ${PREVIEW_BRIDGE_INLINE}
   );
   const fallbackEntry =
     pageFiles[0] ||
+    writtenFiles.find((f) => /\.(tsx|jsx)$/i.test(f.path) && !/(?:^|\/)layout\.(tsx|jsx)$/i.test(f.path)) ||
     writtenFiles.find((f) => /\.(tsx|jsx)$/i.test(f.path)) ||
     writtenFiles[0];
 
@@ -571,16 +907,31 @@ ${PREVIEW_BRIDGE_INLINE}
 
   const routes = routeMapEntries.map((r) => r.route);
   const importsCode = routeMapEntries
-    .map((entry, idx) => `import Page_${idx} from ${JSON.stringify(entry.importPath)};`)
+    .map((entry, idx) => `import * as PageMod_${idx} from ${JSON.stringify(entry.importPath)};`)
     .join('\n');
   const routeTableCode = routeMapEntries
-    .map((entry, idx) => `  ${JSON.stringify(entry.route)}: Page_${idx},`)
+    .map((entry, idx) => `  ${JSON.stringify(entry.route)}: resolvePageComponent(PageMod_${idx}),`)
     .join('\n');
 
   const harnessCode = `
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 ${importsCode}
+
+function resolvePageComponent(mod) {
+  if (typeof mod === 'function') return mod;
+  if (mod && typeof mod.default === 'function') return mod.default;
+  if (mod && mod.default && typeof mod.default.default === 'function') return mod.default.default;
+  for (const key of ['Home', 'HomePage', 'Page', 'App', 'Main']) {
+    if (mod && typeof mod[key] === 'function') return mod[key];
+  }
+  if (mod && typeof mod === 'object') {
+    for (const k of Object.keys(mod)) {
+      if (/^[A-Z]/.test(k) && typeof mod[k] === 'function') return mod[k];
+    }
+  }
+  return null;
+}
 
 const ROUTES = {
 ${routeTableCode}
@@ -649,7 +1000,7 @@ function SandboxRouter() {
     };
   }, [route]);
 
-  const ActivePage = ROUTES[route] || ROUTES['/'] || Object.values(ROUTES)[0];
+  const ActivePage = ROUTES[route] || ROUTES['/'] || Object.values(ROUTES).find(Boolean);
   if (!ActivePage) {
     return React.createElement('div', { style: { padding: '24px', fontFamily: 'sans-serif' } }, 'No page component found.');
   }
@@ -671,6 +1022,8 @@ if (rootEl) {
     .filter(Boolean)
     .join('\n\n');
 
+  const namedImportsBySpec = collectNamedImportsBySpec(writtenFiles);
+
   let compileError: string | undefined;
   let bundledJs = '';
 
@@ -684,7 +1037,7 @@ if (rootEl) {
       target: ['es2020'],
       jsx: 'automatic',
       nodePaths: [path.resolve(process.cwd(), 'node_modules')],
-      plugins: [createNextPreviewPlugin(sandboxDir)],
+      plugins: [createNextPreviewPlugin(sandboxDir, namedImportsBySpec)],
       define: {
         'process.env.NODE_ENV': '"production"',
       },
@@ -701,7 +1054,7 @@ if (rootEl) {
 <html>
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
+${mobileSafetyMeta}
 <title>${escapeHtml(input.title)}</title>
 ${PREVIEW_BRIDGE_INLINE}
 </head>
@@ -716,11 +1069,11 @@ ${PREVIEW_BRIDGE_INLINE}
 <html>
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
+${mobileSafetyMeta}
 <title>${escapeHtml(input.title)}</title>
 <script src="https://cdn.tailwindcss.com"></script>
 <style>
-  body { margin: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #ffffff; color: #0f172a; }
+  html, body { margin: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #ffffff; color: #0f172a; ${mobileSafetyCss} }
   ${cssCombined}
 </style>
 ${PREVIEW_BRIDGE_INLINE}
@@ -817,8 +1170,17 @@ export function serveSandboxDistRequest(
     }
   }
 
-  res.writeHead(200, headers);
-  fs.createReadStream(targetFile).pipe(res);
+  res.statusCode = 200;
+  for (const [k, v] of Object.entries(headers)) {
+    res.setHeader(k, v);
+  }
+  const stream = fs.createReadStream(targetFile);
+  stream.on('error', () => {
+    if (!res.writableEnded) {
+      res.end();
+    }
+  });
+  stream.pipe(res);
   return true;
 }
 

@@ -146,7 +146,8 @@ async function probeFirestoreRestEndpoint(): Promise<FirestoreConfigProbeResult>
       cache: 'no-store',
       signal: controller?.signal,
     });
-    return classifyFirestoreConfigProbeStatus(res.status);
+    const bodyText = res.status === 404 ? await res.text().catch(() => '') : '';
+    return classifyFirestoreConfigProbeStatus(res.status, bodyText);
   } catch {
     return 'transient';
   } finally {

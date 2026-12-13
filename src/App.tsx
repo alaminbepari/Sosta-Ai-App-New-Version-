@@ -334,18 +334,26 @@ export default function App() {
 
       const fbUser = auth.currentUser;
       if (fbUser && fbUser.emailVerified && !isGoogleSignInInProgress()) {
-        try {
-          const idToken = await fbUser.getIdToken(true);
-          const res = await api.firebaseLogin({ idToken }, { silentAuth: true });
-          if ('token' in res && res.token && res.user) {
-            setAuthToken(res.token);
-            setSessionActive(true);
-            setUser(res.user);
-            return res.token;
+        const tryExchange = async (forceRefresh: boolean): Promise<string | null> => {
+          try {
+            const idToken = await fbUser.getIdToken(forceRefresh);
+            const res = await api.firebaseLogin({ idToken }, { silentAuth: true });
+            if ('token' in res && res.token && res.user) {
+              setAuthToken(res.token);
+              setSessionActive(true);
+              setUser(res.user);
+              return res.token;
+            }
+          } catch {
+            // Fall through to force-refresh or null
           }
-        } catch {
-          // Backend policy rejected (e.g. suspended or Admin 2FA required)
-        }
+          return null;
+        };
+
+        const cachedToken = await tryExchange(false);
+        if (cachedToken) return cachedToken;
+        const freshToken = await tryExchange(true);
+        if (freshToken) return freshToken;
       }
 
       return null;
@@ -424,9 +432,7 @@ export default function App() {
       setAuthToken(null);
       setSessionActive(false);
       setUser(null);
-      setFirebaseUid(null);
       clearFirestoreSyncQueue();
-      void signOut(auth).catch(() => {});
       if (!isAdminPortal) {
         setAuthModal({
           open: true,

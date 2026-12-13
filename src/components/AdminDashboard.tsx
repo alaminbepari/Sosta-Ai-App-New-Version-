@@ -696,6 +696,10 @@ export function AdminDashboard({
           message: res.message,
         },
       }));
+      void api
+        .adminProviders()
+        .then((listRes) => setProviders(listRes.providers))
+        .catch(() => {});
     } catch (err) {
       setProviderTestResults((prev) => ({
         ...prev,
@@ -2050,8 +2054,18 @@ export function AdminDashboard({
             {/* PROVIDERS TAB */}
             {tab === 'providers' && (
               <div className="space-y-4">
-                <div className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] p-4 text-xs text-slate-600 dark:text-slate-300">
-                  Provider API keys are strictly managed via server-side environment secrets (never stored in browser state or entered via web forms). Toggle routing, test live connectivity, and adjust timeouts or rate limits below.
+                <div className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-300">
+                  <p>
+                    Provider API keys are strictly managed via server-side environment secrets (never stored in browser state or entered via web forms). Toggle routing, test live connectivity, and adjust timeouts or rate limits below.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void loadTabData()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-[#242B3E] text-xs font-medium shrink-0 hover:bg-slate-100 dark:hover:bg-[#171C2C]"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Refresh Env Status</span>
+                  </button>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {providers.map((prov) => {

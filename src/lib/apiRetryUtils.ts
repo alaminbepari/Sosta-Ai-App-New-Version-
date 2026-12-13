@@ -9,6 +9,7 @@ export const POST_ONLY_API_PATHS = new Set([
   '/images/generate',
   '/videos/generate',
   '/videos/enhance-prompt',
+  '/preview/session',
   '/payments/manual/submit',
   '/auth/login',
   '/auth/logout',

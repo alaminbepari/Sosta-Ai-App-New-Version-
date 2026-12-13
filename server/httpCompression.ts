@@ -22,7 +22,12 @@ export function isCompressibleContentType(contentType: string | number | string[
  * Safely skips SSE streams, Range requests, auth routes, binary files, and small payloads.
  */
 export function httpCompressionMiddleware(req: Request, res: Response, next: NextFunction): void {
-  if (req.method !== 'GET' || req.headers.range || req.path.startsWith('/api/auth')) {
+  if (
+    req.method !== 'GET' ||
+    req.headers.range ||
+    req.path.startsWith('/api/auth') ||
+    req.path.startsWith('/preview-site')
+  ) {
     next();
     return;
   }
@@ -46,7 +51,7 @@ export function httpCompressionMiddleware(req: Request, res: Response, next: Nex
     if (decided) return compressor !== null;
     decided = true;
 
-    if (res.statusCode !== 200 || res.getHeader('Content-Encoding')) {
+    if (res.headersSent || res.statusCode !== 200 || res.getHeader('Content-Encoding')) {
       return false;
     }
 

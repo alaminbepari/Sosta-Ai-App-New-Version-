@@ -942,7 +942,7 @@ export function CodingArtifactCanvas({
                 onClick={handleBrowserBack}
                 title="Back"
                 aria-label="Browser back"
-                className="p-1.5 rounded-full text-[#5F6368] dark:text-[#A1A1AA] hover:bg-[#F1F3F4] dark:hover:bg-[#2C2E33] disabled:opacity-35 transition-colors"
+                className="hidden sm:inline-flex p-1.5 rounded-full text-[#5F6368] dark:text-[#A1A1AA] hover:bg-[#F1F3F4] dark:hover:bg-[#2C2E33] disabled:opacity-35 transition-colors"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
               </button>
@@ -952,7 +952,7 @@ export function CodingArtifactCanvas({
                 onClick={handleBrowserForward}
                 title="Forward"
                 aria-label="Browser forward"
-                className="p-1.5 rounded-full text-[#5F6368] dark:text-[#A1A1AA] hover:bg-[#F1F3F4] dark:hover:bg-[#2C2E33] disabled:opacity-35 transition-colors"
+                className="hidden sm:inline-flex p-1.5 rounded-full text-[#5F6368] dark:text-[#A1A1AA] hover:bg-[#F1F3F4] dark:hover:bg-[#2C2E33] disabled:opacity-35 transition-colors"
               >
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
@@ -986,7 +986,7 @@ export function CodingArtifactCanvas({
                 placeholder="localhost:3000 or /route"
                 value={addressBarInput}
                 onChange={(e) => setAddressBarInput(e.target.value)}
-                className="flex-1 min-w-0 bg-transparent text-[12.5px] font-sans font-medium text-[#202124] dark:text-[#E8EAED] focus:outline-none truncate"
+                className="flex-1 min-w-0 bg-transparent text-[16px] sm:text-[12.5px] font-sans font-medium text-[#202124] dark:text-[#E8EAED] focus:outline-none truncate"
               />
 
               {!activeTab.customUrl && activeTab.viewMode === 'preview' && availableRoutes.length > 1 && (
@@ -1003,7 +1003,7 @@ export function CodingArtifactCanvas({
                   {routeMenuOpen && (
                     <div
                       role="menu"
-                      className="absolute right-0 top-full mt-1.5 z-40 w-44 rounded-xl border border-[#E5E5E5] dark:border-[#363636] bg-white dark:bg-[#222222] shadow-xl p-1"
+                      className="absolute right-0 top-full mt-1.5 z-40 w-44 max-w-[calc(100vw-24px)] rounded-xl border border-[#E5E5E5] dark:border-[#363636] bg-white dark:bg-[#222222] shadow-xl p-1"
                     >
                       {availableRoutes.map((rt) => (
                         <button
@@ -1064,7 +1064,7 @@ export function CodingArtifactCanvas({
                     <div
                       role="menu"
                       aria-label="Project file list"
-                      className="absolute left-0 top-full mt-1.5 z-40 w-64 max-h-72 overflow-y-auto rounded-xl border border-[#E5E5E5] dark:border-[#363636] bg-white dark:bg-[#222222] shadow-2xl p-1.5 space-y-0.5"
+                      className="absolute left-0 top-full mt-1.5 z-40 w-64 max-w-[calc(100vw-24px)] max-h-72 overflow-y-auto rounded-xl border border-[#E5E5E5] dark:border-[#363636] bg-white dark:bg-[#222222] shadow-2xl p-1.5 space-y-0.5"
                     >
                       {projectFiles.map((file) => {
                         const isSelected = activeFile?.path === file.path;
@@ -1157,7 +1157,7 @@ export function CodingArtifactCanvas({
 
           {/* Responsive Viewport Dropdown */}
           {activeTab.viewMode === 'preview' && (
-            <div className="relative">
+            <div className="relative hidden sm:block">
               <button
                 type="button"
                 onClick={() => {
@@ -1257,7 +1257,7 @@ export function CodingArtifactCanvas({
                 <div
                   role="menu"
                   aria-label="Download and export actions"
-                  className="absolute right-0 top-full mt-1.5 z-40 w-60 rounded-xl border border-[#E5E5E5] dark:border-[#363636] bg-white dark:bg-[#222222] shadow-xl p-1.5"
+                  className="absolute right-0 top-full mt-1.5 z-40 w-60 max-w-[calc(100vw-24px)] rounded-xl border border-[#E5E5E5] dark:border-[#363636] bg-white dark:bg-[#222222] shadow-xl p-1.5"
                 >
                   {isNextProject && (
                     <button
@@ -1372,7 +1372,7 @@ export function CodingArtifactCanvas({
                     value={newTabCustomUrlInput}
                     onChange={(e) => setNewTabCustomUrlInput(e.target.value)}
                     placeholder="http://localhost:3000"
-                    className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-[#DFE2E7] dark:border-[#32343A] bg-[#F8F9FA] dark:bg-[#121316] text-xs font-mono text-[#18181B] dark:text-[#ECECEC] focus:outline-none focus:border-[#4F6BFF]"
+                    className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-[#DFE2E7] dark:border-[#32343A] bg-[#F8F9FA] dark:bg-[#121316] text-[16px] sm:text-xs font-mono text-[#18181B] dark:text-[#ECECEC] focus:outline-none focus:border-[#4F6BFF]"
                   />
                   <button
                     type="submit"
@@ -1562,7 +1562,7 @@ export function CodingArtifactCanvas({
                     [`${tabArtifact.id}::${targetPath}`]: e.target.value,
                   }));
                 }}
-                className="flex-1 w-full h-full resize-none bg-transparent p-3 sm:p-4 font-mono text-[12.5px] sm:text-[13px] leading-relaxed text-[#E6EDF3] focus:outline-none overflow-auto"
+                className="flex-1 w-full h-full resize-none bg-transparent p-3 sm:p-4 font-mono text-[16px] sm:text-[13px] leading-relaxed text-[#E6EDF3] focus:outline-none overflow-auto"
               />
             </div>
           </div>
@@ -1660,7 +1660,7 @@ export function CodingArtifactCanvas({
               </button>
 
               {refineOpen && (
-                <div className="absolute bottom-8 left-0 z-40 w-44 rounded-xl border border-[#E5E5E5] dark:border-[#343434] bg-white dark:bg-[#222222] shadow-lg p-1.5 font-sans">
+                <div className="absolute bottom-8 left-0 z-40 w-44 max-w-[calc(100vw-24px)] rounded-xl border border-[#E5E5E5] dark:border-[#343434] bg-white dark:bg-[#222222] shadow-lg p-1.5 font-sans">
                   {[
                     {
                       label: 'Polish UI & Spacing',

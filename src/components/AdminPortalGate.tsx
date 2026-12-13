@@ -173,6 +173,13 @@ export function AdminPortalGate({
         setError(
           `Google Sign-In is not authorized for "${host}" in Firebase Console. Add "${host}" to Authentication → Settings → Authorized domains, or sign in with email & password.`
         );
+      } else if (
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        code === 'auth/web-storage-unsupported'
+      ) {
+        setError(
+          'Your embedded browser blocked Google popup storage. Open the Admin Portal in a full browser tab, allow popups/third-party cookies, or sign in with email & password.'
+        );
       } else {
         setError(err instanceof Error ? err.message : 'Google administrator sign-in failed.');
       }

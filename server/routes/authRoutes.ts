@@ -13,12 +13,14 @@ import { db, getRuntimeConfig, getSystemSettings } from '../db';
 import { refreshUserBillingCycleIfDue } from '../creditService';
 import { getUserQuotaStatus } from '../quotaService';
 import {
+  authenticateSessionToken,
   clearSessionCookie,
   createRateLimiter,
   createSession,
   extractBearerToken,
   hashPassword,
   hashSessionToken,
+  markTokenRevoked,
   requireAuth,
   revokeUserSessions,
   setSessionCookie,
@@ -1336,6 +1338,7 @@ authRouter.post('/phone-login', authRateLimit, (req, res) => {
 authRouter.post('/logout', (req, res) => {
   const token = extractBearerToken(req);
   if (token) {
+    markTokenRevoked(token);
     db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashSessionToken(token));
   }
   clearSessionCookie(req, res);
@@ -1349,36 +1352,22 @@ authRouter.get('/me', (req, res) => {
     return;
   }
 
-  const tokenHash = hashSessionToken(token);
-  const row = db
-    .prepare(
-      `SELECT u.id, u.status, s.expires_at
-       FROM sessions s
-       JOIN users u ON u.id = s.user_id
-       WHERE s.token_hash = ?`
-    )
-    .get(tokenHash) as { id: string; status: string; expires_at: string } | undefined;
-
-  if (!row) {
-    clearSessionCookie(req, res);
+  const lookup = authenticateSessionToken(token);
+  if (!lookup.row) {
+    if (lookup.expired || lookup.revoked) {
+      clearSessionCookie(req, res);
+    }
     res.json({ user: null, authenticated: false });
     return;
   }
 
-  if (Date.parse(row.expires_at) <= Date.now()) {
-    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
-    clearSessionCookie(req, res);
-    res.json({ user: null, authenticated: false });
-    return;
-  }
-
-  if (row.status === 'suspended') {
+  if (lookup.row.status === 'suspended') {
     clearSessionCookie(req, res);
     res.status(403).json({ error: 'Your account has been suspended. Contact support for assistance.' });
     return;
   }
 
-  const user = loadUserProfile(row.id);
+  const user = loadUserProfile(lookup.row.id);
   res.json({ user, authenticated: true });
 });
 
@@ -1749,6 +1738,7 @@ authRouter.delete('/account', requireAuth, (req, res) => {
     }
   }
 
+  revokeUserSessions(user.id);
   db.transaction(() => {
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
     db.prepare('DELETE FROM users WHERE id = ?').run(user.id);

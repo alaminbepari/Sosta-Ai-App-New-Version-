@@ -9,7 +9,7 @@ import {
   getProviderFamilyMeta,
 } from '../shared/providerFamilies';
 import type { ModelCapability } from '../shared/types';
-import { resolveProviderApiKey } from './aiRouter';
+import { normalizeProviderBaseUrl, resolveProviderApiKey } from './aiRouter';
 import { fetchLiveOpenRouterCatalog } from './openrouterCatalog';
 
 export interface ProviderPreset {
@@ -874,7 +874,7 @@ async function fetchLiveFreeModelModels(
   provider: HubProviderRow,
   apiKey?: string
 ): Promise<HubDiscoveredModel[]> {
-  const baseUrl = provider.baseUrl.replace(/\/$/, '');
+  const baseUrl = normalizeProviderBaseUrl(provider.baseUrl, provider.slug);
   const urlCheck = isAllowedProviderBaseUrl(baseUrl);
   if (!urlCheck.valid) {
     throw new Error(urlCheck.error || 'Disallowed provider Base URL');
@@ -1198,7 +1198,7 @@ export async function probeProviderLiveConnection(provider: HubProviderRow): Pro
     };
   }
 
-  const baseUrl = provider.baseUrl.replace(/\/$/, '');
+  const baseUrl = normalizeProviderBaseUrl(provider.baseUrl, provider.slug);
   const urlCheck = isAllowedProviderBaseUrl(baseUrl);
   if (!urlCheck.valid) {
     return {
@@ -1214,11 +1214,12 @@ export async function probeProviderLiveConnection(provider: HubProviderRow): Pro
   if (slug === 'freemodel') {
     // FreeModel's /v1/models endpoint is public, so verify the API key against /chat/completions.
     // Use max_tokens: 16 (safe minimum across GPT/Claude/Gemini upstreams; max_tokens: 1 triggers HTTP 400 on some models)
-    // and fall back across fast catalog models if one model has a non-auth upstream 400/5xx issue.
+    // and fall back across fast catalog models & parameterless payloads if one model has a non-auth upstream 400/5xx issue.
     const url = `${baseUrl}/chat/completions`;
     const headers: Record<string, string> = {
       Accept: 'application/json',
       'Content-Type': 'application/json',
+      'User-Agent': 'SostaAI/1.0',
       Authorization: `Bearer ${apiKey}`,
     };
     const probePayloads: Array<Record<string, unknown>> = [
@@ -1233,7 +1234,16 @@ export async function probeProviderLiveConnection(provider: HubProviderRow): Pro
         max_tokens: 16,
       },
       {
+        model: 'claude-haiku-5.5',
+        messages: [{ role: 'user', content: 'hi' }],
+        max_tokens: 16,
+      },
+      {
         model: 'deepseek-v4-flash',
+        messages: [{ role: 'user', content: 'hi' }],
+      },
+      {
+        model: 'gpt-6-luna',
         messages: [{ role: 'user', content: 'hi' }],
       },
     ];

@@ -118,3 +118,86 @@ export default function PricingPage() {
   assert.equal(indexHtml.includes('src="/p/unit-test-nextjs-preview/bundle.js'), false);
 });
 
+test('buildPreviewSession compiles Next.js Hello World app with next/font, clsx, tailwind-merge, cva, sonner, named export, @theme CSS, and localStorage', async () => {
+  const result = await buildPreviewSession({
+    sessionId: 'unit-test-hello-world-shims',
+    title: 'Hello World Next App',
+    kind: 'react',
+    framework: 'nextjs',
+    files: [
+      {
+        path: 'app/globals.css',
+        language: 'css',
+        content: `@import "tailwindcss";\n@theme inline {\n  --color-brand: #4F6BFF;\n}\n.hello-badge { color: #4F6BFF; }\n`,
+      },
+      {
+        path: 'app/layout.tsx',
+        language: 'tsx',
+        content: `
+import { Inter, JetBrains_Mono } from 'next/font/google';
+import { Toaster } from 'sonner';
+
+const inter = Inter({ subsets: ['latin'] });
+const mono = JetBrains_Mono({ subsets: ['latin'] });
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="en">
+      <body className={inter.className + ' ' + mono.variable}>
+        {children}
+        <Toaster />
+      </body>
+    </html>
+  );
+}
+`,
+      },
+      {
+        path: 'app/page.tsx',
+        language: 'tsx',
+        content: `
+'use client';
+import { clsx } from 'clsx';
+import { twMerge } from 'tailwind-merge';
+import { cva } from 'class-variance-authority';
+import { toast } from 'sonner';
+import { MotionConfig, useScroll } from 'motion/react';
+import { FancyBadge } from '@/components/FancyBadge';
+
+const pill = cva('px-3 py-1 rounded', {
+  variants: { tone: { primary: 'bg-blue-600 text-white' } },
+});
+
+export function HomePage() {
+  const { scrollYProgress } = useScroll();
+  const saved = typeof window !== 'undefined' ? window.localStorage.getItem('hello') : null;
+  return (
+    <MotionConfig reducedMotion="user">
+      <main className={twMerge(clsx('p-6 hello-badge', saved && 'font-bold'))}>
+        <FancyBadge />
+        <h1 className={pill({ tone: 'primary' })} onClick={() => toast.success('Hello!')}>
+          Hello World
+        </h1>
+        <span>{String(Boolean(scrollYProgress))}</span>
+      </main>
+    </MotionConfig>
+  );
+}
+`,
+      },
+    ],
+  });
+
+  assert.equal(result.compileError, undefined);
+  assert.deepEqual(result.routes, ['/']);
+
+  const distDir = path.join(os.tmpdir(), 'sostaai-preview-sandboxes', 'unit-test-hello-world-shims', '.dist');
+  const bundleText = fs.readFileSync(path.join(distDir, 'bundle.js'), 'utf8');
+  assert.ok(bundleText.includes('Hello World'));
+
+  const indexHtml = fs.readFileSync(path.join(distDir, 'index.html'), 'utf8');
+  assert.ok(indexHtml.includes('maximum-scale=1'));
+  assert.ok(indexHtml.includes('makeMemoryStorage'));
+  assert.ok(!indexHtml.includes('@theme'));
+});
+

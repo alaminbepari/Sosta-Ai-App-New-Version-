@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ProviderHttpError,
   resolveProviderApiKey,
   isReasoningCapableModelKey,
   extractTextFromChoiceContent,
   extractReasoningDelta,
   normalizeDirectGeminiTextModel,
+  normalizeProviderBaseUrl,
   mapModelKeyToFreeModel,
+  shouldFallbackFromOpenRouter,
 } from './aiRouter';
 
 test('resolveProviderApiKey resolves OPENAI_API_KEY from GPT_Api alias', () => {
@@ -135,5 +138,36 @@ test('mapModelKeyToFreeModel maps OpenRouter and direct model IDs to live freemo
   assert.equal(mapModelKeyToFreeModel('x-ai/grok-4.20'), 'grok-4.6');
   assert.equal(mapModelKeyToFreeModel('deepseek-v4.1-flash-1017'), 'deepseek-v4.1-flash-1017');
   assert.equal(mapModelKeyToFreeModel('kimi-k3'), 'kimi-k3');
+});
+
+test('shouldFallbackFromOpenRouter detects ProviderHttpError 401/402/403/5xx and sanitized service-interruption errors', () => {
+  assert.equal(
+    shouldFallbackFromOpenRouter(
+      new ProviderHttpError(
+        'The AI system is temporarily experiencing a service interruption. Please try again in a few moments or switch to another available model.',
+        401
+      )
+    ),
+    true
+  );
+  assert.equal(shouldFallbackFromOpenRouter(new ProviderHttpError('Payment required', 402)), true);
+  assert.equal(shouldFallbackFromOpenRouter(new ProviderHttpError('Invalid model ID', 400)), true);
+  assert.equal(
+    shouldFallbackFromOpenRouter(
+      new Error('The AI system is temporarily experiencing a service interruption.')
+    ),
+    true
+  );
+});
+
+test('normalizeProviderBaseUrl ensures freemodel.in always includes /v1 and resolveProviderApiKey strips invisible chars', () => {
+  assert.equal(normalizeProviderBaseUrl('https://freemodel.in', 'freemodel'), 'https://freemodel.in/v1');
+  assert.equal(normalizeProviderBaseUrl('https://freemodel.in/v1/', 'freemodel'), 'https://freemodel.in/v1');
+  assert.equal(
+    resolveProviderApiKey('FREEMODEL_API_KEY', {
+      Free_Model_Api_Key: '\uFEFF"Bearer fm_clean_key_123456"\u200B',
+    }),
+    'fm_clean_key_123456'
+  );
 });
 

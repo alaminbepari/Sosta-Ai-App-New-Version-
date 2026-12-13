@@ -178,6 +178,13 @@ export function AuthView({
         setError(
           `Google Sign-In is not authorized for "${host}" in Firebase Authentication yet. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains, or sign in with email or phone below.`
         );
+      } else if (
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        code === 'auth/web-storage-unsupported'
+      ) {
+        setError(
+          'Your embedded browser blocked Google popup storage. Open the app in a full browser tab, allow third-party cookies/popups, or sign in with email or phone below.'
+        );
       } else {
         setError(err instanceof Error ? err.message : 'Google sign-in failed. Please try again.');
       }

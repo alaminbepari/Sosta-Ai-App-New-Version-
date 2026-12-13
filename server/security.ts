@@ -53,12 +53,87 @@ export function hashSessionToken(token: string): string {
 export const ADMIN_SESSION_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours for admin sessions
 export const USER_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days for standard users
 
+let ephemeralSessionSigningKey: Buffer | null = null;
+function getSessionSigningKey(): Buffer {
+  const configured = process.env.SESSION_SECRET?.trim();
+  if (configured) {
+    return crypto.createHash('sha256').update(configured).digest();
+  }
+  if (!ephemeralSessionSigningKey) {
+    ephemeralSessionSigningKey = crypto.randomBytes(32);
+  }
+  return ephemeralSessionSigningKey;
+}
+
+interface SignedSessionPayload {
+  uid: string;
+  role: 'user' | 'admin';
+  iat: number;
+  exp: number;
+  jti: string;
+}
+
+function createSignedSessionToken(payload: SignedSessionPayload): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', getSessionSigningKey()).update(encoded).digest('hex');
+  return `v2.${encoded}.${sig}`;
+}
+
+export function verifySignedSessionToken(token: string): SignedSessionPayload | null {
+  if (!token.startsWith('v2.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [, encoded, providedSig] = parts;
+  if (!encoded || !providedSig || !/^[0-9a-f]{64}$/i.test(providedSig)) {
+    return null;
+  }
+  try {
+    const expectedSig = crypto
+      .createHmac('sha256', getSessionSigningKey())
+      .update(encoded)
+      .digest('hex');
+    const providedBuf = Buffer.from(providedSig, 'hex');
+    const expectedBuf = Buffer.from(expectedSig, 'hex');
+    if (providedBuf.length !== expectedBuf.length) return null;
+    if (!crypto.timingSafeEqual(providedBuf, expectedBuf)) return null;
+    const decoded = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as Partial<SignedSessionPayload>;
+    if (
+      typeof decoded.uid !== 'string' ||
+      !decoded.uid ||
+      (decoded.role !== 'user' && decoded.role !== 'admin') ||
+      typeof decoded.iat !== 'number' ||
+      typeof decoded.exp !== 'number' ||
+      typeof decoded.jti !== 'string'
+    ) {
+      return null;
+    }
+    return decoded as SignedSessionPayload;
+  } catch {
+    return null;
+  }
+}
+
+const revokedTokenHashes = new Map<string, number>();
+const revokedBeforeByUserId = new Map<string, number>();
+
+export function markTokenRevoked(tokenOrHash: string, isHash = false): void {
+  const tokenHash = isHash ? tokenOrHash : hashSessionToken(tokenOrHash);
+  revokedTokenHashes.set(tokenHash, Date.now());
+  if (revokedTokenHashes.size > 10_000) {
+    const cutoff = Date.now() - USER_SESSION_TTL_MS;
+    for (const [k, ts] of revokedTokenHashes.entries()) {
+      if (ts < cutoff) revokedTokenHashes.delete(k);
+    }
+  }
+}
+
 export function revokeUserSessions(userId: string, keepTokenHash?: string): number {
   if (keepTokenHash) {
     return db
       .prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?')
       .run(userId, keepTokenHash).changes;
   }
+  revokedBeforeByUserId.set(userId, Date.now());
   return db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId).changes;
 }
 
@@ -69,14 +144,23 @@ export function createSession(
   if (options?.revokeExisting) {
     revokeUserSessions(userId);
   }
-  const ttlMs = options?.role === 'admin' ? ADMIN_SESSION_TTL_MS : USER_SESSION_TTL_MS;
-  const token = generateSessionToken();
+  const role: 'user' | 'admin' = options?.role === 'admin' ? 'admin' : 'user';
+  const ttlMs = role === 'admin' ? ADMIN_SESSION_TTL_MS : USER_SESSION_TTL_MS;
+  const nowMs = Date.now();
+  const expiresMs = nowMs + ttlMs;
+  const token = createSignedSessionToken({
+    uid: userId,
+    role,
+    iat: nowMs,
+    exp: expiresMs,
+    jti: crypto.randomBytes(12).toString('hex'),
+  });
   const tokenHash = hashSessionToken(token);
-  const now = new Date();
-  const expiresAt = new Date(now.getTime() + ttlMs).toISOString();
+  const nowIso = new Date(nowMs).toISOString();
+  const expiresAt = new Date(expiresMs).toISOString();
   db.prepare(
     'INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
-  ).run(tokenHash, userId, expiresAt, now.toISOString());
+  ).run(tokenHash, userId, expiresAt, nowIso);
   return { token, expiresAt, maxAgeSec: Math.floor(ttlMs / 1000) };
 }
 
@@ -292,12 +376,19 @@ export function extractBearerToken(req: Request): string | null {
   return bearerToken ?? cookieToken;
 }
 
-function lookupSessionUser(token: string): {
+export interface SessionLookupResult {
   row?: AuthenticatedUserRow & { expires_at: string };
   tokenHash: string;
   expired: boolean;
-} {
+  revoked: boolean;
+}
+
+export function authenticateSessionToken(token: string): SessionLookupResult {
   const tokenHash = hashSessionToken(token);
+  if (revokedTokenHashes.has(tokenHash)) {
+    return { tokenHash, expired: false, revoked: true };
+  }
+
   const row = db
     .prepare(
       `SELECT u.id, u.email, u.name, u.role, u.status, u.credits_balance, u.plan_id,
@@ -308,16 +399,71 @@ function lookupSessionUser(token: string): {
     )
     .get(tokenHash) as (AuthenticatedUserRow & { expires_at: string }) | undefined;
 
-  if (!row) {
-    return { tokenHash, expired: false };
+  const nowMs = Date.now();
+  if (row) {
+    const expiresMs = Date.parse(row.expires_at);
+    if (Number.isNaN(expiresMs) || expiresMs <= nowMs) {
+      db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+      return { tokenHash, expired: true, revoked: false };
+    }
+
+    // Sliding TTL renewal when past 50% of session lifetime
+    const ttlMs = row.role === 'admin' ? ADMIN_SESSION_TTL_MS : USER_SESSION_TTL_MS;
+    if (expiresMs - nowMs < ttlMs * 0.5) {
+      const nextExpiresAt = new Date(nowMs + ttlMs).toISOString();
+      try {
+        db.prepare('UPDATE sessions SET expires_at = ? WHERE token_hash = ?').run(nextExpiresAt, tokenHash);
+        row.expires_at = nextExpiresAt;
+      } catch {
+        // Ignore transient SQLite lock on sliding refresh
+      }
+    }
+
+    return { row, tokenHash, expired: false, revoked: false };
   }
 
-  if (Date.parse(row.expires_at) <= Date.now()) {
-    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
-    return { tokenHash, expired: true };
+  // Fallback: verify stateless HMAC-signed v2 session token & re-hydrate SQLite sessions row if user exists
+  const signed = verifySignedSessionToken(token);
+  if (!signed) {
+    return { tokenHash, expired: false, revoked: false };
+  }
+  if (signed.exp <= nowMs) {
+    return { tokenHash, expired: true, revoked: false };
+  }
+  const revokedBefore = revokedBeforeByUserId.get(signed.uid);
+  if (revokedBefore !== undefined && signed.iat <= revokedBefore) {
+    return { tokenHash, expired: false, revoked: true };
   }
 
-  return { row, tokenHash, expired: false };
+  const userRow = db
+    .prepare(
+      `SELECT id, email, name, role, status, credits_balance, plan_id,
+              billing_cycle, cycle_renews_at, default_model_id, created_at
+       FROM users
+       WHERE id = ?`
+    )
+    .get(signed.uid) as AuthenticatedUserRow | undefined;
+
+  if (!userRow) {
+    return { tokenHash, expired: false, revoked: false };
+  }
+
+  const ttlMs = userRow.role === 'admin' ? ADMIN_SESSION_TTL_MS : USER_SESSION_TTL_MS;
+  const refreshedExpiresAt = new Date(Math.max(signed.exp, nowMs + ttlMs * 0.5)).toISOString();
+  try {
+    db.prepare(
+      'INSERT OR IGNORE INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
+    ).run(tokenHash, userRow.id, refreshedExpiresAt, new Date(signed.iat).toISOString());
+  } catch {
+    // Non-fatal if DB insert is skipped
+  }
+
+  return {
+    row: { ...userRow, expires_at: refreshedExpiresAt },
+    tokenHash,
+    expired: false,
+    revoked: false,
+  };
 }
 
 export function requireAuth(req: Request, res: Response, next: NextFunction): void {
@@ -327,29 +473,29 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
     return;
   }
 
-  let matched: { row?: AuthenticatedUserRow & { expires_at: string }; tokenHash: string; expired: boolean } | null = null;
-  let cookieInvalidOrExpired = false;
+  let matched: SessionLookupResult | null = null;
+  let shouldClearCookie = false;
 
   if (bearerToken) {
-    const resBearer = lookupSessionUser(bearerToken);
+    const resBearer = authenticateSessionToken(bearerToken);
     if (resBearer.row) {
       matched = resBearer;
-    } else if (cookieToken === bearerToken) {
-      cookieInvalidOrExpired = true;
+    } else if (cookieToken === bearerToken && (resBearer.expired || resBearer.revoked)) {
+      shouldClearCookie = true;
     }
   }
 
   if (!matched && cookieToken && cookieToken !== bearerToken) {
-    const resCookie = lookupSessionUser(cookieToken);
+    const resCookie = authenticateSessionToken(cookieToken);
     if (resCookie.row) {
       matched = resCookie;
-    } else {
-      cookieInvalidOrExpired = true;
+    } else if (resCookie.expired || resCookie.revoked) {
+      shouldClearCookie = true;
     }
   }
 
   if (!matched || !matched.row) {
-    if (cookieInvalidOrExpired) {
+    if (shouldClearCookie) {
       clearSessionCookie(req, res);
     }
     res.status(401).json({
@@ -378,7 +524,7 @@ export function optionalAuth(req: Request, _res: Response, next: NextFunction): 
   );
 
   for (const token of candidates) {
-    const resLookup = lookupSessionUser(token);
+    const resLookup = authenticateSessionToken(token);
     if (resLookup.row && resLookup.row.status !== 'suspended') {
       req.authUser = resLookup.row;
       req.sessionTokenHash = resLookup.tokenHash;
