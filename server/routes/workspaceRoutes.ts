@@ -3892,10 +3892,20 @@ workspaceRouter.post('/preview/session', optionalAuth, previewBuildRateLimiter, 
       files: parsed.data.files,
     });
     const host = (req.hostname || '').toLowerCase();
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+    const forwardedHost = String(req.headers['x-forwarded-host'] || '').trim().toLowerCase();
+    const originHeader = String(req.headers.origin || '').toLowerCase();
     const isLocalHost = host === 'localhost' || host === '127.0.0.1';
+    const isProxiedOrHttps =
+      req.secure ||
+      forwardedProto.includes('https') ||
+      originHeader.startsWith('https://') ||
+      (Boolean(forwardedHost) &&
+        !forwardedHost.startsWith('localhost') &&
+        !forwardedHost.startsWith('127.0.0.1'));
     const previewPort = built.localPort ?? getActivePreviewPort();
     const url =
-      isLocalHost && previewPort
+      isLocalHost && !isProxiedOrHttps && previewPort
         ? `http://${host}:${previewPort}${built.relativePath}`
         : `/preview-site${built.relativePath}`;
 

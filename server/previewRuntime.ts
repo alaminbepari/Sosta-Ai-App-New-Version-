@@ -972,24 +972,42 @@ class PreviewErrorBoundary extends React.Component {
 function SandboxRouter() {
   const [route, setRoute] = useState(() => {
     const hashRoute = window.location.hash ? window.location.hash.slice(1) : '/';
-    return normalizeRoutePath(hashRoute);
+    const initial = normalizeRoutePath(hashRoute);
+    window.__sostaCurrentRoute = initial;
+    return initial;
   });
 
+  // Update synchronously before rendering ActivePage so usePathname() is never stale on transition
+  window.__sostaCurrentRoute = route;
+
   useEffect(() => {
-    window.__sostaCurrentRoute = route;
-    window.__sostaNavigate = (nextHref) => {
+    const applyRoute = (nextHref, notifyParent) => {
       const target = normalizeRoutePath(nextHref);
+      window.__sostaCurrentRoute = target;
       setRoute(target);
-      window.location.hash = target === '/' ? '' : '#' + target;
-      window.parent && window.parent.postMessage({ type: 'sostaai-preview-navigate', route: target }, '*');
+      try {
+        const nextHash = target === '/' ? '' : '#' + target;
+        if (window.location.hash !== nextHash) {
+          window.location.hash = nextHash;
+        }
+      } catch {
+        // Ignore hash mutation restrictions in opaque-origin sandboxes
+      }
+      if (notifyParent && window.parent) {
+        window.parent.postMessage({ type: 'sostaai-preview-navigate', route: target }, '*');
+      }
     };
+
+    window.__sostaNavigate = (nextHref) => applyRoute(nextHref, true);
+
     const onHashChange = () => {
       const next = normalizeRoutePath(window.location.hash ? window.location.hash.slice(1) : '/');
+      window.__sostaCurrentRoute = next;
       setRoute(next);
     };
     const onMessage = (ev) => {
       if (ev.data && ev.data.type === 'sostaai-canvas-navigate' && typeof ev.data.route === 'string') {
-        window.__sostaNavigate(ev.data.route);
+        applyRoute(ev.data.route, false);
       }
     };
     window.addEventListener('hashchange', onHashChange);
@@ -998,7 +1016,7 @@ function SandboxRouter() {
       window.removeEventListener('hashchange', onHashChange);
       window.removeEventListener('message', onMessage);
     };
-  }, [route]);
+  }, []);
 
   const ActivePage = ROUTES[route] || ROUTES['/'] || Object.values(ROUTES).find(Boolean);
   if (!ActivePage) {

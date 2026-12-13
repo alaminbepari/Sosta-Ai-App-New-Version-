@@ -201,3 +201,57 @@ export function HomePage() {
   assert.ok(!indexHtml.includes('@theme'));
 });
 
+test('SandboxRouter updates __sostaCurrentRoute synchronously and prevents canvas-navigate echo loops', async () => {
+  const result = await buildPreviewSession({
+    sessionId: 'unit-test-router-sync',
+    title: 'Router Sync Test',
+    kind: 'react',
+    framework: 'nextjs',
+    files: [
+      {
+        path: 'app/page.tsx',
+        language: 'tsx',
+        content: `
+'use client';
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
+
+export default function Home() {
+  const pathname = usePathname();
+  return <main><span data-testid="path">{pathname}</span><Link href="/about">About</Link></main>;
+}
+`,
+      },
+      {
+        path: 'app/about/page.tsx',
+        language: 'tsx',
+        content: `
+'use client';
+import { usePathname } from 'next/navigation';
+
+export default function About() {
+  const pathname = usePathname();
+  return <main><span data-testid="path">{pathname}</span></main>;
+}
+`,
+      },
+    ],
+  });
+
+  assert.equal(result.compileError, undefined);
+  assert.deepEqual(result.routes.sort(), ['/', '/about']);
+
+  const entryPath = path.join(
+    os.tmpdir(),
+    'sostaai-preview-sandboxes',
+    'unit-test-router-sync',
+    '.sosta-preview-entry.tsx'
+  );
+  const entrySource = fs.readFileSync(entryPath, 'utf8');
+  assert.ok(entrySource.includes('applyRoute(ev.data.route, false)'));
+  assert.ok(entrySource.includes('if (notifyParent && window.parent)'));
+  assert.ok(entrySource.includes('window.__sostaCurrentRoute = route;'));
+  assert.ok(entrySource.includes('}, []);'));
+});
+
+

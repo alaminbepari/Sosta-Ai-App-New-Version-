@@ -424,9 +424,10 @@ export function CodingArtifactCanvas({
         ]);
       } else if (ev.data.type === 'sostaai-preview-navigate' && typeof ev.data.route === 'string') {
         const nextRoute = ev.data.route;
+        const targetTabId = activeTab?.id || activeTabId;
         setBrowserTabs((prev) =>
           prev.map((t) => {
-            if (t.id !== activeTabId) return t;
+            if (t.id !== targetTabId) return t;
             const sliced = t.routeHistory.slice(0, t.routeHistoryIndex + 1);
             if (sliced[sliced.length - 1] === nextRoute) return t;
             const updated = [...sliced, nextRoute];
@@ -437,7 +438,7 @@ export function CodingArtifactCanvas({
     };
     window.addEventListener('message', onMsg);
     return () => window.removeEventListener('message', onMsg);
-  }, [activeTabId]);
+  }, [activeTab?.id, activeTabId]);
 
   const hasAnyLocalEdits = useMemo(() => {
     if (!tabArtifact) return false;
@@ -788,6 +789,12 @@ export function CodingArtifactCanvas({
   };
 
   const liveIframeSrc = activeTab.customUrl
+    ? activeTab.customUrl
+    : currentPreviewSession?.url
+    ? `${currentPreviewSession.url}?v=${refreshSeed}`
+    : undefined;
+
+  const externalPreviewHref = activeTab.customUrl
     ? activeTab.customUrl
     : currentPreviewSession?.url
     ? `${currentPreviewSession.url}?v=${refreshSeed}${currentRoute === '/' ? '' : `#${currentRoute}`}`
@@ -1316,9 +1323,9 @@ export function CodingArtifactCanvas({
           )}
 
           {/* Open Live Localhost URL in New Tab (corner icon matching Antigravity) */}
-          {activeTab.viewMode === 'preview' && liveIframeSrc && (
+          {activeTab.viewMode === 'preview' && externalPreviewHref && (
             <a
-              href={liveIframeSrc}
+              href={externalPreviewHref}
               target="_blank"
               rel="noopener noreferrer"
               title="Open in new browser tab"
@@ -1459,6 +1466,14 @@ export function CodingArtifactCanvas({
                   title={activeTab.title}
                   sandbox={iframeSandbox}
                   src={liveIframeSrc}
+                  onLoad={() => {
+                    if (!activeTab.customUrl && currentRoute && currentRoute !== '/') {
+                      iframeRef.current?.contentWindow?.postMessage(
+                        { type: 'sostaai-canvas-navigate', route: currentRoute },
+                        '*'
+                      );
+                    }
+                  }}
                   className="w-full h-full border-0 bg-white"
                 />
               ) : (

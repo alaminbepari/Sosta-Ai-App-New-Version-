@@ -255,12 +255,15 @@ export function ChatInterface({
   onInitialDraftConsumed,
 }: ChatInterfaceProps) {
   const isGuest = !user;
-  const chatModels = models.filter((m) => isChatCapableModel(m));
-  const activeModel =
-    chatModels.find((m) => m.id === selectedModelId) ||
-    chatModels.find((m) => m.id === 'mdl-or-gpt6-luna') ||
-    chatModels[0] ||
-    null;
+  const chatModels = useMemo(() => models.filter((m) => isChatCapableModel(m)), [models]);
+  const activeModel = useMemo(
+    () =>
+      chatModels.find((m) => m.id === selectedModelId) ||
+      chatModels.find((m) => m.id === 'mdl-or-gpt6-luna') ||
+      chatModels[0] ||
+      null,
+    [chatModels, selectedModelId]
+  );
 
   const [selectedProviderFamily, setSelectedProviderFamily] = useState<AIProviderFamilyId>(
     DEFAULT_PROVIDER_FAMILY
@@ -312,10 +315,14 @@ export function ChatInterface({
   const [extractingFiles, setExtractingFiles] = useState(false);
 
   const hasImageAttachment = attachments.some((a) => a.kind === 'image');
-  const autoResolvedModel = resolveEconomicalModelForFamily(chatModels, selectedProviderFamily, {
-    isGuest,
-    requireVision: hasImageAttachment,
-  });
+  const autoResolvedModel = useMemo(
+    () =>
+      resolveEconomicalModelForFamily(chatModels, selectedProviderFamily, {
+        isGuest,
+        requireVision: hasImageAttachment,
+      }),
+    [chatModels, selectedProviderFamily, isGuest, hasImageAttachment]
+  );
   const autoResolvedModelId = autoResolvedModel?.id || null;
 
   useEffect(() => {

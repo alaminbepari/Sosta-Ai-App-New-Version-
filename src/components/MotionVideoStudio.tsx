@@ -342,6 +342,9 @@ export function MotionVideoStudio({
 
   // Live Preview Player & Export states
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const playerReadyRef = useRef(false);
+  const footageReadyRef = useRef(false);
+  const pendingExportRef = useRef(false);
   const [isPlaying, setIsPlaying] = useState(true);
   const [isMuted, setIsMuted] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -444,6 +447,13 @@ export function MotionVideoStudio({
     win.postMessage(message, '*');
   }, []);
 
+  const isStep2Mounted = step === 2;
+  useEffect(() => {
+    // Switching between Step 2's visible iframe and the hidden export iframe remounts the player
+    playerReadyRef.current = false;
+    footageReadyRef.current = false;
+  }, [playerSrcDoc, isStep2Mounted]);
+
   // Strict message listener for sandboxed preview iframe
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -452,12 +462,26 @@ export function MotionVideoStudio({
       if (!data || typeof data !== 'object' || typeof data.type !== 'string') return;
 
       if (data.type === 'MOTION_READY') {
+        playerReadyRef.current = true;
         if (videoFootageRef.current) {
+          footageReadyRef.current = false;
           postToPlayer({
             type: 'MOTION_SET_FOOTAGE',
             file: videoFootageRef.current.file,
             keepOriginalAudio: keepFootageAudioRef.current,
           });
+        } else {
+          footageReadyRef.current = true;
+          if (pendingExportRef.current) {
+            pendingExportRef.current = false;
+            postToPlayer({ type: 'MOTION_EXPORT' });
+          }
+        }
+      } else if (data.type === 'MOTION_FOOTAGE_LOADED') {
+        footageReadyRef.current = true;
+        if (pendingExportRef.current) {
+          pendingExportRef.current = false;
+          postToPlayer({ type: 'MOTION_EXPORT' });
         }
       } else if (data.type === 'MOTION_TIME_UPDATE') {
         if (typeof data.currentTime === 'number' && Number.isFinite(data.currentTime)) {
@@ -515,6 +539,7 @@ export function MotionVideoStudio({
           );
         }
       } else if (data.type === 'MOTION_EXPORT_ERROR') {
+        pendingExportRef.current = false;
         setExporting(false);
         setExportProgress(0);
         setErrorMsg(
@@ -525,7 +550,7 @@ export function MotionVideoStudio({
 
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [storyboard, postToPlayer]);
+  }, [storyboard, postToPlayer, setStep]);
 
   // Keep sandboxed player synced if user swaps or removes footage while preview is active
   useEffect(() => {
@@ -752,10 +777,18 @@ export function MotionVideoStudio({
     setStatusNotice(null);
     setExporting(true);
     setExportProgress(1);
-    setStep(3);
-    window.setTimeout(() => {
+
+    const willRemountIframe = step === 2;
+    const needsFootageLoad = Boolean(videoFootageRef.current) && !footageReadyRef.current;
+
+    if (!willRemountIframe && playerReadyRef.current && !needsFootageLoad) {
+      pendingExportRef.current = false;
+      setStep(3);
       postToPlayer({ type: 'MOTION_EXPORT' });
-    }, 80);
+    } else {
+      pendingExportRef.current = true;
+      setStep(3);
+    }
   };
 
   const handleDownloadFinalVideo = () => {
@@ -836,6 +869,9 @@ export function MotionVideoStudio({
   };
 
   const handleStartNewVideo = () => {
+    pendingExportRef.current = false;
+    setExporting(false);
+    setExportProgress(0);
     setStep(1);
     setStoryboard(null);
     setRenderCode('');
