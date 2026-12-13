@@ -10,7 +10,9 @@ import {
   normalizeProviderBaseUrl,
   mapModelKeyToFreeModel,
   shouldFallbackFromOpenRouter,
+  routeStreamingCompletion,
 } from './aiRouter';
+import { formatApiProviderLabel } from '../shared/billingLogic';
 
 test('resolveProviderApiKey resolves OPENAI_API_KEY from GPT_Api alias', () => {
   const key = resolveProviderApiKey('OPENAI_API_KEY', {
@@ -170,4 +172,76 @@ test('normalizeProviderBaseUrl ensures freemodel.in always includes /v1 and reso
     'fm_clean_key_123456'
   );
 });
+
+test('formatApiProviderLabel accurately labels FreeModel and multi-provider slugs without mislabeling as Google Gemini', () => {
+  assert.equal(formatApiProviderLabel('freemodel'), 'FreeModel (freemodel.in)');
+  assert.equal(formatApiProviderLabel('openrouter'), 'OpenRouter');
+  assert.equal(formatApiProviderLabel('google'), 'Google Gemini');
+  assert.equal(formatApiProviderLabel('openai'), 'OpenAI');
+  assert.equal(formatApiProviderLabel('anthropic'), 'Anthropic');
+  assert.equal(formatApiProviderLabel('deepseek'), 'DeepSeek');
+  assert.equal(formatApiProviderLabel('xai'), 'xAI (Grok)');
+  assert.equal(formatApiProviderLabel('smart-brain-cache'), 'Smart Brain Cache ($0)');
+  assert.equal(formatApiProviderLabel('custom-gateway', 'My Custom Gateway'), 'My Custom Gateway');
+  assert.equal(formatApiProviderLabel('smart-brain-cache', 'OpenRouter'), 'Smart Brain Cache ($0)');
+});
+
+test('routeStreamingCompletion reports actualProviderSlug as freemodel when OpenRouter falls back to FreeModel', async () => {
+  const prevOpenRouter = process.env.OPENROUTER_API_KEY;
+  const prevFreeModel = process.env.FREEMODEL_API_KEY;
+  const originalFetch = globalThis.fetch;
+
+  process.env.OPENROUTER_API_KEY = '';
+  process.env.FREEMODEL_API_KEY = 'fm_test_fallback_key_1234567890';
+
+  const encoder = new TextEncoder();
+  let requestedUrl = '';
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    requestedUrl = String(input);
+    const sseBody = [
+      'data: {"choices":[{"delta":{"content":"Hello from FreeModel"}}]}\n\n',
+      'data: {"usage":{"prompt_tokens":12,"completion_tokens":8}}\n\n',
+      'data: [DONE]\n\n',
+    ].join('');
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(sseBody));
+          controller.close();
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const chunks: string[] = [];
+    const res = await routeStreamingCompletion({
+      providerSlug: 'openrouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      envKeyName: 'OPENROUTER_API_KEY',
+      modelKey: 'openai/gpt-6.1-terra',
+      messages: [{ role: 'user', content: 'Hi' }],
+      systemInstruction: 'Be helpful.',
+      maxOutputTokens: 256,
+      maxRetries: 0,
+      signal: new AbortController().signal,
+      onChunk: (d) => chunks.push(d),
+    });
+
+    assert.ok(requestedUrl.startsWith('https://freemodel.in/v1/chat/completions'));
+    assert.equal(res.actualProviderSlug, 'freemodel');
+    assert.equal(res.actualModelKey, 'gpt-6.1-terra');
+    assert.equal(res.fullText, 'Hello from FreeModel');
+    assert.equal(chunks.join(''), 'Hello from FreeModel');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = prevOpenRouter;
+    if (prevFreeModel === undefined) delete process.env.FREEMODEL_API_KEY;
+    else process.env.FREEMODEL_API_KEY = prevFreeModel;
+  }
+});
+
 

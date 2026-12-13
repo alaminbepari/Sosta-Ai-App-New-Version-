@@ -26,6 +26,7 @@ import type {
   Conversation,
   GeneratedMediaItem,
   MediaGalleryItem,
+  ProviderSlug,
   SubscriptionPlanRecord,
 } from '../../shared/types';
 import { detectUnifiedChatIntent } from '../../shared/unifiedChatIntent';
@@ -414,6 +415,8 @@ async function runCodingAgentTrioPipeline(params: {
   inputTokens: number;
   outputTokens: number;
   providerCostUsd: number;
+  actualProviderSlug?: ProviderSlug;
+  actualModelKey?: string;
   primaryModel: AIModelRecord;
   agentSteps: AgentStepEvent[];
 }> {
@@ -590,6 +593,8 @@ async function runCodingAgentTrioPipeline(params: {
     inputTokens: totalInput,
     outputTokens: totalOutput,
     providerCostUsd: Number(totalCostUsd.toFixed(6)),
+    actualProviderSlug: loopRes.actualProviderSlug ?? activeAgentMember.model.providerSlug,
+    actualModelKey: loopRes.actualModelKey ?? activeAgentMember.model.modelKey,
     primaryModel: activeAgentMember.model,
     agentSteps: collectedSteps,
   };
@@ -2038,6 +2043,8 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
       inputTokens: number;
       outputTokens: number;
       providerCostUsd?: number;
+      actualProviderSlug?: ProviderSlug;
+      actualModelKey?: string;
       agentSteps?: AgentStepEvent[];
     };
     let servedZeroApiCost = false;
@@ -2066,6 +2073,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         inputTokens: 0,
         outputTokens: 0,
         providerCostUsd: 0,
+        actualProviderSlug: 'smart-brain-cache',
       };
     } else if (cachedReply) {
       servedZeroApiCost = true;
@@ -2076,6 +2084,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         inputTokens: cachedReply.inputTokens,
         outputTokens: cachedReply.outputTokens,
         providerCostUsd: 0,
+        actualProviderSlug: 'smart-brain-cache',
       };
     } else if (isAuthTrio) {
       const allAuthActive = candidateModelRows.map((r) => ({ row: r, model: mapModelRow(r, plan) }));
@@ -2215,14 +2224,42 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
     }
 
     const latencyMs = Date.now() - startedAt;
+    const actualProviderSlug: ProviderSlug = servedZeroApiCost
+      ? 'smart-brain-cache'
+      : result.actualProviderSlug || effectiveModel.providerSlug;
+
+    let billingInputCostPer1m = effectiveModel.providerInputCostPer1m;
+    let billingOutputCostPer1m = effectiveModel.providerOutputCostPer1m;
+    if (
+      !servedZeroApiCost &&
+      actualProviderSlug !== effectiveModel.providerSlug &&
+      result.actualModelKey
+    ) {
+      const actualCatalogPricing = db
+        .prepare(
+          `SELECT m.provider_input_cost_per_1m, m.provider_output_cost_per_1m
+           FROM ai_models m
+           JOIN ai_providers p ON p.id = m.provider_id
+           WHERE p.slug = ? AND LOWER(m.model_key) = LOWER(?)
+           LIMIT 1`
+        )
+        .get(actualProviderSlug, result.actualModelKey) as
+        | { provider_input_cost_per_1m: number; provider_output_cost_per_1m: number }
+        | undefined;
+      if (actualCatalogPricing) {
+        billingInputCostPer1m = Number(actualCatalogPricing.provider_input_cost_per_1m);
+        billingOutputCostPer1m = Number(actualCatalogPricing.provider_output_cost_per_1m);
+      }
+    }
+
     const profitMarginPercent =
       runtimeCfg.openrouterProfitMarginPercent ?? DEFAULT_OPENROUTER_PROFIT_MARGIN_PERCENT;
     const billing = servedZeroApiCost
       ? { creditsUsed: minRequiredCredits, providerCostUsd: 0 }
       : calculateOpenRouterCredits({
           actualCostUsd: result.providerCostUsd,
-          providerInputCostPer1m: effectiveModel.providerInputCostPer1m,
-          providerOutputCostPer1m: effectiveModel.providerOutputCostPer1m,
+          providerInputCostPer1m: billingInputCostPer1m,
+          providerOutputCostPer1m: billingOutputCostPer1m,
           inputTokens: result.inputTokens,
           outputTokens: result.outputTokens,
           profitMarginPercent,
@@ -2281,7 +2318,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
       userId,
       conversationId,
       effectiveModel.id,
-      effectiveModel.providerSlug,
+      actualProviderSlug,
       parsed.data.mode,
       result.inputTokens,
       result.outputTokens,

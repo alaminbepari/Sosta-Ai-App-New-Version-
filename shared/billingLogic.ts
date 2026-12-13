@@ -1239,3 +1239,47 @@ export function formatUsdPrice(amountUsd: number): string {
   }
   return safe.toFixed(2);
 }
+
+const CANONICAL_PROVIDER_LABELS: Record<string, string> = {
+  freemodel: 'FreeModel (freemodel.in)',
+  openrouter: 'OpenRouter',
+  google: 'Google Gemini',
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  deepseek: 'DeepSeek',
+  xai: 'xAI (Grok)',
+  mistral: 'Mistral AI',
+  groq: 'Groq',
+  together: 'Together AI',
+  perplexity: 'Perplexity',
+  replicate: 'Replicate',
+  'smart-brain-cache': 'Smart Brain Cache ($0)',
+};
+
+export function formatApiProviderLabel(
+  providerSlug: string | null | undefined,
+  providerName?: string | null
+): string {
+  const normalizedSlug = String(providerSlug || '')
+    .trim()
+    .toLowerCase();
+  if (normalizedSlug === 'smart-brain-cache') {
+    return CANONICAL_PROVIDER_LABELS['smart-brain-cache'];
+  }
+  const cleanName = typeof providerName === 'string' ? providerName.trim() : '';
+  if (cleanName) {
+    return cleanName;
+  }
+  if (normalizedSlug && CANONICAL_PROVIDER_LABELS[normalizedSlug]) {
+    return CANONICAL_PROVIDER_LABELS[normalizedSlug];
+  }
+  if (!normalizedSlug) {
+    return 'Unknown Provider';
+  }
+  return normalizedSlug
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+

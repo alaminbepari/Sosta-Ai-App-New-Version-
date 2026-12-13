@@ -50,7 +50,7 @@ import {
   normalizeVisualBrowserConfig,
   type TrioAgentConfig,
 } from '../../shared/agentPipeline';
-import { isChatCapableModel } from '../../shared/billingLogic';
+import { formatApiProviderLabel, isChatCapableModel } from '../../shared/billingLogic';
 import {
   classifyModelProviderFamily,
   getModelAdminGroupIds,
@@ -182,21 +182,68 @@ adminRouter.get('/overview', (_req, res) => {
     )
     .all();
 
-  const modelBreakdown = db
+  const rawModelBreakdown = db
     .prepare(
       `SELECT u.model_id,
               COALESCE(m.display_name, u.model_id) as model_name,
               u.provider_slug,
+              p.name as provider_name,
               COUNT(*) as requests,
+              COALESCE(SUM(u.input_tokens + u.output_tokens), 0) as tokens,
               COALESCE(SUM(u.credits_used), 0) as credits,
               COALESCE(SUM(u.estimated_cost_usd), 0) as cost_usd,
               COALESCE(AVG(u.latency_ms), 0) as avg_latency_ms
        FROM usage_logs u
        LEFT JOIN ai_models m ON m.id = u.model_id
-       GROUP BY u.model_id
-       ORDER BY requests DESC`
+       LEFT JOIN ai_providers p ON p.slug = u.provider_slug
+       GROUP BY u.model_id, u.provider_slug
+       ORDER BY requests DESC, cost_usd DESC`
     )
-    .all();
+    .all() as Array<{
+    model_id: string;
+    model_name: string;
+    provider_slug: string;
+    provider_name: string | null;
+    requests: number;
+    tokens: number;
+    credits: number;
+    cost_usd: number;
+    avg_latency_ms: number;
+  }>;
+
+  const modelBreakdown = rawModelBreakdown.map((row) => ({
+    ...row,
+    provider_name: formatApiProviderLabel(row.provider_slug, row.provider_name),
+  }));
+
+  const rawProviderBreakdown = db
+    .prepare(
+      `SELECT u.provider_slug,
+              p.name as provider_name,
+              COUNT(*) as requests,
+              COALESCE(SUM(u.input_tokens + u.output_tokens), 0) as tokens,
+              COALESCE(SUM(u.credits_used), 0) as credits,
+              COALESCE(SUM(u.estimated_cost_usd), 0) as cost_usd,
+              COALESCE(AVG(u.latency_ms), 0) as avg_latency_ms
+       FROM usage_logs u
+       LEFT JOIN ai_providers p ON p.slug = u.provider_slug
+       GROUP BY u.provider_slug
+       ORDER BY cost_usd DESC, requests DESC`
+    )
+    .all() as Array<{
+    provider_slug: string;
+    provider_name: string | null;
+    requests: number;
+    tokens: number;
+    credits: number;
+    cost_usd: number;
+    avg_latency_ms: number;
+  }>;
+
+  const providerBreakdown = rawProviderBreakdown.map((row) => ({
+    ...row,
+    provider_name: formatApiProviderLabel(row.provider_slug, row.provider_name),
+  }));
 
   const netProfitEstimate = Number(
     (revenueStats.total_revenue_usd - revenueStats.total_refunded_usd - usageStats.total_provider_cost_usd).toFixed(2)
@@ -224,6 +271,7 @@ adminRouter.get('/overview', (_req, res) => {
       cachedEntries: cacheRow?.c ?? 0,
     },
     dailyUsage,
+    providerBreakdown,
     modelBreakdown,
   });
 });
@@ -2003,10 +2051,11 @@ adminRouter.get('/usage-logs', (req, res) => {
   const limit = Number.isFinite(rawLimit) ? Math.max(10, Math.min(500, rawLimit)) : 150;
 
   let sql = `
-    SELECT u.*, usr.email as user_email, m.display_name as model_name
+    SELECT u.*, usr.email as user_email, m.display_name as model_name, p.name as provider_name
     FROM usage_logs u
     JOIN users usr ON usr.id = u.user_id
     LEFT JOIN ai_models m ON m.id = u.model_id
+    LEFT JOIN ai_providers p ON p.slug = u.provider_slug
     WHERE 1=1
   `;
   const params: unknown[] = [];
@@ -2015,8 +2064,9 @@ adminRouter.get('/usage-logs', (req, res) => {
     params.push(statusFilter);
   }
   if (search) {
-    sql += ' AND (usr.email LIKE ? OR COALESCE(m.display_name, u.model_id) LIKE ? OR u.mode LIKE ?)';
-    params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+    sql +=
+      ' AND (usr.email LIKE ? OR COALESCE(m.display_name, u.model_id) LIKE ? OR u.mode LIKE ? OR u.provider_slug LIKE ? OR COALESCE(p.name, \'\') LIKE ?)';
+    params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
   }
   sql += ' ORDER BY u.created_at DESC LIMIT ?';
   params.push(limit);
@@ -2032,6 +2082,10 @@ adminRouter.get('/usage-logs', (req, res) => {
       modelId: String(r.model_id),
       modelName: String(r.model_name ?? r.model_id),
       providerSlug: String(r.provider_slug),
+      providerName: formatApiProviderLabel(
+        String(r.provider_slug || ''),
+        r.provider_name ? String(r.provider_name) : null
+      ),
       mode: String(r.mode),
       inputTokens: Number(r.input_tokens),
       outputTokens: Number(r.output_tokens),

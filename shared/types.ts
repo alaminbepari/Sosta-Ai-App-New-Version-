@@ -190,6 +190,7 @@ export interface UsageLogRecord {
   modelId: string;
   modelName?: string;
   providerSlug: string;
+  providerName?: string;
   mode: string;
   inputTokens: number;
   outputTokens: number;

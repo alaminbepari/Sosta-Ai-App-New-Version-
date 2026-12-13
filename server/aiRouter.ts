@@ -44,6 +44,8 @@ export interface StreamCompletionResult {
   inputTokens: number;
   outputTokens: number;
   providerCostUsd?: number;
+  actualProviderSlug?: ProviderSlug;
+  actualModelKey?: string;
 }
 
 const PROVIDER_ENV_ALIASES: Record<string, string[]> = {
@@ -524,7 +526,13 @@ async function streamGoogleGeminiOnce(
     outputTokens = estimateTokenCount(fullText);
   }
 
-  return { fullText, inputTokens, outputTokens };
+  return {
+    fullText,
+    inputTokens,
+    outputTokens,
+    actualProviderSlug: 'google',
+    actualModelKey: modelKey,
+  };
 }
 
 async function streamGoogleGemini(params: StreamCompletionParams): Promise<StreamCompletionResult> {
@@ -1035,11 +1043,19 @@ async function streamOpenAICompatible(
     outputTokens = estimateTokenCount(streamOut.fullText);
   }
 
+  const actualModelKey =
+    overrideModelKey ||
+    (params.providerSlug === 'freemodel'
+      ? mapModelKeyToFreeModel(params.modelKey)
+      : params.modelKey);
+
   return {
     fullText: streamOut.fullText,
     inputTokens,
     outputTokens,
     providerCostUsd: streamOut.providerCostUsd,
+    actualProviderSlug: params.providerSlug,
+    actualModelKey,
   };
 }
 
@@ -1159,7 +1175,13 @@ async function streamAnthropic(
     outputTokens = estimateTokenCount(fullText);
   }
 
-  return { fullText, inputTokens, outputTokens };
+  return {
+    fullText,
+    inputTokens,
+    outputTokens,
+    actualProviderSlug: 'anthropic',
+    actualModelKey: params.modelKey,
+  };
 }
 
 export async function routeStreamingCompletion(
@@ -2180,6 +2202,8 @@ export interface ToolTurnResult {
   inputTokens: number;
   outputTokens: number;
   providerCostUsd?: number;
+  actualProviderSlug?: ProviderSlug;
+  actualModelKey?: string;
 }
 
 const VALID_AGENT_TOOL_NAMES = new Set<AgentToolName>([
@@ -2534,6 +2558,12 @@ async function completeOpenAiWithTools(
   const toolCalls = nativeCalls.length > 0 ? nativeCalls : xmlParsed.toolCalls;
   const text = nativeCalls.length > 0 ? rawContent : xmlParsed.cleanText;
 
+  const actualToolModelKey =
+    overrideToolModelKey ||
+    (params.providerSlug === 'freemodel'
+      ? mapModelKeyToFreeModel(params.modelKey)
+      : params.modelKey);
+
   return {
     text,
     toolCalls,
@@ -2543,6 +2573,8 @@ async function completeOpenAiWithTools(
       typeof data.usage?.cost === 'number' && Number.isFinite(data.usage.cost)
         ? data.usage.cost
         : undefined,
+    actualProviderSlug: params.providerSlug,
+    actualModelKey: actualToolModelKey,
   };
 }
 
@@ -2676,6 +2708,8 @@ async function completeAnthropicWithTools(
     toolCalls,
     inputTokens: data.usage?.input_tokens ?? 0,
     outputTokens: data.usage?.output_tokens ?? estimateTokenCount(joined),
+    actualProviderSlug: 'anthropic',
+    actualModelKey: params.modelKey,
   };
 }
 
@@ -2799,6 +2833,8 @@ async function completeGeminiWithTools(params: ToolTurnParams): Promise<ToolTurn
         toolCalls: finalCalls,
         inputTokens: response.usageMetadata?.promptTokenCount ?? 0,
         outputTokens: response.usageMetadata?.candidatesTokenCount ?? estimateTokenCount(rawText),
+        actualProviderSlug: 'google',
+        actualModelKey: modelToTry,
       };
     } catch (err) {
       lastErr = err;

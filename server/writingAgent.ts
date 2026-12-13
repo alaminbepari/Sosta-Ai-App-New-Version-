@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { AgentStepEvent } from '../shared/agentPipeline';
 import { estimateProviderCostUsd } from '../shared/billingLogic';
-import type { AIModelRecord, AttachmentPayload } from '../shared/types';
+import type { AIModelRecord, AttachmentPayload, ProviderSlug } from '../shared/types';
 import { routeStreamingCompletion } from './aiRouter';
 import { runLiveWebSearch, runSafeFetchUrl } from './agentTools';
 
@@ -29,6 +29,8 @@ export interface RunWritingAgentResult {
   inputTokens: number;
   outputTokens: number;
   providerCostUsd: number;
+  actualProviderSlug?: ProviderSlug;
+  actualModelKey?: string;
   steps: AgentStepEvent[];
 }
 
@@ -194,6 +196,8 @@ export async function runWritingAgentPipeline(
     onChunk: () => {},
   });
 
+  let actualProviderSlug: ProviderSlug = draftRes.actualProviderSlug ?? params.model.providerSlug;
+  let actualModelKey: string | undefined = draftRes.actualModelKey;
   totalInputTokens += draftRes.inputTokens;
   totalOutputTokens += draftRes.outputTokens;
   totalCostUsd +=
@@ -259,6 +263,12 @@ export async function runWritingAgentPipeline(
         onChunk: () => {},
       });
 
+      if (polishRes.actualProviderSlug) {
+        actualProviderSlug = polishRes.actualProviderSlug;
+      }
+      if (polishRes.actualModelKey) {
+        actualModelKey = polishRes.actualModelKey;
+      }
       totalInputTokens += polishRes.inputTokens;
       totalOutputTokens += polishRes.outputTokens;
       totalCostUsd +=
@@ -312,6 +322,8 @@ export async function runWritingAgentPipeline(
     inputTokens: totalInputTokens,
     outputTokens: totalOutputTokens,
     providerCostUsd: Number(totalCostUsd.toFixed(6)),
+    actualProviderSlug,
+    actualModelKey,
     steps,
   };
 }

@@ -143,13 +143,17 @@ export function MobileSwipeDrawer({
   // Sync programmatic open / close transitions (menu button tap, backdrop tap, Escape, nav click)
   useEffect(() => {
     if (isDraggingRef.current) return;
-    clearTimers();
 
     if (open) {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
       // Immediately dismiss any active mobile keyboard (e.g. chat composer) when sidebar opens
       dismissKeyboardOutsideDrawer();
       setMounted(true);
     } else if (mounted) {
+      clearTimers();
       const panel = panelRef.current;
       const backdrop = backdropRef.current;
       if (panel) {

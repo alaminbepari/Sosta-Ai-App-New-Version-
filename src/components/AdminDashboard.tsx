@@ -1,11 +1,8 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
-import {
-  NATIVE_SPRING,
-  drawerSlideVariants,
-  modalBackdropVariants,
-} from '../lib/motionConfig';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { motion } from 'motion/react';
+import { NATIVE_SPRING } from '../lib/motionConfig';
 import { CustomSelectDropdown } from './CustomSelectDropdown';
+import { MobileSwipeDrawer } from './MobileSwipeDrawer';
 import { AdminModelsCatalog } from './AdminModelsCatalog';
 import { AdminModelHub } from './AdminModelHub';
 import { AdminTrioAgentPanel } from './AdminTrioAgentPanel';
@@ -113,6 +110,7 @@ import {
   DEFAULT_PROMO_CAMPAIGN,
   calculatePlanEffectivePricing,
   escapeCsvCell,
+  formatApiProviderLabel,
   formatUsdPrice,
   isChatCapableModel,
   isPromoCampaignActive,
@@ -203,6 +201,7 @@ export function AdminDashboard({
 }: AdminDashboardProps) {
   const [tab, setTab] = useState<AdminTab>('overview');
   const [mobileOpen, setMobileOpen] = useState(false);
+  const adminRootRef = useRef<HTMLDivElement | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -213,6 +212,9 @@ export function AdminDashboard({
   >(null);
   const [dailyUsage, setDailyUsage] = useState<
     Awaited<ReturnType<typeof api.adminOverview>>['dailyUsage']
+  >([]);
+  const [providerBreakdown, setProviderBreakdown] = useState<
+    NonNullable<Awaited<ReturnType<typeof api.adminOverview>>['providerBreakdown']>
   >([]);
   const [modelBreakdown, setModelBreakdown] = useState<
     Awaited<ReturnType<typeof api.adminOverview>>['modelBreakdown']
@@ -370,6 +372,7 @@ export function AdminDashboard({
         setKpis(res.kpis);
         setSmartBrainStats(res.smartBrainStats ?? null);
         setDailyUsage(res.dailyUsage);
+        setProviderBreakdown(res.providerBreakdown ?? []);
         setModelBreakdown(res.modelBreakdown);
         setSettings(sRes.settings);
       } else if (tab === 'users') {
@@ -1316,36 +1319,19 @@ export function AdminDashboard({
   );
 
   return (
-    <div className="h-screen flex overflow-hidden bg-[#F8F9FC] dark:bg-[#090B10] text-slate-900 dark:text-slate-100">
+    <div
+      ref={adminRootRef}
+      className="h-screen flex overflow-hidden bg-[#F8F9FC] dark:bg-[#090B10] text-slate-900 dark:text-slate-100"
+    >
       <aside className="hidden lg:block w-[256px] shrink-0 h-full">{renderSidebar('desktop')}</aside>
 
-      <AnimatePresence>
-        {mobileOpen && (
-          <div className="fixed inset-0 z-50 lg:hidden flex">
-            <motion.button
-              key="admin-drawer-backdrop"
-              type="button"
-              aria-label="Close admin sidebar"
-              variants={modalBackdropVariants}
-              initial="initial"
-              animate="animate"
-              exit="exit"
-              onClick={() => setMobileOpen(false)}
-              className="absolute inset-0 bg-black/50 backdrop-blur-[1px]"
-            />
-            <motion.div
-              key="admin-drawer-panel"
-              variants={drawerSlideVariants}
-              initial="initial"
-              animate="animate"
-              exit="exit"
-              className="relative z-10 w-[264px] max-w-[80vw] h-full shadow-2xl"
-            >
-              {renderSidebar('mobile')}
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+      <MobileSwipeDrawer
+        open={mobileOpen}
+        onOpenChange={setMobileOpen}
+        containerRef={adminRootRef}
+      >
+        {renderSidebar('mobile')}
+      </MobileSwipeDrawer>
 
       <div className="flex-1 flex flex-col min-w-0 h-full">
         <header className="shrink-0 h-14 px-5 border-b border-slate-200 dark:border-[#1B2030] bg-white dark:bg-[#0D1018] flex items-center justify-between gap-4">
@@ -1570,19 +1556,113 @@ export function AdminDashboard({
                   )}
                 </div>
 
+                {/* API Provider Credit & Cost Breakdown */}
+                <div
+                  data-testid="admin-provider-cost-breakdown"
+                  className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] overflow-hidden"
+                >
+                  <div className="px-5 py-4 border-b border-slate-200 dark:border-[#1B2030]">
+                    <h2 className="font-display text-sm font-semibold text-slate-950 dark:text-white">
+                      API Provider Credit &amp; Cost Breakdown
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                      Exact spend &amp; request volume grouped by the actual API provider key that fulfilled each request.
+                    </p>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-sm">
+                      <thead>
+                        <tr className="border-b border-slate-200 dark:border-[#1B2030] text-xs text-slate-500">
+                          <th className="py-3 px-4">API Provider</th>
+                          <th className="py-3 px-4 text-right">Requests</th>
+                          <th className="py-3 px-4 text-right">Tokens</th>
+                          <th className="py-3 px-4 text-right">Credits</th>
+                          <th className="py-3 px-4 text-right">Est. API Cost</th>
+                          <th className="py-3 px-4 text-right">Avg Latency</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200/60 dark:divide-[#1B2030]">
+                        {providerBreakdown.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="py-8 px-4 text-center text-xs text-slate-500">
+                              No provider usage recorded yet. Real per-provider API spend will appear here automatically.
+                            </td>
+                          </tr>
+                        ) : (
+                          providerBreakdown.map((p) => {
+                            const totalReqs = providerBreakdown.reduce((acc, item) => acc + item.requests, 0);
+                            const sharePct = totalReqs > 0 ? Math.round((p.requests / totalReqs) * 100) : 0;
+                            const label = formatApiProviderLabel(p.provider_slug, p.provider_name);
+                            return (
+                              <tr key={p.provider_slug} data-testid={`provider-cost-row-${p.provider_slug}`}>
+                                <td className="py-3 px-4 whitespace-nowrap">
+                                  <div className="flex items-center gap-2">
+                                    <span
+                                      className={`w-2 h-2 rounded-full shrink-0 ${
+                                        p.provider_slug === 'freemodel'
+                                          ? 'bg-emerald-500'
+                                          : p.provider_slug === 'openrouter'
+                                          ? 'bg-indigo-500'
+                                          : p.provider_slug === 'google'
+                                          ? 'bg-sky-500'
+                                          : p.provider_slug === 'openai'
+                                          ? 'bg-teal-500'
+                                          : p.provider_slug === 'anthropic'
+                                          ? 'bg-amber-500'
+                                          : p.provider_slug === 'smart-brain-cache'
+                                          ? 'bg-violet-500'
+                                          : 'bg-slate-400'
+                                      }`}
+                                      aria-hidden="true"
+                                    />
+                                    <span className="font-medium text-slate-900 dark:text-slate-100">
+                                      {label}
+                                    </span>
+                                    <span className="text-[11px] font-mono text-slate-400">
+                                      ({sharePct}%)
+                                    </span>
+                                  </div>
+                                </td>
+                                <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                                  {p.requests.toLocaleString()}
+                                </td>
+                                <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                                  {Number(p.tokens || 0).toLocaleString()}
+                                </td>
+                                <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                                  {p.credits.toLocaleString()}
+                                </td>
+                                <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                                  ${Number(p.cost_usd).toFixed(4)}
+                                </td>
+                                <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                                  {Math.round(p.avg_latency_ms)} ms
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
                 {/* Model Performance Breakdown */}
                 <div className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] overflow-hidden">
                   <div className="px-5 py-4 border-b border-slate-200 dark:border-[#1B2030]">
                     <h2 className="font-display text-sm font-semibold text-slate-950 dark:text-white">
                       Model Performance &amp; Cost Breakdown
                     </h2>
+                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                      Separated by actual fulfilling API provider so multi-provider usage stays clear.
+                    </p>
                   </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-sm">
                       <thead>
                         <tr className="border-b border-slate-200 dark:border-[#1B2030] text-xs text-slate-500">
                           <th className="py-3 px-4">Model</th>
-                          <th className="py-3 px-4">Provider</th>
+                          <th className="py-3 px-4">API Provider</th>
                           <th className="py-3 px-4 text-right">Requests</th>
                           <th className="py-3 px-4 text-right">Credits</th>
                           <th className="py-3 px-4 text-right">Est. API Cost</th>
@@ -1598,31 +1678,23 @@ export function AdminDashboard({
                           </tr>
                         ) : (
                           modelBreakdown.map((m) => (
-                            <tr key={m.model_id}>
-                              <td className="py-3 px-4 font-medium text-slate-900 dark:text-slate-100">
+                            <tr key={`${m.model_id}-${m.provider_slug}`}>
+                              <td className="py-3 px-4 font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
                                 {m.model_name}
                               </td>
-                              <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300">
-                                {m.provider_slug === 'openrouter'
-                                  ? 'OpenRouter'
-                                  : m.provider_slug === 'openai'
-                                  ? 'OpenAI'
-                                  : m.provider_slug === 'deepseek'
-                                  ? 'DeepSeek'
-                                  : m.provider_slug === 'anthropic'
-                                  ? 'Anthropic'
-                                  : 'Google Gemini'}
+                              <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                                {formatApiProviderLabel(m.provider_slug, m.provider_name)}
                               </td>
-                              <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">
+                              <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap">
                                 {m.requests}
                               </td>
-                              <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">
+                              <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap">
                                 {m.credits}
                               </td>
-                              <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">
+                              <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap">
                                 ${Number(m.cost_usd).toFixed(4)}
                               </td>
-                              <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">
+                              <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap">
                                 {Math.round(m.avg_latency_ms)} ms
                               </td>
                             </tr>
@@ -4942,11 +5014,12 @@ export function AdminDashboard({
                       onClick={() =>
                         downloadCsv(
                           'sostaai-usage-logs.csv',
-                          ['Timestamp', 'User', 'Model', 'Mode', 'Status', 'Input Tokens', 'Output Tokens', 'Credits', 'Est. Cost USD', 'Latency ms', 'Error'],
+                          ['Timestamp', 'User', 'Model', 'API Provider', 'Mode', 'Status', 'Input Tokens', 'Output Tokens', 'Credits', 'Est. Cost USD', 'Latency ms', 'Error'],
                           usageLogs.map((l) => [
                             l.createdAt,
                             l.userEmail || '',
                             l.modelName || '',
+                            formatApiProviderLabel(l.providerSlug, l.providerName),
                             l.mode,
                             l.status,
                             l.inputTokens,
@@ -4979,6 +5052,7 @@ export function AdminDashboard({
                           <th className="py-3 px-4">Timestamp</th>
                           <th className="py-3 px-4">User</th>
                           <th className="py-3 px-4">Model</th>
+                          <th className="py-3 px-4">API Provider</th>
                           <th className="py-3 px-4">Status</th>
                           <th className="py-3 px-4 text-right">Tokens</th>
                           <th className="py-3 px-4 text-right">Credits</th>
@@ -4989,7 +5063,7 @@ export function AdminDashboard({
                       <tbody className="divide-y divide-slate-200/60 dark:divide-[#1B2030]">
                         {usageLogs.length === 0 ? (
                           <tr>
-                            <td colSpan={8} className="py-8 px-4 text-center text-xs text-slate-500">
+                            <td colSpan={9} className="py-8 px-4 text-center text-xs text-slate-500">
                               No AI requests match this filter yet.
                             </td>
                           </tr>
@@ -4999,8 +5073,11 @@ export function AdminDashboard({
                               <td className="py-3 px-4 font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap">
                                 {new Date(l.createdAt).toLocaleString()}
                               </td>
-                              <td className="py-3 px-4 text-xs font-mono">{l.userEmail}</td>
-                              <td className="py-3 px-4 text-xs font-medium">{l.modelName}</td>
+                              <td className="py-3 px-4 text-xs font-mono whitespace-nowrap">{l.userEmail}</td>
+                              <td className="py-3 px-4 text-xs font-medium whitespace-nowrap">{l.modelName}</td>
+                              <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                                {formatApiProviderLabel(l.providerSlug, l.providerName)}
+                              </td>
                               <td className="py-3 px-4 text-xs">
                                 <span
                                   className={
@@ -5018,16 +5095,16 @@ export function AdminDashboard({
                                   </p>
                                 )}
                               </td>
-                              <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">
+                              <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap">
                                 {(l.inputTokens + l.outputTokens).toLocaleString()}
                               </td>
-                              <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">
+                              <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap">
                                 {l.creditsUsed}
                               </td>
-                              <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">
+                              <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap">
                                 ${l.estimatedCostUsd.toFixed(5)}
                               </td>
-                              <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">
+                              <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap">
                                 {l.latencyMs} ms
                               </td>
                             </tr>

@@ -24,6 +24,7 @@ import {
   type ProviderFamilyVisibilityMap,
 } from '../lib/providerFamilyUtils';
 import { processLogoImageFile } from '../lib/logoUploadUtils';
+import { formatApiProviderLabel } from '../../shared/billingLogic';
 import { ProviderBrandLogo } from './ProviderBrandLogo';
 
 interface AdminModelsCatalogProps {
@@ -354,7 +355,7 @@ export function AdminModelsCatalog({
         </div>
       ) : (
         /* Separate Provider-Grouped Sections */
-        <div className="space-y-5">
+        <div className="space-y-4">
           {visibleSections.map((section) => {
             const isFamily = section.isChatProviderFamily;
             const familyId = isFamily ? (section.id as AIProviderFamilyId) : null;
@@ -362,6 +363,7 @@ export function AdminModelsCatalog({
             const isBusyFamily = togglingFamilyId === section.id;
             const isEditingBrand = Boolean(familyId && editingBrandFamilyId === familyId);
             const defaultMeta = familyId ? getDefaultProviderFamilyMeta(familyId) : null;
+            const hasMoreThanThree = section.models.length > 3;
 
             const liveForUsersCount = providerEnabled
               ? section.models.filter((m) => m.isActive && m.providerActive).length
@@ -374,7 +376,7 @@ export function AdminModelsCatalog({
                 className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] overflow-hidden"
               >
                 {/* Provider Group Header */}
-                <div className="px-5 py-4 border-b border-slate-200 dark:border-[#1B2030] flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/60 dark:bg-[#0D111A]">
+                <div className="px-4 sm:px-5 py-3 sm:py-3.5 border-b border-slate-200 dark:border-[#1B2030] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-slate-50/60 dark:bg-[#0D111A]">
                   <div className="flex items-center gap-3 min-w-0">
                     <span className="w-9 h-9 rounded-xl bg-white dark:bg-[#161C2C] border border-slate-200 dark:border-[#242B3E] flex items-center justify-center shrink-0 overflow-hidden">
                       {familyId ? (
@@ -747,166 +749,177 @@ export function AdminModelsCatalog({
                   </div>
                 )}
 
-                {/* Models Table for This Provider */}
+                {/* Compact Models Table for This Provider (3 visible, rest smoothly scrollable) */}
                 {section.models.length === 0 ? (
-                  <div className="px-5 py-6 text-xs text-slate-500 dark:text-slate-400">
+                  <div className="px-5 py-5 text-xs text-slate-500 dark:text-slate-400">
                     No models configured under {section.label} yet. Click &ldquo;Add AI Model&rdquo;
                     above to register one.
                   </div>
                 ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-sm">
-                      <thead>
-                        <tr className="border-b border-slate-200/80 dark:border-[#1B2030] text-xs text-slate-500 dark:text-slate-400">
-                          <th className="py-2.5 px-5 font-medium">Model</th>
-                          <th className="py-2.5 px-4 font-medium">API Route</th>
-                          <th className="py-2.5 px-4 text-right font-medium">API Cost</th>
-                          <th className="py-2.5 px-4 text-right font-medium">Min Tier</th>
-                          <th className="py-2.5 px-4 text-right font-medium">User Visibility</th>
-                          <th className="py-2.5 px-5 text-right font-medium">Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200/60 dark:divide-[#1B2030]">
-                        {section.models.map((m) => {
-                          const isBusyModel = togglingModelId === m.id;
-                          const effectivelyLive = providerEnabled && m.isActive && m.providerActive;
-                          const isImageOnly =
-                            m.capabilities.includes('image') && !m.capabilities.includes('chat');
-                          const isVideoOnly =
-                            m.capabilities.includes('video') && !m.capabilities.includes('chat');
-                          const avgPer1m =
-                            (Math.max(0, m.providerInputCostPer1m) +
-                              Math.max(0, m.providerOutputCostPer1m)) /
-                            2;
-                          const rowFamily =
-                            familyId || classifyModelProviderFamily(m) || 'chatgpt';
+                  <>
+                    <div
+                      data-testid={`provider-models-scroll-${section.id}`}
+                      className={`overflow-x-auto overscroll-contain ${
+                        hasMoreThanThree ? 'max-h-[234px] overflow-y-auto' : ''
+                      }`}
+                    >
+                      <table className="w-full text-left text-xs sm:text-sm">
+                        <thead className="sticky top-0 z-10 bg-slate-50/95 dark:bg-[#0D111A]/95 backdrop-blur-xs">
+                          <tr className="border-b border-slate-200/80 dark:border-[#1B2030] text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+                            <th className="py-2 px-4 sm:px-5 font-medium whitespace-nowrap">Model</th>
+                            <th className="py-2 px-3 font-medium whitespace-nowrap">API Route</th>
+                            <th className="py-2 px-3 text-right font-medium whitespace-nowrap">API Cost</th>
+                            <th className="py-2 px-3 text-right font-medium whitespace-nowrap">Min Tier</th>
+                            <th className="py-2 px-3 text-right font-medium whitespace-nowrap">Visibility</th>
+                            <th className="py-2 px-4 sm:px-5 text-right font-medium whitespace-nowrap">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200/60 dark:divide-[#1B2030]">
+                          {section.models.map((m) => {
+                            const isBusyModel = togglingModelId === m.id;
+                            const effectivelyLive = providerEnabled && m.isActive && m.providerActive;
+                            const isImageOnly =
+                              m.capabilities.includes('image') && !m.capabilities.includes('chat');
+                            const isVideoOnly =
+                              m.capabilities.includes('video') && !m.capabilities.includes('chat');
+                            const avgPer1m =
+                              (Math.max(0, m.providerInputCostPer1m) +
+                                Math.max(0, m.providerOutputCostPer1m)) /
+                              2;
+                            const rowFamily =
+                              familyId || classifyModelProviderFamily(m) || 'chatgpt';
 
-                          return (
-                            <tr
-                              key={m.id}
-                              data-testid={`admin-model-row-${m.id}`}
-                              className={`transition-colors hover:bg-slate-50/70 dark:hover:bg-[#141926]/60 ${
-                                !providerEnabled || !m.isActive ? 'opacity-65' : ''
-                              }`}
-                            >
-                              <td className="py-3 px-5">
-                                <div className="flex items-start gap-2.5">
-                                  <span className="mt-0.5 w-6 h-6 rounded-md bg-slate-100 dark:bg-[#161C2C] border border-slate-200 dark:border-[#242B3E] flex items-center justify-center shrink-0 overflow-hidden">
-                                    <ProviderBrandLogo
-                                      family={rowFamily}
-                                      logoUrl={m.logoUrl}
-                                      brandingOverride={providerFamilyBranding[rowFamily]}
-                                      size="sm"
-                                    />
-                                  </span>
-                                  <div className="min-w-0">
-                                    <p className="font-medium text-slate-900 dark:text-white leading-snug">
-                                      {m.displayName}
-                                    </p>
-                                    {m.description && (
-                                      <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 line-clamp-1 max-w-md">
-                                        {m.description}
+                            return (
+                              <tr
+                                key={m.id}
+                                data-testid={`admin-model-row-${m.id}`}
+                                className={`transition-colors hover:bg-slate-50/70 dark:hover:bg-[#141926]/60 ${
+                                  !providerEnabled || !m.isActive ? 'opacity-65' : ''
+                                }`}
+                              >
+                                <td className="py-2 px-4 sm:px-5 max-w-[220px] sm:max-w-[290px]">
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <span className="w-6 h-6 rounded-md bg-slate-100 dark:bg-[#161C2C] border border-slate-200 dark:border-[#242B3E] flex items-center justify-center shrink-0 overflow-hidden">
+                                      <ProviderBrandLogo
+                                        family={rowFamily}
+                                        logoUrl={m.logoUrl}
+                                        brandingOverride={providerFamilyBranding[rowFamily]}
+                                        size="sm"
+                                      />
+                                    </span>
+                                    <div className="min-w-0 flex-1">
+                                      <p
+                                        className="text-xs sm:text-[13px] font-medium text-slate-900 dark:text-white leading-tight truncate"
+                                        title={m.displayName}
+                                      >
+                                        {m.displayName}
                                       </p>
-                                    )}
-                                    <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
-                                      {m.modelKey} · {m.capabilities.join(', ')}
-                                    </p>
-                                    {!m.providerActive && (
-                                      <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-0.5">
-                                        Backend route &ldquo;{m.providerName}&rdquo; is disabled in
-                                        AI Providers tab
+                                      <p
+                                        className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5 truncate"
+                                        title={`${m.modelKey} · ${m.capabilities.join(', ')}${m.description ? ` — ${m.description}` : ''}`}
+                                      >
+                                        {m.modelKey}
+                                        {!m.providerActive && (
+                                          <span className="ml-1.5 font-sans text-amber-600 dark:text-amber-400">
+                                            · Route off
+                                          </span>
+                                        )}
                                       </p>
-                                    )}
-                                  </div>
-                                </div>
-                              </td>
-                              <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                                {m.providerName}
-                              </td>
-                              <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-200">
-                                {isImageOnly || isVideoOnly ? (
-                                  <span>
-                                    ${m.providerOutputCostPer1m.toFixed(2)} /{' '}
-                                    {isVideoOnly ? 'clip' : 'image'}
-                                  </span>
-                                ) : (
-                                  <div>
-                                    <div>
-                                      ${m.providerInputCostPer1m} / ${m.providerOutputCostPer1m} per
-                                      1M
-                                    </div>
-                                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                      Avg ${Number(avgPer1m.toFixed(3))} / 1M
                                     </div>
                                   </div>
-                                )}
-                              </td>
-                              <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-200">
-                                {m.minPlanTier === 0 ? 'Free (0)' : `Tier ${m.minPlanTier}`}
-                              </td>
-                              <td className="py-3 px-4 text-right whitespace-nowrap">
-                                <div className="inline-flex items-center justify-end gap-2">
-                                  <span
-                                    className={`text-xs font-medium ${
-                                      effectivelyLive
-                                        ? 'text-emerald-700 dark:text-emerald-400'
-                                        : 'text-slate-500 dark:text-slate-400'
-                                    }`}
-                                  >
-                                    {!providerEnabled
-                                      ? 'Provider off'
-                                      : m.isActive
-                                        ? 'Enabled'
-                                        : 'Disabled'}
-                                  </span>
+                                </td>
+                                <td className="py-2 px-3 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                                  {formatApiProviderLabel(m.providerSlug, m.providerName)}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono text-[11px] sm:text-xs tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-200">
+                                  {isImageOnly || isVideoOnly ? (
+                                    <span>
+                                      ${m.providerOutputCostPer1m.toFixed(2)} /{' '}
+                                      {isVideoOnly ? 'clip' : 'img'}
+                                    </span>
+                                  ) : (
+                                    <span title={`Avg $${Number(avgPer1m.toFixed(3))} / 1M tokens`}>
+                                      ${m.providerInputCostPer1m} / ${m.providerOutputCostPer1m}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono text-[11px] sm:text-xs tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-200">
+                                  {m.minPlanTier === 0 ? 'Free' : `Tier ${m.minPlanTier}`}
+                                </td>
+                                <td className="py-2 px-3 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center justify-end gap-1.5">
+                                    <span
+                                      className={`text-[11px] font-medium ${
+                                        effectivelyLive
+                                          ? 'text-emerald-700 dark:text-emerald-400'
+                                          : 'text-slate-500 dark:text-slate-400'
+                                      }`}
+                                    >
+                                      {!providerEnabled
+                                        ? 'Off'
+                                        : m.isActive
+                                          ? 'On'
+                                          : 'Off'}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      role="switch"
+                                      aria-checked={m.isActive}
+                                      aria-label={`Enable or disable ${m.displayName}`}
+                                      data-testid={`model-toggle-${m.id}`}
+                                      disabled={isBusyModel}
+                                      onClick={() => onToggleModel(m)}
+                                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4F6BFF] disabled:opacity-50 ${
+                                        m.isActive
+                                          ? 'bg-emerald-600 dark:bg-emerald-500'
+                                          : 'bg-slate-300 dark:bg-[#2A3248]'
+                                      }`}
+                                    >
+                                      <span
+                                        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform duration-200 ${
+                                          m.isActive ? 'translate-x-4.5' : 'translate-x-1'
+                                        }`}
+                                      />
+                                    </button>
+                                  </div>
+                                </td>
+                                <td className="py-2 px-4 sm:px-5 text-right space-x-1 whitespace-nowrap">
                                   <button
                                     type="button"
-                                    role="switch"
-                                    aria-checked={m.isActive}
-                                    aria-label={`Enable or disable ${m.displayName}`}
-                                    data-testid={`model-toggle-${m.id}`}
-                                    disabled={isBusyModel}
-                                    onClick={() => onToggleModel(m)}
-                                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4F6BFF] disabled:opacity-50 ${
-                                      m.isActive
-                                        ? 'bg-emerald-600 dark:bg-emerald-500'
-                                        : 'bg-slate-300 dark:bg-[#2A3248]'
-                                    }`}
+                                    onClick={() => onEditModel(m)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-300 dark:border-[#242B3E] text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#171C2C] cursor-pointer"
                                   >
-                                    <span
-                                      className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform duration-200 ${
-                                        m.isActive ? 'translate-x-4.5' : 'translate-x-1'
-                                      }`}
-                                    />
+                                    <Pencil className="w-3 h-3" />
+                                    <span>Edit</span>
                                   </button>
-                                </div>
-                              </td>
-                              <td className="py-3 px-5 text-right space-x-1.5 whitespace-nowrap">
-                                <button
-                                  type="button"
-                                  onClick={() => onEditModel(m)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-[#242B3E] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#171C2C] cursor-pointer"
-                                >
-                                  <Pencil className="w-3 h-3" />
-                                  <span>Edit</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onDeleteModel(m)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-red-200 dark:border-red-500/30 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 cursor-pointer"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                  <span>
-                                    {confirmDeleteModelId === m.id ? 'Confirm' : 'Delete'}
-                                  </span>
-                                </button>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => onDeleteModel(m)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-red-200 dark:border-red-500/30 text-[11px] font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    <span>
+                                      {confirmDeleteModelId === m.id ? 'Confirm' : 'Delete'}
+                                    </span>
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    {hasMoreThanThree && (
+                      <div className="px-4 sm:px-5 py-1.5 border-t border-slate-200/70 dark:border-[#1B2030] bg-slate-50/70 dark:bg-[#0D111A]/80 flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                        <span>
+                          3 visible · Scroll list to see all {section.models.length} models
+                        </span>
+                        <span className="font-mono tabular-nums">
+                          {section.activeCount}/{section.models.length} active
+                        </span>
+                      </div>
+                    )}
+                  </>
                 )}
               </section>
             );

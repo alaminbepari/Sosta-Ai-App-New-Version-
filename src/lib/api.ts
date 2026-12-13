@@ -766,11 +766,22 @@ export const api = {
         tokens: number;
         cost_usd: number;
       }>;
+      providerBreakdown?: Array<{
+        provider_slug: string;
+        provider_name: string;
+        requests: number;
+        tokens: number;
+        credits: number;
+        cost_usd: number;
+        avg_latency_ms: number;
+      }>;
       modelBreakdown: Array<{
         model_id: string;
         model_name: string;
         provider_slug: string;
+        provider_name?: string;
         requests: number;
+        tokens?: number;
         credits: number;
         cost_usd: number;
         avg_latency_ms: number;

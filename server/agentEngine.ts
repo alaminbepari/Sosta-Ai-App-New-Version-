@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { AgentStepEvent, AgentToolName } from '../shared/agentPipeline';
 import { estimateProviderCostUsd } from '../shared/billingLogic';
-import type { AIModelRecord, AttachmentPayload, WorkspaceMode } from '../shared/types';
+import type { AIModelRecord, AttachmentPayload, ProviderSlug, WorkspaceMode } from '../shared/types';
 import {
   completeTurnWithTools,
   routeStreamingCompletion,
@@ -53,6 +53,8 @@ export interface RunAgenticLoopResult {
   inputTokens: number;
   outputTokens: number;
   providerCostUsd: number;
+  actualProviderSlug?: ProviderSlug;
+  actualModelKey?: string;
   steps: AgentStepEvent[];
   previewSessionId?: string;
 }
@@ -346,6 +348,8 @@ export async function runAgenticLoop(
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
   let totalProviderCostUsd = 0;
+  let actualProviderSlug: ProviderSlug = params.model.providerSlug;
+  let actualModelKey: string | undefined;
   let workspaceMutated = false;
 
   const planStepId = `step-plan-${crypto.randomUUID().slice(0, 8)}`;
@@ -419,6 +423,12 @@ export async function runAgenticLoop(
 
     totalInputTokens += turnRes.inputTokens;
     totalOutputTokens += turnRes.outputTokens;
+    if (turnRes.actualProviderSlug) {
+      actualProviderSlug = turnRes.actualProviderSlug;
+    }
+    if (turnRes.actualModelKey) {
+      actualModelKey = turnRes.actualModelKey;
+    }
     totalProviderCostUsd +=
       typeof turnRes.providerCostUsd === 'number' && turnRes.providerCostUsd > 0
         ? turnRes.providerCostUsd
@@ -754,6 +764,12 @@ export async function runAgenticLoop(
     });
     totalInputTokens += finalSummary.inputTokens;
     totalOutputTokens += finalSummary.outputTokens;
+    if (finalSummary.actualProviderSlug) {
+      actualProviderSlug = finalSummary.actualProviderSlug;
+    }
+    if (finalSummary.actualModelKey) {
+      actualModelKey = finalSummary.actualModelKey;
+    }
     finalAnswerProse = finalSummary.fullText.trim();
   }
 
@@ -798,6 +814,8 @@ export async function runAgenticLoop(
     inputTokens: totalInputTokens,
     outputTokens: totalOutputTokens,
     providerCostUsd: Number(totalProviderCostUsd.toFixed(6)),
+    actualProviderSlug,
+    actualModelKey,
     steps,
     previewSessionId: workspace.lastPreviewSessionId,
   };
