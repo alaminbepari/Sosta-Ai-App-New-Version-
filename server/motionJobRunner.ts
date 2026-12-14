@@ -236,8 +236,12 @@ async function executeMotionVideoJob(jobId: string): Promise<void> {
 
     const aspectRatio: ClaudeMotionAspectRatio =
       row.aspect_ratio === '16:9' || row.aspect_ratio === '1:1' ? row.aspect_ratio : '9:16';
-    const effectivePrompt = row.continuity_context
-      ? `${row.prompt}\n${row.continuity_context}`
+    const rawContinuity = row.continuity_context || '';
+    const refMatch = rawContinuity.match(/\[REF_URL:([^\]]+)\]/);
+    const referenceUrl = refMatch?.[1]?.trim() || undefined;
+    const cleanContinuity = rawContinuity.replace(/\[REF_URL:[^\]]+\]/g, '').trim();
+    const effectivePrompt = cleanContinuity
+      ? `${row.prompt}\n${cleanContinuity}`
       : row.prompt;
 
     // ─── Stage 1: Autonomous Story & Scene Direction (GPT / Story AI) ───
@@ -254,6 +258,7 @@ async function executeMotionVideoJob(jobId: string): Promise<void> {
         prompt: effectivePrompt,
         aspectRatio,
         style: 'auto',
+        referenceUrl,
         modelId: row.story_model_id || 'auto',
         signal: controller.signal,
       });
@@ -270,6 +275,7 @@ async function executeMotionVideoJob(jobId: string): Promise<void> {
           prompt: effectivePrompt,
           aspectRatio,
           style: 'auto',
+          referenceUrl,
           modelId: 'auto',
           signal: controller.signal,
         });
@@ -356,6 +362,7 @@ async function executeMotionVideoJob(jobId: string): Promise<void> {
         aspectRatio,
         style: 'auto',
         directorPlan,
+        referenceUrl,
         modelId: row.animation_model_id || 'auto',
         signal: controller.signal,
       });
@@ -374,6 +381,7 @@ async function executeMotionVideoJob(jobId: string): Promise<void> {
           aspectRatio,
           style: 'auto',
           directorPlan,
+          referenceUrl,
           modelId: 'auto',
           signal: controller.signal,
         });

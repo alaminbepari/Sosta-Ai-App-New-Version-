@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Player, type PlayerRef } from '@remotion/player';
 import {
   Download,
@@ -191,7 +191,7 @@ export const RemotionVideoCard: React.FC<RemotionVideoCardProps> = ({
     setExportNote('Rendering Remotion frames to MP4...');
     try {
       playerRef.current?.pause();
-      const exportFps = Math.min(24, fps);
+      const exportFps = 60;
       const res = await exportMotionVideoToFile({
         title: plan.title || 'remotion-motion-video',
         width: dims.width,

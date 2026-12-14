@@ -5910,7 +5910,7 @@ workspaceRouter.post('/motion-video/claude-director/plan', requireAuth, aiRateLi
 workspaceRouter.post('/motion-video/claude-artifact/generate', requireAuth, aiRateLimit, async (req, res) => {
   if (enforceMaintenanceGate(req, res)) return;
   const script = typeof req.body?.script === 'string' ? req.body.script.trim() : '';
-  const durationInSeconds = Math.max(4, Math.min(180, Number(req.body?.durationInSeconds) || 10));
+  const durationInSeconds = Math.max(4, Math.min(600, Number(req.body?.durationInSeconds) || 10));
   const aspectRatio =
     req.body?.aspectRatio === '16:9' || req.body?.aspectRatio === '1:1' ? req.body.aspectRatio : '9:16';
   const style = typeof req.body?.style === 'string' ? req.body.style : 'auto';
@@ -6064,6 +6064,7 @@ const createMotionVideoJobSchema = z.object({
   storyModelId: z.string().trim().max(120).optional().default('auto'),
   animationModelId: z.string().trim().max(120).optional().default('auto'),
   continuityContext: z.string().trim().max(600).optional(),
+  referenceUrl: z.string().trim().max(600).optional(),
 });
 
 workspaceRouter.post('/motion-video/jobs', requireAuth, aiRateLimit, (req, res) => {
@@ -6099,6 +6100,11 @@ workspaceRouter.post('/motion-video/jobs', requireAuth, aiRateLimit, (req, res) 
   }
 
   try {
+    const refTag = parsed.data.referenceUrl?.trim()
+      ? `[REF_URL:${parsed.data.referenceUrl.trim()}]`
+      : '';
+    const combinedContinuity =
+      [parsed.data.continuityContext?.trim(), refTag].filter(Boolean).join('\n') || undefined;
     const job = enqueueMotionVideoJob({
       userId: req.authUser!.id,
       sessionId: parsed.data.sessionId,
@@ -6106,7 +6112,7 @@ workspaceRouter.post('/motion-video/jobs', requireAuth, aiRateLimit, (req, res) 
       aspectRatio: parsed.data.aspectRatio,
       storyModelId: safeStoryModelId,
       animationModelId: safeAnimationModelId,
-      continuityContext: parsed.data.continuityContext,
+      continuityContext: combinedContinuity,
     });
     res.status(202).json({ job });
   } catch (err) {

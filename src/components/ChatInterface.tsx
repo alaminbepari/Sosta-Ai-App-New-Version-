@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
+﻿import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   canvasSplitVariants,
@@ -30,6 +30,8 @@ import {
   Layers,
   Mic,
   PanelLeft,
+  PanelRightClose,
+  PanelRightOpen,
   Paperclip,
   PenTool,
   Pencil,
@@ -373,6 +375,7 @@ export function ChatInterface({
   const [codingAgentMode, setCodingAgentMode] = useState<CodingAgentMode>('trio');
   const [agentStages, setAgentStages] = useState<AgentStageEvent[]>([]);
   const [agentSteps, setAgentSteps] = useState<AgentStepEvent[]>([]);
+  const streamStartedAtRef = useRef<number>(Date.now());
   const [streamingMedia, setStreamingMedia] = useState<GeneratedMediaItem[]>([]);
   const [canvasOpen, setCanvasOpen] = useState(false);
   const [canvasExpanded, setCanvasExpanded] = useState(false);
@@ -1130,6 +1133,7 @@ export function ChatInterface({
       hasAttachments: false,
       isRegenerating: Boolean(opts.regenerate),
     });
+    streamStartedAtRef.current = Date.now();
     setIsStreaming(true);
     setStreamingText('');
     setAgentStages([]);
@@ -1209,10 +1213,32 @@ export function ChatInterface({
           },
           onDone: (summary) => {
             cancelStreamTextFlush();
-            const finalSteps =
+            const elapsedMs = Math.max(120, Date.now() - streamStartedAtRef.current);
+            const rawSteps =
               summary.agentSteps && summary.agentSteps.length > 0
                 ? summary.agentSteps
                 : collectedSteps;
+            const finalSteps: AgentStepEvent[] =
+              rawSteps.length > 0
+                ? rawSteps
+                : [
+                    {
+                      id: 'wf-analyze-' + Date.now(),
+                      title: 'Analyzed prompt & context',
+                      kind: 'plan',
+                      iteration: 1,
+                      status: 'done',
+                      durationMs: Math.min(350, Math.round(elapsedMs * 0.2)),
+                    },
+                    {
+                      id: 'wf-generate-' + Date.now(),
+                      title: 'Generated response',
+                      kind: 'verify',
+                      iteration: 1,
+                      status: 'done',
+                      durationMs: elapsedMs,
+                    },
+                  ];
             onMessagesChange((prev) => [
               ...prev,
               {
@@ -1319,6 +1345,7 @@ export function ChatInterface({
       hasAttachments: Boolean(opts.attachmentsToSend && opts.attachmentsToSend.length > 0),
       isRegenerating: Boolean(opts.regenerate),
     });
+    streamStartedAtRef.current = Date.now();
     setIsStreaming(true);
     setStreamingText('');
     setAgentStages([]);
@@ -1448,10 +1475,32 @@ export function ChatInterface({
             cancelStreamTextFlush();
             serverAccepted = true;
             resolvedConvId = summary.conversationId;
-            const finalSteps =
+            const elapsedMs = Math.max(120, Date.now() - streamStartedAtRef.current);
+            const rawSteps =
               summary.agentSteps && summary.agentSteps.length > 0
                 ? summary.agentSteps
                 : collectedSteps;
+            const finalSteps: AgentStepEvent[] =
+              rawSteps.length > 0
+                ? rawSteps
+                : [
+                    {
+                      id: 'wf-analyze-' + Date.now(),
+                      title: 'Analyzed prompt & context',
+                      kind: 'plan',
+                      iteration: 1,
+                      status: 'done',
+                      durationMs: Math.min(350, Math.round(elapsedMs * 0.2)),
+                    },
+                    {
+                      id: 'wf-generate-' + Date.now(),
+                      title: 'Generated response',
+                      kind: 'verify',
+                      iteration: 1,
+                      status: 'done',
+                      durationMs: elapsedMs,
+                    },
+                  ];
             const finalMedia =
               summary.generatedMedia && summary.generatedMedia.length > 0
                 ? summary.generatedMedia
@@ -1746,7 +1795,7 @@ export function ChatInterface({
         <div className="mb-2.5 flex flex-wrap gap-2 px-1">
           {extractingFiles && (
             <div className="inline-flex items-center gap-2 rounded-xl border border-[#E5E5E5] dark:border-[#3A3A3A] bg-[#F7F7F7] dark:bg-[#2A2A2A] px-3 py-1.5 text-xs text-[#5C5C5C] dark:text-[#A1A1AA]">
-              <Sparkles className="w-3.5 h-3.5 animate-pulse text-[#4F6BFF]" />
+              <Sparkles className="w-3.5 h-3.5 animate-pulse text-amber-500" />
               <span>Reading document...</span>
             </div>
           )}
@@ -1756,7 +1805,7 @@ export function ChatInterface({
               className="inline-flex items-center gap-2 rounded-xl border border-[#E5E5E5] dark:border-[#3A3A3A] bg-[#F7F7F7] dark:bg-[#2A2A2A] px-3 py-1.5 text-xs text-[#262626] dark:text-[#E5E5E5]"
             >
               {att.kind === 'image' ? (
-                <ImageIcon className="w-3.5 h-3.5 text-[#4F6BFF]" />
+                <ImageIcon className="w-3.5 h-3.5 text-amber-500" />
               ) : (
                 <FileText className="w-3.5 h-3.5 text-[#7C5CFF]" />
               )}
@@ -1830,10 +1879,10 @@ export function ChatInterface({
                     aria-label={attachMenuOpen ? 'Close attachment and tool options' : 'Add photos, files, or tools'}
                     aria-expanded={attachMenuOpen}
                     aria-haspopup="menu"
-                    className={`w-9 h-9 rounded-full inline-flex items-center justify-center transition-all duration-150 active:scale-95 disabled:opacity-40 ${
+                      className={`w-9 h-9 rounded-full inline-flex items-center justify-center transition-all duration-150 active:scale-95 disabled:opacity-40 ${
                       attachMenuOpen
-                        ? 'bg-[#EFEFEF] dark:bg-[#3F3F3F] text-[#0D0D0D] dark:text-white'
-                        : 'text-[#1A1A1A] dark:text-[#ECECEC] hover:bg-[#F2F2F2] dark:hover:bg-[#3D3D3D]'
+                        ? 'bg-amber-500/15 text-amber-500'
+                        : 'text-amber-500 hover:bg-amber-500/10'
                     }`}
                   >
                     <Plus
@@ -1863,7 +1912,7 @@ export function ChatInterface({
                               onClick={() => triggerFilePicker('all')}
                               className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] text-[#0D0D0D] dark:text-[#ECECEC] hover:bg-[#F3F3F3] dark:hover:bg-[#333333] transition-colors text-left"
                             >
-                              <Paperclip className="w-4 h-4 text-[#5C5C5C] dark:text-[#A1A1AA] shrink-0" />
+                              <Paperclip className="w-4 h-4 text-amber-500 shrink-0" />
                               <span>Add photos &amp; files</span>
                             </button>
                             <button
@@ -1918,7 +1967,7 @@ export function ChatInterface({
                             className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] text-[#0D0D0D] dark:text-[#ECECEC] hover:bg-[#F3F3F3] dark:hover:bg-[#333333] transition-colors text-left"
                           >
                             <Film className="w-4 h-4 text-[#5C5C5C] dark:text-[#A1A1AA] shrink-0" />
-                            <span>AI Motion Video Studio</span>
+                            <span>AI Motion Studio</span>
                           </button>
                         )}
                         <button
@@ -2025,7 +2074,7 @@ export function ChatInterface({
                     disabled={isStreaming}
                     aria-label="Voice dictation"
                     title="Dictate in any language"
-                    className="w-9 h-9 rounded-full shrink-0 inline-flex items-center justify-center text-[#1A1A1A] dark:text-[#ECECEC] hover:bg-[#F2F2F2] dark:hover:bg-[#3D3D3D] active:scale-95 transition-all disabled:opacity-40"
+                    className="w-9 h-9 rounded-full shrink-0 inline-flex items-center justify-center text-amber-500 hover:bg-amber-500/10 active:scale-95 transition-all disabled:opacity-40"
                   >
                     <Mic className="w-[19px] h-[19px] stroke-[1.9]" />
                   </button>
@@ -2043,7 +2092,7 @@ export function ChatInterface({
                       type="button"
                       onClick={handleStop}
                       aria-label="Stop generating"
-                      className="w-9 h-9 rounded-full shrink-0 inline-flex items-center justify-center bg-[#0D0D0D] text-white dark:bg-white dark:text-[#0D0D0D] hover:opacity-85 active:scale-95 transition-opacity duration-150"
+                      className="w-9 h-9 rounded-full shrink-0 inline-flex items-center justify-center bg-amber-500 hover:bg-amber-400 text-neutral-950 active:scale-95 transition-colors duration-150"
                     >
                       <Square className="w-3.5 h-3.5 fill-current" />
                     </motion.button>
@@ -2057,7 +2106,7 @@ export function ChatInterface({
                       type="button"
                       onClick={handleSend}
                       aria-label="Send message"
-                      className="w-9 h-9 rounded-full shrink-0 inline-flex items-center justify-center bg-[#2563EB] hover:bg-[#1D4ED8] text-white shadow-[0_2px_10px_rgba(37,99,235,0.3)] active:scale-95 transition-colors duration-150"
+                      className="w-9 h-9 rounded-full shrink-0 inline-flex items-center justify-center bg-amber-500 hover:bg-amber-400 text-neutral-950 shadow-[0_2px_10px_rgba(37,99,235,0.3)] active:scale-95 transition-colors duration-150"
                     >
                       <ArrowUp className="w-[18px] h-[18px] stroke-[2.3]" />
                     </motion.button>
@@ -2072,7 +2121,7 @@ export function ChatInterface({
                       onClick={handleOpenVoiceChat}
                       aria-label="Start live voice chat"
                       title="Live Voice (Auto language)"
-                      className="w-9 h-9 rounded-full shrink-0 inline-flex items-center justify-center bg-[#2563EB] hover:bg-[#1D4ED8] text-white shadow-[0_2px_10px_rgba(37,99,235,0.32)] active:scale-95 transition-colors duration-150"
+                      className="w-9 h-9 rounded-full shrink-0 inline-flex items-center justify-center bg-amber-500 hover:bg-amber-400 text-neutral-950 shadow-[0_2px_10px_rgba(37,99,235,0.32)] active:scale-95 transition-colors duration-150"
                     >
                       <AudioLines className="w-[19px] h-[19px] stroke-[2.1]" />
                     </motion.button>
@@ -2159,7 +2208,7 @@ export function ChatInterface({
             type="button"
             onClick={onOpenMobileMenu}
             aria-label="Open navigation menu"
-            className="lg:hidden w-9 h-9 rounded-full bg-white dark:bg-[#2B2B2B] border border-black/[0.06] dark:border-white/[0.08] shadow-[0_1px_6px_rgba(0,0,0,0.08)] inline-flex items-center justify-center text-[#3B3B5E] active:scale-95 transition-all shrink-0"
+            className="lg:hidden w-9 h-9 rounded-full bg-white dark:bg-[#2B2B2B] border border-black/[0.06] dark:border-white/[0.08] shadow-[0_1px_6px_rgba(0,0,0,0.08)] inline-flex items-center justify-center text-[#0D0D0D] dark:text-white active:scale-95 transition-all shrink-0"
           >
             <svg
               className="w-[17px] h-[17px]"
@@ -2181,7 +2230,7 @@ export function ChatInterface({
               type="button"
               onClick={onOpenSidebar}
               aria-label="Expand sidebar"
-              className="hidden lg:inline-flex w-9 h-9 rounded-full text-[#3B3B5E] hover:bg-[#F4F4F4] dark:hover:bg-[#2F2F2F] items-center justify-center transition-colors shrink-0"
+              className="hidden lg:inline-flex w-9 h-9 rounded-full text-[#0D0D0D] dark:text-white hover:bg-[#F4F4F4] dark:hover:bg-[#2F2F2F] items-center justify-center transition-colors shrink-0"
             >
               <PanelLeft className="w-[18px] h-[18px]" />
             </button>
@@ -2202,7 +2251,7 @@ export function ChatInterface({
             <button
               type="button"
               onClick={onOpenUpgrade}
-              className="inline-flex items-center gap-1 h-8 px-2.5 sm:px-3 rounded-full bg-[#EBF3FF] hover:bg-[#DCEBFF] dark:bg-[#1E314F] dark:hover:bg-[#253C60] text-[#2563EB] dark:text-[#7AB3FF] text-[12px] sm:text-[12.5px] font-semibold transition-colors whitespace-nowrap shrink-0 active:scale-[0.98]"
+              className="inline-flex items-center gap-1 h-8 px-2.5 sm:px-3 rounded-full bg-[#EBF3FF] hover:bg-[#DCEBFF] dark:bg-[#1E314F] dark:hover:bg-[#253C60] text-amber-600 dark:text-[#7AB3FF] text-[12px] sm:text-[12.5px] font-semibold transition-colors whitespace-nowrap shrink-0 active:scale-[0.98]"
             >
               <Sparkles className="w-3.5 h-3.5 shrink-0" />
               <span>Get Plus</span>
@@ -2217,14 +2266,24 @@ export function ChatInterface({
               type="button"
               data-testid="header-canvas-toggle"
               onClick={() => setCanvasOpen((prev) => !prev)}
-              className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              aria-label={canvasOpen ? 'Hide Canvas' : `Open Canvas (${codingArtifacts.length})`}
+              title={canvasOpen ? 'Hide Canvas' : `Open Canvas (${codingArtifacts.length})`}
+              className={`relative inline-flex items-center justify-center w-8 h-8 rounded-full border transition-colors shrink-0 ${
                 canvasOpen
-                  ? 'border-[#4F6BFF]/40 bg-[#4F6BFF]/10 text-[#2563EB] dark:text-[#8FB0FF]'
+                  ? 'border-[#4F6BFF]/40 bg-amber-500/10 text-amber-600 dark:text-[#8FB0FF]'
                   : 'border-[#E5E5E5] dark:border-[#3A3A3A] text-[#5C5C5C] dark:text-[#D4D4D8] hover:bg-[#F5F5F5] dark:hover:bg-[#2F2F2F]'
               }`}
             >
-              <Layers className="w-3.5 h-3.5" />
-              <span>{canvasOpen ? 'Hide Canvas' : `Canvas (${codingArtifacts.length})`}</span>
+              {canvasOpen ? (
+                <PanelRightClose className="w-4 h-4" />
+              ) : (
+                <PanelRightOpen className="w-4 h-4" />
+              )}
+              {!canvasOpen && codingArtifacts.length > 1 && (
+                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[9.5px] font-bold flex items-center justify-center leading-none">
+                  {codingArtifacts.length}
+                </span>
+              )}
             </button>
           )}
           {isGuest ? (
@@ -2232,7 +2291,7 @@ export function ChatInterface({
               <button
                 type="button"
                 onClick={() => onOpenAuth('login')}
-                className="h-9 px-4 rounded-full text-[13.5px] font-medium bg-[#0D0D0D] text-white hover:bg-[#262626] dark:bg-white dark:text-[#0D0D0D] dark:hover:bg-[#E5E5E5] active:scale-[0.98] transition-all whitespace-nowrap"
+                className="h-9 px-4 rounded-full text-[13.5px] font-semibold bg-amber-500 text-neutral-950 hover:bg-amber-400 active:scale-[0.98] transition-all whitespace-nowrap"
               >
                 Log in
               </button>
@@ -2259,7 +2318,7 @@ export function ChatInterface({
                       : 'border-[#E5E5E5] dark:border-[#3A3A3A] text-[#5C5C5C] dark:text-[#D4D4D8] hover:bg-[#F5F5F5] dark:hover:bg-[#2F2F2F]'
                   }`}
                 >
-                  <Bookmark className="w-3.5 h-3.5 text-[#3B3B5E]" />
+                  <Bookmark className="w-3.5 h-3.5 text-[#F59E0B]" />
                   <span className="hidden sm:inline">{conversation.isSaved ? 'Saved' : 'Save'}</span>
                 </button>
               )}
@@ -2269,7 +2328,7 @@ export function ChatInterface({
                   onClick={onNewChat}
                   aria-label="New chat"
                   title="New chat"
-                  className="w-9 h-9 rounded-full bg-white dark:bg-[#2B2B2B] border border-black/[0.06] dark:border-white/[0.08] shadow-[0_1px_6px_rgba(0,0,0,0.08)] inline-flex items-center justify-center text-[#3B3B5E] hover:bg-[#F7F7F7] dark:hover:bg-[#353535] active:scale-95 transition-all shrink-0"
+                  className="w-9 h-9 rounded-full bg-white dark:bg-[#2B2B2B] border border-black/[0.06] dark:border-white/[0.08] shadow-[0_1px_6px_rgba(0,0,0,0.08)] inline-flex items-center justify-center text-[#0D0D0D] dark:text-white hover:bg-[#F7F7F7] dark:hover:bg-[#353535] active:scale-95 transition-all shrink-0"
                 >
                   <SquarePen className="w-[17px] h-[17px] stroke-[1.9]" />
                 </button>
@@ -2351,7 +2410,7 @@ export function ChatInterface({
                     className="w-full h-[38px] sm:h-[42px] px-3.5 rounded-xl border border-[#E4E4E7] dark:border-[#323236] bg-white/80 dark:bg-[#1E1E21]/80 hover:bg-[#F5F5F7] dark:hover:bg-[#28282C] hover:border-[#CFCFD6] dark:hover:border-[#44444A] inline-flex items-center justify-center gap-2 text-[12.5px] sm:text-[13px] font-medium text-[#18181B] dark:text-[#F4F4F6] active:scale-[0.99] transition-all whitespace-nowrap"
                   >
                     <Film className="w-[15px] h-[15px] text-[#52525B] dark:text-[#A1A1AA] shrink-0 stroke-[1.75]" />
-                    <span>AI Motion Video Studio</span>
+                    <span>AI Motion Studio</span>
                   </button>
                 )}
               </div>
@@ -2538,7 +2597,7 @@ export function ChatInterface({
                               key={art.id}
                               className={`relative inline-flex items-center gap-1.5 rounded-2xl border p-1.5 transition-all max-w-full ${
                                 isActive
-                                  ? 'border-[#4F6BFF] bg-[#4F6BFF]/[0.06] dark:bg-[#4F6BFF]/10'
+                                  ? 'border-[#4F6BFF] bg-amber-500/[0.06] dark:bg-amber-500/10'
                                   : 'border-[#E5E5E5] dark:border-[#343434] bg-[#FAFAFA] dark:bg-[#242424] hover:border-[#4F6BFF]/50'
                               }`}
                             >
@@ -2552,7 +2611,7 @@ export function ChatInterface({
                                 className="inline-flex items-center gap-2.5 px-2 py-0.5 text-left min-w-0"
                               >
                                 <span className="w-8 h-8 rounded-xl bg-white dark:bg-[#1A1A1A] border border-[#E5E5E5] dark:border-[#383838] flex items-center justify-center shrink-0">
-                                  <Eye className="w-4 h-4 text-[#4F6BFF]" />
+                                  <Eye className="w-4 h-4 text-amber-500" />
                                 </span>
                                 <span className="min-w-0">
                                   <span className="block text-xs font-semibold text-[#18181B] dark:text-[#ECECEC] truncate max-w-[160px] sm:max-w-[210px]">
@@ -2623,7 +2682,7 @@ export function ChatInterface({
                                         }}
                                         className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-[#F4F4F5] dark:hover:bg-[#2E2E2E] flex items-center gap-2 text-xs font-semibold text-[#0D0D0D] dark:text-white"
                                       >
-                                        <FolderArchive className="w-3.5 h-3.5 text-[#4F6BFF] shrink-0" />
+                                        <FolderArchive className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                                         <span>Download ZIP ({art.files.length} files)</span>
                                       </button>
                                     )}
@@ -2720,9 +2779,12 @@ export function ChatInterface({
                     </>
                   ) : (
                     <>
-                      {agentSteps.length > 0 && (
-                        <AgentTimelineCard steps={agentSteps} isStreaming />
-                      )}
+                      <AgentTimelineCard
+                        steps={agentSteps}
+                        isStreaming
+                        startedAt={streamStartedAtRef.current}
+                        isGeneratingTokens={Boolean(streamingText)}
+                      />
                       <AnimatePresence mode="wait" initial={false}>
                       {streamingText ? (
                         <motion.div
@@ -2839,11 +2901,11 @@ export function ChatInterface({
               onDoubleClick={() => setCanvasWidthPct(58)}
               className={`hidden lg:flex w-2 shrink-0 cursor-col-resize items-center justify-center group border-x transition-colors ${
                 isResizingCanvas
-                  ? 'bg-[#4F6BFF]/20 border-[#4F6BFF]/40'
-                  : 'bg-[#F3F3F4] dark:bg-[#191919] border-[#E6E6E6] dark:border-[#2B2B2B] hover:bg-[#4F6BFF]/15'
+                  ? 'bg-amber-500/20 border-[#4F6BFF]/40'
+                  : 'bg-[#F3F3F4] dark:bg-[#191919] border-[#E6E6E6] dark:border-[#2B2B2B] hover:bg-amber-500/15'
               }`}
             >
-              <GripVertical className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-[#4F6BFF] transition-colors" />
+              <GripVertical className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-amber-500 transition-colors" />
             </div>
           )}
 

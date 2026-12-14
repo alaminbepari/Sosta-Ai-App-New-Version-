@@ -62,7 +62,7 @@ function markFailureForFastFailover(
     msg.includes('permission_error') ||
     msg.includes('upgrade_required')
   ) {
-    skippedModelUntil.set(`${model.providerSlug}:${model.modelKey.toLowerCase()}`, Date.now() + 10 * 60 * 1000);
+    skippedModelUntil.set(`${model.providerSlug}:${model.modelKey.toLowerCase()}`, Date.now() + 90 * 1000);
   }
 }
 
@@ -89,7 +89,7 @@ function queryActiveModelsByPattern(pattern: RegExp, preferredModelId?: string):
       providerSlug: String(r.provider_slug) as ProviderSlug,
       baseUrl: String(r.base_url),
       envKeyName: String(r.env_key_name || ''),
-      maxOutputTokens: Math.min(8192, Math.max(2048, Number(r.max_output_tokens) || 6144)),
+      maxOutputTokens: Math.min(12288, Math.max(4096, Number(r.max_output_tokens) || 8192)),
     });
   };
 
@@ -111,31 +111,22 @@ function queryActiveModelsByPattern(pattern: RegExp, preferredModelId?: string):
       }
     }
 
-    const matching = rows.filter((r) => {
-      if (!pattern.test(`${String(r.display_name || '')} ${String(r.model_key || '')}`)) {
-        return false;
-      }
-      if (
-        String(r.provider_slug || '') === 'freemodel' &&
-        String(r.id) !== preferredModelId &&
-        FREEMODEL_PAID_MODEL_AUTO_SKIP_RE.test(String(r.model_key || ''))
-      ) {
-        return false;
-      }
-      return true;
-    });
+    const matching = rows.filter((r) =>
+      pattern.test(`${String(r.display_name || '')} ${String(r.model_key || '')}`)
+    );
 
-    // Prefer fast, reliably-working models first (FreeModel free tier + direct keys + fast OpenRouter)
+    // Prioritize strongest/upgraded models first (Anthropic/OpenAI Direct > OpenRouter > FreeModel; Opus/Sonnet/Pro > Haiku)
     matching.sort((a, b) => {
       const score = (row: Record<string, unknown>) => {
         const slug = String(row.provider_slug || '');
         const key = `${row.display_name} ${row.model_key}`.toLowerCase();
         let s = 0;
-        if (slug === 'anthropic' || slug === 'openai') s += 45;
-        else if (slug === 'freemodel') s += 40;
-        else if (slug === 'openrouter') s += 25;
-        if (/haiku|astra/.test(key)) s += 20;
-        if (/sonnet-5|opus-5|gpt-6-luna/.test(key)) s -= 15;
+        if (slug === 'anthropic' || slug === 'openai') s += 50;
+        else if (slug === 'openrouter') s += 40;
+        else if (slug === 'freemodel') s += 30;
+        if (/opus|sonnet-5\.5|gpt-6\.2|sol-pro|terra-pro/.test(key)) s += 25;
+        else if (/sonnet|gpt-6\.1|gpt-4o/.test(key)) s += 18;
+        else if (/haiku|astra|mini/.test(key)) s += 5;
         return s;
       };
       return score(b) - score(a);
@@ -161,9 +152,8 @@ export function resolveGptMotionCandidates(preferredModelId?: string): ResolvedM
       : undefined;
 
   const gpt = queryActiveModelsByPattern(/\b(gpt|openai|o1|o3|o4)\b/i, effectivePreferred);
-  const hasExplicitFirst = Boolean(effectivePreferred && gpt[0]?.id === effectivePreferred);
 
-  // Ensure FreeModel's fast free GPT-6.2 Astra is available if FREEMODEL_API_KEY is set
+  // Append FreeModel's free GPT-6.2 Astra as reliable backup if not already in list
   if (isProviderEnvConfigured('FREEMODEL_API_KEY')) {
     const fmAstra: ResolvedMotionClaudeModel = {
       id: 'fm-gpt-6.2-astra',
@@ -172,14 +162,10 @@ export function resolveGptMotionCandidates(preferredModelId?: string): ResolvedM
       providerSlug: 'freemodel',
       baseUrl: FREEMODEL_BASE_URL,
       envKeyName: 'FREEMODEL_API_KEY',
-      maxOutputTokens: 2048,
+      maxOutputTokens: 4096,
     };
     if (!gpt.some((c) => c.providerSlug === 'freemodel' && c.modelKey === 'gpt-6.2-astra')) {
-      if (hasExplicitFirst) {
-        gpt.splice(1, 0, fmAstra);
-      } else {
-        gpt.unshift(fmAstra);
-      }
+      gpt.push(fmAstra);
     }
   }
   try {
@@ -191,7 +177,7 @@ export function resolveGptMotionCandidates(preferredModelId?: string): ResolvedM
   } catch {
     // Ignore if no fallback candidates
   }
-  return gpt.slice(0, 3);
+  return gpt.slice(0, 4);
 }
 
 export function resolveClaudeMotionCandidates(preferredModelId?: string): ResolvedMotionClaudeModel[] {
@@ -206,30 +192,24 @@ export function resolveClaudeMotionCandidates(preferredModelId?: string): Resolv
       : undefined;
 
   const claude = queryActiveModelsByPattern(/\b(claude|anthropic)\b/i, effectivePreferred);
-  const hasExplicitFirst = Boolean(effectivePreferred && claude[0]?.id === effectivePreferred);
 
-  // Ensure FreeModel's fast verified free Claude model (Claude Haiku 5.5) is prioritized when FREEMODEL_API_KEY is set
+  // Append FreeModel's free Claude Haiku 5.5 as reliable backup if upgraded/paid models are unavailable
   if (isProviderEnvConfigured('FREEMODEL_API_KEY')) {
-    const fmClaudeModels: ResolvedMotionClaudeModel[] = [
-      {
-        id: 'fm-claude-haiku-5.5',
-        displayName: 'Claude Haiku 5.5 (FreeModel)',
-        modelKey: 'claude-haiku-5.5',
-        providerSlug: 'freemodel',
-        baseUrl: FREEMODEL_BASE_URL,
-        envKeyName: 'FREEMODEL_API_KEY',
-        maxOutputTokens: 6144,
-      },
-    ];
-    for (const fm of fmClaudeModels.reverse()) {
-      const skipKey = `${fm.providerSlug}:${fm.modelKey.toLowerCase()}`;
-      if (!isSkipped(skippedModelUntil, skipKey) && !claude.some((c) => c.providerSlug === 'freemodel' && c.modelKey === fm.modelKey)) {
-        if (hasExplicitFirst) {
-          claude.splice(1, 0, fm);
-        } else {
-          claude.unshift(fm);
-        }
-      }
+    const fmHaiku: ResolvedMotionClaudeModel = {
+      id: 'fm-claude-haiku-5.5',
+      displayName: 'Claude Haiku 5.5 (FreeModel)',
+      modelKey: 'claude-haiku-5.5',
+      providerSlug: 'freemodel',
+      baseUrl: FREEMODEL_BASE_URL,
+      envKeyName: 'FREEMODEL_API_KEY',
+      maxOutputTokens: 4096,
+    };
+    const skipKey = `${fmHaiku.providerSlug}:${fmHaiku.modelKey.toLowerCase()}`;
+    if (
+      !isSkipped(skippedModelUntil, skipKey) &&
+      !claude.some((c) => c.providerSlug === 'freemodel' && c.modelKey === fmHaiku.modelKey)
+    ) {
+      claude.push(fmHaiku);
     }
   }
   try {
@@ -241,7 +221,7 @@ export function resolveClaudeMotionCandidates(preferredModelId?: string): Resolv
   } catch {
     // Ignore if no fallback candidates
   }
-  return claude.slice(0, 3);
+  return claude.slice(0, 4);
 }
 
 function extractJsonObject(raw: string): Record<string, unknown> | null {
@@ -427,9 +407,9 @@ export async function directScriptAndPlanWithGPT(params: {
     }
     const guard = createActivityAwareAbort({
       parentSignal: params.signal,
-      initialTimeoutMs: 45_000,
-      idleTimeoutMs: 25_000,
-      hardTimeoutMs: 75_000,
+      initialTimeoutMs: 90_000,
+      idleTimeoutMs: 60_000,
+      hardTimeoutMs: 240_000,
     });
     try {
       let raw = '';
@@ -585,9 +565,49 @@ function ensureMotionBridgeInHtml(
   width: number,
   height: number
 ): string {
+  const subtitleGuardStyle = `
+<style id="sosta-subtitle-guard">
+@keyframes sostaSubFade {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+[id*="sub" i]:not(svg):not(g),
+[class*="sub" i]:not(svg):not(g),
+[id*="caption" i]:not(svg):not(g),
+[class*="caption" i]:not(svg):not(g) {
+  background: transparent !important;
+  background-color: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  color: #ffffff !important;
+  font-size: 10px !important;
+  line-height: 1.45 !important;
+  font-weight: 600 !important;
+  text-shadow: 0 2px 8px rgba(0,0,0,0.95), 0 0 3px rgba(0,0,0,0.95) !important;
+  max-width: 88% !important;
+  max-height: 3.1em !important;
+  display: -webkit-box !important;
+  -webkit-line-clamp: 2 !important;
+  -webkit-box-orient: vertical !important;
+  overflow: hidden !important;
+  padding: 2px 8px !important;
+  margin-left: auto !important;
+  margin-right: auto !important;
+  animation: sostaSubFade 0.25s ease-out !important;
+}
+</style>`;
+
+  let out = html;
+  if (!out.includes('sosta-subtitle-guard')) {
+    out = out.includes('</head>')
+      ? out.replace('</head>', `${subtitleGuardStyle}\n</head>`)
+      : `${subtitleGuardStyle}\n${out}`;
+  }
+
   const hasBridge =
-    html.includes('__motionRender') && html.includes('motion-seek');
-  if (hasBridge) return html;
+    out.includes('__motionRender') && out.includes('motion-seek');
+  if (hasBridge) return out;
 
   const bridgeScript = `
 <script>
@@ -607,10 +627,273 @@ function ensureMotionBridgeInHtml(
 })();
 </script>`;
 
-  if (html.includes('</body>')) {
-    return html.replace('</body>', `${bridgeScript}\n</body>`);
+  if (out.includes('</body>')) {
+    return out.replace('</body>', `${bridgeScript}\n</body>`);
   }
-  return `${html}\n${bridgeScript}`;
+  return `${out}\n${bridgeScript}`;
+}
+
+export interface ClaudeSvgSceneSpec {
+  id: string;
+  title: string;
+  startSec: number;
+  endSec: number;
+  caption: string;
+  environment?: string;
+  motion?: 'float' | 'zoom-in' | 'pan-slide' | 'pulse-pop' | 'orbit';
+  svg?: string;
+}
+
+export function assembleClaudeMotionHtml(params: {
+  title: string;
+  durationInSeconds: number;
+  aspectRatio: ClaudeMotionAspectRatio;
+  palette?: { bg1?: string; bg2?: string; accent?: string; text?: string };
+  scenes: ClaudeSvgSceneSpec[];
+  subtitles: ClaudeMotionSubtitleCue[];
+}): string {
+  const { width, height } = getClaudeMotionDimensions(params.aspectRatio);
+  const safeScenes = JSON.stringify(params.scenes);
+  const safeSubs = JSON.stringify(params.subtitles);
+  const safeTitle = JSON.stringify(params.title || 'AI Motion Video');
+  const safePalette = JSON.stringify({
+    bg1: params.palette?.bg1 || '#090d16',
+    bg2: params.palette?.bg2 || '#172036',
+    accent: params.palette?.accent || '#f59e0b',
+    text: params.palette?.text || '#ffffff',
+  });
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>${(params.title || 'Motion Video').replace(/</g, '&lt;')}</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #090d16;
+    font-family: 'Inter', 'Noto Serif Bengali', system-ui, -apple-system, sans-serif;
+    color: #f8fafc;
+  }
+  #stage {
+    position: relative;
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    transition: background 0.45s ease;
+  }
+  canvas#particles {
+    position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1;
+  }
+  #env-backdrop {
+    position: absolute; inset: 0; pointer-events: none; z-index: 0; opacity: 0.42;
+  }
+  .scene-layer {
+    position: absolute; inset: 0; z-index: 2;
+    display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+    padding: 8% 6% 18%;
+    text-align: center;
+  }
+  h1#scene-title {
+    font-size: clamp(24px, 4.8vw, 52px);
+    font-weight: 800; line-height: 1.18;
+    letter-spacing: -0.02em;
+    color: #ffffff;
+    text-shadow: 0 4px 28px rgba(0,0,0,0.55);
+    max-width: 92%;
+    margin-top: 2%;
+  }
+  #svg-stage {
+    width: min(82vw, 480px);
+    height: min(48vh, 380px);
+    display: flex; align-items: center; justify-content: center;
+    padding: 14px;
+    border-radius: 28px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    filter: drop-shadow(0 16px 36px rgba(0, 0, 0, 0.45));
+    will-change: transform, opacity;
+  }
+  #svg-stage svg {
+    width: 100%; height: 100%; max-width: 100%; max-height: 100%;
+    overflow: visible;
+  }
+  .subtitle-bar {
+    position: absolute; left: 5%; right: 5%; bottom: 4.5%; z-index: 4;
+    display: flex; justify-content: center; pointer-events: none;
+  }
+  .subtitle-pill {
+    background: rgba(8, 12, 22, 0.86);
+    backdrop-filter: blur(14px);
+    border: 1px solid rgba(255,255,255,0.16);
+    border-radius: 14px;
+    padding: 10px 18px;
+    font-size: clamp(13px, 2.2vw, 20px);
+    font-weight: 600; color: #ffffff;
+    text-align: center; line-height: 1.42;
+    box-shadow: 0 12px 32px rgba(0,0,0,0.55);
+    max-width: 90%;
+  }
+  .progress-track {
+    position: absolute; top: 0; left: 0; right: 0; height: 4px; z-index: 5;
+    background: rgba(255,255,255,0.08);
+  }
+  .progress-fill {
+    height: 100%; width: 0%;
+    background: linear-gradient(90deg, #f59e0b, #fb7185);
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+  <div id="env-backdrop"></div>
+  <canvas id="particles"></canvas>
+  <div class="scene-layer" id="scene-layer">
+    <h1 id="scene-title"></h1>
+    <div id="svg-stage"></div>
+    <div></div>
+  </div>
+  <div class="subtitle-bar">
+    <div class="subtitle-pill" id="subtitle-pill"></div>
+  </div>
+</div>
+<script>
+(function() {
+  var DURATION = ${Math.max(2, Number(params.durationInSeconds) || 10)};
+  var SCENES = ${safeScenes};
+  var SUBS = ${safeSubs};
+  var TITLE = ${safeTitle};
+  var PALETTE = ${safePalette};
+
+  var ENV_GRADIENTS = {
+    'village-morning': 'radial-gradient(circle at 25% 20%, #f59e0b 0%, #451a03 48%, #0f172a 100%)',
+    'city-street': 'radial-gradient(circle at 75% 20%, #38bdf8 0%, #1e293b 55%, #090d16 100%)',
+    'night-sky': 'radial-gradient(circle at 50% 15%, #312e81 0%, #0f172a 55%, #020617 100%)',
+    'cyber-neon': 'radial-gradient(circle at 30% 25%, #ec4899 0%, #3b0764 45%, #090d16 100%)',
+    'forest-trail': 'radial-gradient(circle at 30% 20%, #10b981 0%, #064e3b 50%, #071310 100%)',
+    'office-studio': 'radial-gradient(circle at 70% 25%, #6366f1 0%, #1e1b4b 55%, #090d16 100%)',
+    'space-cosmos': 'radial-gradient(circle at 40% 20%, #7c3aed 0%, #1e1b4b 50%, #030712 100%)',
+    'warm-editorial': 'radial-gradient(circle at 30% 20%, #d97706 0%, #29180d 55%, #0e0b09 100%)',
+    'emerald-studio': 'radial-gradient(circle at 50% 20%, #059669 0%, #064e3b 55%, #071310 100%)',
+    'crimson-promo': 'radial-gradient(circle at 60% 20%, #e11d48 0%, #4c0519 55%, #11060b 100%)',
+  };
+
+  var DEFAULT_SVG = '<svg viewBox="0 0 240 240"><defs><linearGradient id="g1" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#fbbf24"/><stop offset="100%" stop-color="#f97316"/></linearGradient></defs><circle cx="120" cy="120" r="82" fill="none" stroke="rgba(251,191,36,0.3)" stroke-width="3" stroke-dasharray="10 8"/><circle cx="120" cy="120" r="54" fill="url(#g1)"/><circle cx="102" cy="108" r="7" fill="#0f172a"/><circle cx="138" cy="108" r="7" fill="#0f172a"/><path d="M98 134 Q120 152 142 134" fill="none" stroke="#0f172a" stroke-width="6" stroke-linecap="round"/></svg>';
+
+  var stageEl = document.getElementById('stage');
+  var canvas = document.getElementById('particles');
+  var ctx = canvas.getContext('2d');
+  var svgStageEl = document.getElementById('svg-stage');
+  var titleEl = document.getElementById('scene-title');
+  var subEl = document.getElementById('subtitle-pill');
+  var fillEl = document.getElementById('progress-fill');
+  var lastSceneIdx = -1;
+  var animParts = [];
+
+  function resize() {
+    canvas.width = window.innerWidth || ${width};
+    canvas.height = window.innerHeight || ${height};
+  }
+  resize();
+  window.addEventListener('resize', resize);
+
+  var dots = Array.from({ length: 32 }, function(_, i) {
+    return { x: (i * 37) % 100, y: (i * 53) % 100, r: 1.5 + (i % 4), speed: 0.4 + (i % 5) * 0.2 };
+  });
+
+  window.__motionRender = function(timeSec) {
+    var t = Math.max(0, Math.min(DURATION, Number(timeSec) || 0));
+    fillEl.style.width = ((t / DURATION) * 100).toFixed(2) + '%';
+
+    var activeIdx = 0;
+    for (var i = 0; i < SCENES.length; i++) {
+      if (t >= SCENES[i].startSec && t <= SCENES[i].endSec) {
+        activeIdx = i;
+        break;
+      }
+    }
+    var scene = SCENES[activeIdx] || { title: TITLE, caption: '', startSec: 0, endSec: DURATION };
+    var sceneDur = Math.max(0.5, (scene.endSec || DURATION) - (scene.startSec || 0));
+    var localP = Math.max(0, Math.min(1, (t - (scene.startSec || 0)) / sceneDur));
+
+    if (activeIdx !== lastSceneIdx) {
+      lastSceneIdx = activeIdx;
+      svgStageEl.innerHTML = (scene.svg && scene.svg.indexOf('<svg') !== -1) ? scene.svg : DEFAULT_SVG;
+      animParts = Array.from(svgStageEl.querySelectorAll('svg > g, svg > circle, svg > rect, svg > path, svg > polygon'));
+      var envKey = (scene.environment || '').toLowerCase();
+      stageEl.style.background = ENV_GRADIENTS[envKey] || ('radial-gradient(circle at 30% 20%, ' + PALETTE.bg2 + ' 0%, ' + PALETTE.bg1 + ' 75%)');
+    }
+
+    titleEl.textContent = scene.title || TITLE;
+
+    var activeSub = SUBS.find(function(s) { return t >= s.startSec && t <= s.endSec; });
+    subEl.textContent = activeSub ? activeSub.text : (scene.caption || TITLE);
+    subEl.style.display = subEl.textContent ? 'block' : 'none';
+
+    var enter = Math.min(1, localP / 0.16);
+    var ease = 1 - Math.pow(1 - enter, 3);
+    var motion = scene.motion || 'float';
+    var tx = 0, ty = Math.sin(t * 2.8) * 7, sc = 0.88 + ease * 0.12, rot = 0;
+    if (motion === 'zoom-in') { sc = 0.92 + localP * 0.16; ty = Math.sin(t * 2.1) * 4; }
+    else if (motion === 'pan-slide') { tx = (localP - 0.5) * 24; }
+    else if (motion === 'pulse-pop') { sc = 0.95 + Math.abs(Math.sin(t * 3.2)) * 0.1; }
+    else if (motion === 'orbit') { rot = Math.sin(t * 1.5) * 4; ty = Math.cos(t * 2.4) * 8; }
+    svgStageEl.style.transform = 'translate3d(' + tx.toFixed(1) + 'px,' + ty.toFixed(1) + 'px,0) scale(' + sc.toFixed(3) + ') rotate(' + rot.toFixed(1) + 'deg)';
+    svgStageEl.style.opacity = ease.toFixed(2);
+    titleEl.style.opacity = ease.toFixed(2);
+    titleEl.style.transform = 'translateY(' + ((1 - ease) * 14).toFixed(1) + 'px)';
+
+    // Animate individual SVG sub-layers smoothly for rich Claude-like motion
+    for (var p = 0; p < animParts.length; p++) {
+      var part = animParts[p];
+      var dy = Math.sin(t * 2.6 + p * 1.1) * (3 + (p % 3) * 2);
+      var dx = Math.cos(t * 1.9 + p * 0.9) * (p % 2 === 0 ? 2.5 : -2.5);
+      part.style.transform = 'translate(' + dx.toFixed(1) + 'px, ' + dy.toFixed(1) + 'px)';
+    }
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    for (var d = 0; d < dots.length; d++) {
+      var dot = dots[d];
+      var px = ((dot.x + t * dot.speed * 4) % 100) / 100 * canvas.width;
+      var py = ((dot.y - t * dot.speed * 3 + 100) % 100) / 100 * canvas.height;
+      ctx.beginPath();
+      ctx.arc(px, py, dot.r, 0, Math.PI * 2);
+      ctx.fillStyle = d % 2 === 0 ? 'rgba(251,191,36,0.28)' : 'rgba(56,189,248,0.22)';
+      ctx.fill();
+    }
+  };
+
+  var playing = false;
+  var currentT = 0;
+  var lastTs = null;
+  function tick(ts) {
+    if (lastTs === null) lastTs = ts;
+    var dt = (ts - lastTs) / 1000;
+    lastTs = ts;
+    if (playing) {
+      currentT += dt;
+      if (currentT > DURATION) currentT = 0;
+      window.__motionRender(currentT);
+    }
+    requestAnimationFrame(tick);
+  }
+  window.addEventListener('message', function(e) {
+    if (!e || !e.data || e.data.type !== 'motion-seek') return;
+    currentT = Number(e.data.timeSec) || 0;
+    playing = Boolean(e.data.playing);
+    lastTs = null;
+    window.__motionRender(currentT);
+  });
+  window.__motionRender(0);
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>`;
 }
 
 export function buildFallbackClaudeMotionHtml(params: {
@@ -637,7 +920,7 @@ export function buildFallbackClaudeMotionHtml(params: {
   html, body {
     width: 100%; height: 100%; overflow: hidden;
     background: #090d16;
-    font-family: 'Inter', 'Noto Sans Bengali', system-ui, -apple-system, sans-serif;
+    font-family: 'Inter', 'Noto Serif Bengali', system-ui, -apple-system, sans-serif;
     color: #f8fafc;
   }
   #stage {
@@ -716,10 +999,9 @@ export function buildFallbackClaudeMotionHtml(params: {
   <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
   <canvas id="particles"></canvas>
   <div class="scene-layer" id="scene-layer">
-    <div class="badge" id="scene-badge">Scene 1</div>
-    <canvas id="hero-canvas" width="520" height="300"></canvas>
     <h1 id="scene-title"></h1>
-    <p id="scene-visual"></p>
+    <canvas id="hero-canvas" width="520" height="300"></canvas>
+    <div></div>
   </div>
   <div class="subtitle-bar">
     <div class="subtitle-pill" id="subtitle-pill"></div>
@@ -738,8 +1020,6 @@ export function buildFallbackClaudeMotionHtml(params: {
   var heroCanvas = document.getElementById('hero-canvas');
   var hctx = heroCanvas.getContext('2d');
   var titleEl = document.getElementById('scene-title');
-  var visualEl = document.getElementById('scene-visual');
-  var badgeEl = document.getElementById('scene-badge');
   var subEl = document.getElementById('subtitle-pill');
   var fillEl = document.getElementById('progress-fill');
 
@@ -882,9 +1162,7 @@ export function buildFallbackClaudeMotionHtml(params: {
     var theme = THEMES[activeIdx % THEMES.length];
 
     stageEl.style.background = theme.bg;
-    badgeEl.textContent = 'Scene ' + (activeIdx + 1) + ' / ' + Math.max(1, SCENES.length);
     titleEl.textContent = scene.title || TITLE;
-    visualEl.textContent = scene.caption || scene.visualBeat || '';
 
     var activeSub = SUBS.find(function(s) { return t >= s.startSec && t <= s.endSec; });
     subEl.textContent = activeSub ? activeSub.text : (scene.caption || TITLE);
@@ -952,21 +1230,20 @@ export async function generateClaudeMotionArtifact(params: {
   outputTokens: number;
   usedFallback: boolean;
 }> {
-  const duration = Math.max(4, Math.min(180, Number(params.durationInSeconds) || 10));
+  const duration = Math.max(4, Math.min(600, Number(params.durationInSeconds) || 10));
   const { width, height } = getClaudeMotionDimensions(params.aspectRatio);
-  const subtitles =
-    params.directorPlan?.subtitles && params.directorPlan.subtitles.length > 0
-      ? buildSubtitleCues(params.script, duration)
-      : buildSubtitleCues(params.script, duration);
+  const subtitles = buildSubtitleCues(params.script, duration);
   const scenes = normalizeScenes(params.directorPlan?.scenes, params.script, duration);
   const title = params.directorPlan?.title || params.script.slice(0, 48) || 'Claude Motion Video';
   const bgmMood = params.directorPlan?.bgmMood || 'upbeat-cartoon';
 
+  const refContext = await fetchReferenceVideoContext(params.referenceUrl).catch(() => '');
   recordBrainLearning({
     referenceUrl: params.referenceUrl,
+    referenceSummary: refContext || undefined,
   });
 
-  const candidates = resolveClaudeMotionCandidates(params.modelId).slice(0, 3);
+  const candidates = resolveClaudeMotionCandidates(params.modelId).slice(0, 2);
 
   for (const model of candidates) {
     if (params.signal?.aborted) {
@@ -974,9 +1251,9 @@ export async function generateClaudeMotionArtifact(params: {
     }
     const guard = createActivityAwareAbort({
       parentSignal: params.signal,
-      initialTimeoutMs: 45_000,
-      idleTimeoutMs: 30_000,
-      hardTimeoutMs: 95_000,
+      initialTimeoutMs: 90_000,
+      idleTimeoutMs: 60_000,
+      hardTimeoutMs: 360_000,
     });
     try {
       let raw = '';
@@ -985,49 +1262,40 @@ export async function generateClaudeMotionArtifact(params: {
         providerSlug: model.providerSlug,
         baseUrl: model.baseUrl,
         envKeyName: model.envKeyName,
-        maxOutputTokens: Math.min(6144, Math.max(4096, model.maxOutputTokens)),
+        maxOutputTokens: /haiku/i.test(model.modelKey)
+          ? Math.min(4096, Math.max(2500, model.maxOutputTokens))
+          : Math.min(12288, Math.max(6144, model.maxOutputTokens)),
         maxRetries: 0,
         systemInstruction: `You are Claude, the world's best Motion Graphics Designer, SVG Illustrator, and Creative Technologist.
-Generate a COMPLETE, self-contained, single-file HTML5 motion video (<!DOCTYPE html> ... </html>) with ZERO external CDN dependencies.
+Read the user's script & topic and write a 100% BESPOKE, compact (<135 lines), self-contained HTML5 motion video (<!DOCTYPE html> ... </html>) tailored specifically to this script.
+DO NOT use a generic repetitive template — design a unique visual layout matching the topic:
+- Tech/AI/SaaS: sleek Bento cards, glowing UI mockups, animated counters, kinetic typography.
+- Story/Cartoon: full-viewport illustrated SVG scenes, expressive animated characters, speech/thought visuals, smooth parallax.
+- Data/Business/Facts: animated SVG bar/line charts, split-screen stats, icon pipelines.
 
-TARGET SPECS:
-- Canvas/Viewport: ${width}x${height} (${params.aspectRatio}) — must fill 100vw x 100vh responsively using clamp() and SVG viewBox!
-- Total Duration: ${duration} seconds.
-- Style: ${params.style || 'auto'}.
-
-MANDATORY RUNTIME PLAYER CONTRACT (DO NOT SKIP):
-1. Define \`window.__motionRender = function(timeSec) { ... }\` which deterministically renders EVERY visual element, SVG transform, opacity, character expression/mouth/limbs, chart bar, kinetic text, and particle canvas for any given \`timeSec\` (0 to ${duration}).
-2. Listen for \`window.addEventListener('message', (e) => { if (e.data?.type === 'motion-seek') { currentT = Number(e.data.timeSec)||0; playing = Boolean(e.data.playing); window.__motionRender(currentT); } })\`.
-3. Run a \`requestAnimationFrame\` loop that advances \`currentT\` only when \`playing === true\` (looping at ${duration}), and calls \`window.__motionRender(0)\` immediately on load.
-4. Render crisp, high-contrast synchronized subtitles at the bottom (supporting Bangla Unicode & English cleanly with 'Noto Sans Bengali', 'Inter', system-ui).
-
-VISUAL CRAFT STANDARDS (CLAUDE ARTIFACT QUALITY):
-- Draw bespoke, rich, multi-layered SVG illustrations tailored specifically to the story/topic (characters, vehicles, products, icons, environments, animated data charts, glowing orbs, 3D-perspective cards).
-- Use smooth easing functions (easeOutCubic, spring overshoot), staggered kinetic typography, subtle camera zoom/pan, atmospheric canvas particles, and clean scene crossfades across the ${scenes.length} scenes.
-- NEVER use placeholder boxes or broken image URLs. Everything must be pure inline SVG + CSS + Canvas + JS.
-- Return ONLY the raw HTML document starting with <!DOCTYPE html> and ending with </html>.`,
+MANDATORY RULES:
+1. Fill 100vw x 100vh responsively (${width}x${height}, ${params.aspectRatio}) with zero external CDN dependencies (use 'Noto Serif Bengali', 'Inter', system-ui).
+2. Define \`window.__motionRender = function(timeSec) { ... }\` to deterministically animate EVERY scene, SVG element, transform, opacity, and chart for any \`timeSec\` (0 to ${duration}).
+3. Listen for \`window.addEventListener('message', (e) => { if (e.data?.type === 'motion-seek') { currentT = Number(e.data.timeSec)||0; playing = Boolean(e.data.playing); window.__motionRender(currentT); } })\` and run a \`requestAnimationFrame\` loop only when \`playing === true\`.
+4. SUBTITLE & TITLE DESIGN RULE (CRITICAL): NEVER place a giant opaque/white box or huge text over the center of the screen! Keep the center 75% completely clear for the animated SVG/illustration. Subtitles/captions MUST be compact (10px font-size, transparent background with crisp text-shadow, max 2 lines at a time at bottom: 4%, animating smoothly in 2-line chunks). NEVER draw "Scene 1/6" badges.
+5. Return ONLY raw HTML starting with <!DOCTYPE html> and ending with </html>.`,
         messages: [
           {
             role: 'user',
             content: [
               `Title: ${title}`,
-              `Duration: ${duration}s`,
+              `Duration: ${duration}s (${scenes.length} scenes)`,
               `Aspect Ratio: ${params.aspectRatio} (${width}x${height})`,
+              `Style: ${params.style || 'auto'}`,
               params.directorPlan?.directorNotes
-                ? `GPT Creative Direction: ${params.directorPlan.directorNotes}`
+                ? `Creative Direction: ${params.directorPlan.directorNotes}`
                 : '',
-              `Color Palette: ${JSON.stringify(
-                params.directorPlan?.colorPalette || {
-                  background: '#0B0F19',
-                  surface: '#141B2D',
-                  primary: '#F8FAFC',
-                  accent: '#F59E0B',
-                  text: '#FFFFFF',
-                }
-              )}`,
-              `Scenes Choreography:\n${JSON.stringify(scenes, null, 2)}`,
+              refContext
+                ? `Reference Video Style & Pacing to Match: ${refContext}`
+                : '',
+              `Scenes Choreography:\n${JSON.stringify(scenes.map((s) => ({ id: s.id, title: s.title, startSec: s.startSec, endSec: s.endSec, visualBeat: s.visualBeat, caption: s.caption })), null, 2)}`,
               `Subtitles Timing:\n${JSON.stringify(subtitles, null, 2)}`,
-              `Voiceover Script: "${params.script.trim()}"`,
+              `Voiceover Script: "${params.script.trim().slice(0, 2400)}"`,
             ]
               .filter(Boolean)
               .join('\n\n'),
@@ -1040,7 +1308,8 @@ VISUAL CRAFT STANDARDS (CLAUDE ARTIFACT QUALITY):
         },
       });
 
-      const html = extractHtmlDocument(raw || res.fullText);
+      const fullOut = raw || res.fullText;
+      const html = extractHtmlDocument(fullOut);
       if (html) {
         const bridged = ensureMotionBridgeInHtml(html, duration, width, height);
         return {
@@ -1057,6 +1326,62 @@ VISUAL CRAFT STANDARDS (CLAUDE ARTIFACT QUALITY):
             scenes,
             subtitles,
             htmlCode: bridged,
+            gptModelUsed: undefined,
+            claudeModelUsed: model.displayName,
+            directorNotes: params.directorPlan?.directorNotes,
+            usedFallback: false,
+          },
+          claudeModelUsed: model.displayName,
+          inputTokens: res.inputTokens || 0,
+          outputTokens: res.outputTokens || 0,
+          usedFallback: false,
+        };
+      }
+
+      const parsedJson = extractJsonObject(fullOut);
+      if (parsedJson && Array.isArray(parsedJson.scenes) && parsedJson.scenes.length > 0) {
+        const mergedScenes: ClaudeSvgSceneSpec[] = scenes.map((baseScene, idx) => {
+          const aiScene = (parsedJson.scenes as Array<Record<string, unknown>>)[idx] || {};
+          return {
+            id: baseScene.id,
+            title: typeof aiScene.title === 'string' && aiScene.title.trim() ? aiScene.title.trim() : baseScene.title,
+            startSec: baseScene.startSec,
+            endSec: baseScene.endSec,
+            caption: typeof aiScene.caption === 'string' && aiScene.caption.trim() ? aiScene.caption.trim() : baseScene.caption,
+            environment: typeof aiScene.environment === 'string' ? aiScene.environment : 'night-sky',
+            motion: (typeof aiScene.motion === 'string' ? aiScene.motion : 'float') as ClaudeSvgSceneSpec['motion'],
+            svg: typeof aiScene.svg === 'string' ? aiScene.svg : undefined,
+          };
+        });
+        const assembledHtml = assembleClaudeMotionHtml({
+          title,
+          durationInSeconds: duration,
+          aspectRatio: params.aspectRatio,
+          palette: (parsedJson.palette || {}) as { bg1?: string; bg2?: string; accent?: string; text?: string },
+          scenes: mergedScenes,
+          subtitles,
+        });
+        return {
+          artifact: {
+            id: `cma-${crypto.randomUUID()}`,
+            title,
+            aspectRatio: params.aspectRatio,
+            width,
+            height,
+            fps: 30,
+            durationInSeconds: duration,
+            script: params.script,
+            bgmMood,
+            scenes: mergedScenes.map((ms) => ({
+              id: ms.id,
+              title: ms.title,
+              startSec: ms.startSec,
+              endSec: ms.endSec,
+              visualBeat: ms.environment || 'custom-svg',
+              caption: ms.caption,
+            })),
+            subtitles,
+            htmlCode: assembledHtml,
             gptModelUsed: undefined,
             claudeModelUsed: model.displayName,
             directorNotes: params.directorPlan?.directorNotes,
@@ -1226,9 +1551,9 @@ export async function editClaudeMotionArtifact(params: {
     }
     const guard = createActivityAwareAbort({
       parentSignal: params.signal,
-      initialTimeoutMs: 40_000,
-      idleTimeoutMs: 25_000,
-      hardTimeoutMs: 85_000,
+      initialTimeoutMs: 90_000,
+      idleTimeoutMs: 60_000,
+      hardTimeoutMs: 240_000,
     });
 
     try {
@@ -1238,7 +1563,9 @@ export async function editClaudeMotionArtifact(params: {
         providerSlug: model.providerSlug,
         baseUrl: model.baseUrl,
         envKeyName: model.envKeyName,
-        maxOutputTokens: Math.min(6144, Math.max(4096, model.maxOutputTokens)),
+        maxOutputTokens: /haiku/i.test(model.modelKey)
+          ? Math.min(6144, Math.max(4096, model.maxOutputTokens))
+          : Math.min(12288, Math.max(6144, model.maxOutputTokens)),
         maxRetries: 0,
         systemInstruction: `You are Claude, editing an existing self-contained HTML5 Motion Video Artifact.
 Apply the user's requested visual, background, design, and script changes cleanly while preserving:

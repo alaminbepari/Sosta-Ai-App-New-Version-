@@ -288,7 +288,7 @@ export async function exportMotionVideoToFile(
     throw new Error('MediaRecorder is not supported in this browser.');
   }
 
-  const fps = Math.max(12, Math.min(30, options.fps || 24));
+  const fps = Math.max(12, Math.min(60, options.fps || 60));
   const duration = Math.max(2, options.durationInSeconds);
   const totalFrames = Math.max(2, Math.round(duration * fps));
 
@@ -332,7 +332,7 @@ export async function exportMotionVideoToFile(
   }
   const combinedStream = new MediaStream(tracks);
 
-  const recorder = createSafeMediaRecorder(combinedStream, mimeType, 4_500_000);
+  const recorder = createSafeMediaRecorder(combinedStream, mimeType, 8_000_000);
 
   const chunks: Blob[] = [];
   recorder.ondataavailable = (e) => {
@@ -359,7 +359,7 @@ export async function exportMotionVideoToFile(
     for (let f = 0; f < totalFrames; f++) {
       const t = (f / totalFrames) * duration;
       await options.onSeek(t, f);
-      await new Promise((r) => setTimeout(r, Math.max(16, Math.floor(frameDelayMs * 0.55))));
+      await new Promise((r) => setTimeout(r, Math.max(8, Math.floor(frameDelayMs * 0.7))));
       const target = options.getTargetElement();
       if (target) {
         await rasterizeElementToCanvas(target, ctx, options.width, options.height);

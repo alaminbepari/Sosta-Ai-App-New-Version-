@@ -686,7 +686,7 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
     return (
       <div className="rounded-2xl border border-slate-200 dark:border-[#1E2538] bg-white dark:bg-[#10131C] p-10 flex items-center justify-center gap-2.5 text-sm text-slate-500 dark:text-slate-400">
         <Loader2 className="w-4 h-4 animate-spin" />
-        <span>Loading AI Motion Video Studio settings...</span>
+        <span>Loading AI Motion Studio settings...</span>
       </div>
     );
   }
@@ -768,7 +768,7 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
         <div className="flex items-center justify-between gap-4">
           <div>
             <p className="text-sm font-medium text-slate-900 dark:text-white">
-              Enable AI Motion Video Studio
+              Enable AI Motion Studio
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               Allow users to generate Duo AI motion animations, Raw Footage Face Talk videos, and download MP4 files.
@@ -876,7 +876,7 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
               </span>
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Choose a subscription package below to control which AI models users on that plan can select in AI Motion Video Studio. Click Save Changes to apply live.
+              Choose a subscription package below to control which AI models users on that plan can select in AI Motion Studio. Click Save Changes to apply live.
             </p>
           </div>
 

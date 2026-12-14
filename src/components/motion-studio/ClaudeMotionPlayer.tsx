@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
   Loader2,
@@ -55,6 +55,7 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
   const [scriptDraft, setScriptDraft] = useState(initialArtifact.script || '');
   const [exportingMp4, setExportingMp4] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
+  const autoRestoredRef = useRef(false);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -67,6 +68,19 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
     setCurrentTime(0);
     setPlaying(false);
   }, [initialArtifact]);
+
+  // Auto-load voiceover if missing on a saved video that has a script
+  useEffect(() => {
+    if (audioUrl || autoRestoredRef.current || !artifact.script?.trim() || restoringVoice) return;
+    autoRestoredRef.current = true;
+    void generateVoice(artifact.script.trim(), 'Kore')
+      .then((res) => {
+        onUpdateAudio?.(res.audioUrl, res.waveformPeaks);
+      })
+      .catch(() => {
+        // User can retry via "Add Voice" button
+      });
+  }, [audioUrl, artifact.script, restoringVoice, generateVoice, onUpdateAudio]);
 
   const duration = Math.max(2, Number(artifact.durationInSeconds) || 10);
 
@@ -168,6 +182,8 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
     setCurrentTime(0);
     if (audioRef.current) {
       audioRef.current.currentTime = 0;
+      audioRef.current.muted = muted;
+      void audioRef.current.play().catch(() => {});
     }
     setPlaying(true);
     postSeekToIframe(0, true);
@@ -247,7 +263,7 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
     const targetScene = artifact.scenes[selectedSceneIdx];
     const scopedInstruction = instr
       ? targetScene
-        ? `Modify Scene ${selectedSceneIdx + 1} ("${targetScene.title}", from ${targetScene.startSec}s to ${targetScene.endSec}s) and apply requested background/design edits: ${instr}.`
+        ? `Modify Scene ${selectedSceneIdx + 1} ("${targetScene.title}", from ${targetScene.startSec}s to ${targetScene.endSec}s) and apply requested design/animation edits: ${instr}.`
         : instr
       : 'Update on-screen subtitles and timing to match the updated voiceover script.';
 
@@ -282,7 +298,7 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
         title: artifact.title || 'motion-video',
         width: artifact.width || 720,
         height: artifact.height || 1280,
-        fps: 24,
+        fps: 60,
         durationInSeconds: duration,
         audioUrl: muted ? undefined : audioUrl,
         getTargetElement: () => iframeRef.current?.contentDocument?.body || null,
@@ -452,6 +468,7 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
                   type="button"
                   onClick={() => {
                     setSelectedSceneIdx(idx);
+                    setShowSceneEditor(true);
                     handleSeek(sc.startSec + 0.05);
                   }}
                   className={`px-2 py-1 rounded-md text-[10px] font-medium transition ${

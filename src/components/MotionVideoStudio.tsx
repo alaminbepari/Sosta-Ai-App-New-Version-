@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+﻿import { useEffect, useState } from 'react';
 import { Loader2, Lock } from 'lucide-react';
 import { api } from '../lib/api';
 import {
@@ -89,7 +89,7 @@ export function MotionVideoStudio({
           <p className="text-xs text-[#6B6B6B] dark:text-neutral-400 leading-relaxed">
             {!studioEnabled
               ? 'An administrator has temporarily disabled AI Motion Studio.'
-              : 'Upgrade your workspace plan to access AI Motion Video Studio.'}
+              : 'Upgrade your workspace plan to access AI Motion Studio.'}
           </p>
           <div className="flex gap-2">
             {studioEnabled && onOpenUpgrade && (

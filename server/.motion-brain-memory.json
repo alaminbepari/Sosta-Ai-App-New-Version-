@@ -1,18 +1,13 @@
 {
-<<<<<<< Updated upstream
-  "updatedAt": "2026-12-14T12:34:45.141Z",
-=======
-  "updatedAt": "2026-12-14T06:29:45.699Z",
->>>>>>> Stashed changes
-  "totalVideosDirected": 8,
-  "preferredVideoTypes": {
-    "auto": 5,
-    "infographic": 2,
-    "motion-promo": 1
-  },
+  "updatedAt": "2026-12-14T15:53:41.568Z",
+  "totalVideosDirected": 0,
+  "preferredVideoTypes": {},
   "learnedUserPreferences": [
-    "ai video ta to tech related tech er moto kore video ta banau",
-    "Modify Scene 1 (\"Intro Reveal\", from 0s to 2.5s) and apply requested background/design edits: Change background to ocean blue and make text "
+    "video te kono subtitle thakbe na and subtitle jodi dau tahole subtitle motion akare dibe jno dekte sundor lage subtitle thakbe ektom bottom ",
+    "subtitle er font size 10px kore dau",
+    "subtitle er width thakbe 70% and background thakbe transparent , and video te kicu cartoon motion love related motion graphic add kro",
+    "aro scean add koro and scean er ani mation gular kothar sathe sathe miliye intarective ekta video make oro",
+    "subtitle 1 kore show korbe and subtitle sata video te r kono text thakbe na sudhu animation r  motion graphic . animation ero fast hobe and "
   ],
   "trendingFormats": [
     "3-Second Pattern-Interrupt Hook + Immediate Visual Action",
@@ -23,10 +18,10 @@
   ],
   "referenceInsights": [
     {
-      "url": "https://www.youtube.com/watch?v=IBLp6gmF_jc",
-      "title": "3D Motion Graphics┃ElevenLabs Flow Introduction",
-      "styleNote": "Reference URL: https://www.youtube.com/watch?v=IBLp6gmF_jc | Reference Title: \"3D Motion Graphics┃ElevenLabs Flow Introduction\" | Creator: Kram.Visuals",
-      "savedAt": "2026-12-14T04:55:47.882Z"
+      "url": "https://youtube.com/shorts/8p23wcz5t0Q?si=_jSRwj3Q_ZWpgGA6",
+      "title": "😂 This Cartoon Story Has an Unexpected Ending! 😱 | 2D Animation #Shorts #anima",
+      "styleNote": "Reference URL: https://youtube.com/shorts/8p23wcz5t0Q?si=_jSRwj3Q_ZWpgGA6 | Format Hint: Fast-paced vertical Short (2.5-3.5s energetic cuts, strong hook) | Refe",
+      "savedAt": "2026-12-14T15:53:41.567Z"
     }
   ]
 }

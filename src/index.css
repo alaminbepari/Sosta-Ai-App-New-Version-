@@ -3,12 +3,16 @@
 
 @layer base {
   :root {
-    --font-display: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-body: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    --font-display: "Inter", "Noto Serif Bengali", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-body: "Inter", "Noto Serif Bengali", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: "Inter", "Noto Serif Bengali", -apple-system, BlinkMacSystemFont, sans-serif;
     --app-height: 100dvh;
     --sat: env(safe-area-inset-top, 0px);
     --sab: env(safe-area-inset-bottom, 0px);
+  }
+
+  body, code, pre, textarea, input, select, button {
+    font-family: "Inter", "Noto Serif Bengali", -apple-system, BlinkMacSystemFont, sans-serif;
   }
 
   html {

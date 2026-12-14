@@ -1579,6 +1579,7 @@ export const api = {
     storyModelId?: string;
     animationModelId?: string;
     continuityContext?: string;
+    referenceUrl?: string;
   }) =>
     requestJson<{
       job: {

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -7,6 +7,7 @@ import {
   Cloud,
   Cpu,
   Film,
+  Link2,
   Loader2,
   Mic,
   RotateCcw,
@@ -117,6 +118,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [stoppingJobId, setStoppingJobId] = useState<string | null>(null);
 
   const [aspectRatio, setAspectRatio] = useState<FacetalkAspectRatio>('9:16');
+  const [referenceUrl, setReferenceUrl] = useState('');
+  const [showRefInput, setShowRefInput] = useState(false);
   const [attachedFootage, setAttachedFootage] = useState<AttachedRawFootage | null>(null);
   const footageInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -590,7 +593,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       return;
     }
 
-    const prompt = inputText.trim();
+    const refUrl = referenceUrl.trim() || undefined;
+    const rawPrompt = inputText.trim();
+    const prompt = rawPrompt || (refUrl ? `Create a motion video matching the style and topic of this reference video: ${refUrl}` : '');
     if (!prompt || voiceLoading || creatingVideoId || statusStep) return;
     setErrorMsg(null);
 
@@ -611,12 +616,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         storyModelId: selectedStoryModelId,
         animationModelId: selectedAnimationModelId,
         continuityContext,
+        referenceUrl: refUrl,
       });
 
       const userMsgId = `u-job-${job.id}`;
+      const displayUserText = refUrl && rawPrompt ? `${rawPrompt}\nRef: ${refUrl}` : prompt;
       updateSessionMessages(targetSessionId, (prev) => [
         ...prev,
-        { id: userMsgId, role: 'user', text: prompt },
+        { id: userMsgId, role: 'user', text: displayUserText },
         {
           id: `job-${job.id}`,
           role: 'job',
@@ -631,6 +638,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       ]);
 
       setInputText('');
+      setReferenceUrl('');
+      setShowRefInput(false);
       scrollToBottom();
       // Immediately notify global background sync hook so it tracks progress even if user switches chats or leaves
       window.dispatchEvent(new CustomEvent(MOTION_JOB_STARTED_EVENT));
@@ -951,6 +960,35 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             </div>
           )}
 
+          {showRefInput && (
+            <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e]">
+              <Link2 className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <input
+                type="url"
+                value={referenceUrl}
+                onChange={(e) => setReferenceUrl(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleDirectCreateVideo();
+                  }
+                }}
+                placeholder="Paste reference video link (YouTube, Reels, web) to analyze & copy style..."
+                className="flex-1 bg-transparent text-xs text-[#0D0D0D] dark:text-neutral-100 placeholder:text-[#8E8E93] outline-none"
+              />
+              {referenceUrl && (
+                <button
+                  type="button"
+                  onClick={() => setReferenceUrl('')}
+                  className="text-[#8E8E93] hover:text-rose-500"
+                  title="Clear reference link"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
           <textarea
             rows={2}
             value={inputText}
@@ -1093,6 +1131,22 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 <Clapperboard className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                 <span>Head Talk Clip</span>
               </button>
+
+              {/* Reference Video Link Button */}
+              <button
+                type="button"
+                onClick={() => setShowRefInput((s) => !s)}
+                disabled={Boolean(creatingVideoId) || Boolean(statusStep) || Boolean(activeSessionJob)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition disabled:opacity-45 ${
+                  showRefInput || referenceUrl.trim()
+                    ? 'bg-amber-500/15 border-amber-500/50 text-amber-700 dark:text-amber-300'
+                    : 'bg-white dark:bg-[#171717] border-[#E5E5E5] dark:border-[#2e2e2e] text-[#0D0D0D] dark:text-neutral-200 hover:border-amber-500/50'
+                }`}
+                title="Paste a reference video link to analyze & match its style"
+              >
+                <Link2 className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                <span>Ref Video</span>
+              </button>
             </div>
 
             {/* Right Action Buttons */}
@@ -1140,7 +1194,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   data-testid="motion-create-video-btn"
                   onClick={() => void handleDirectCreateVideo()}
                   disabled={
-                    (!attachedFootage && !inputText.trim()) ||
+                    (!attachedFootage && !inputText.trim() && !referenceUrl.trim()) ||
                     voiceLoading ||
                     Boolean(creatingVideoId) ||
                     Boolean(statusStep)

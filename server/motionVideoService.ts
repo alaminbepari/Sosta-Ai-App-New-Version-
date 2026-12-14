@@ -1738,44 +1738,65 @@ async function synthesizeClipWithFreeEdgeTts(params: {
 
   const synthSegment = async (segText: string, useProsody: boolean): Promise<Buffer> => {
     const tts = new MsEdgeTTS();
-    await tts.setMetadata(edgeVoice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-    const { audioStream } = useProsody
-      ? tts.toStream(segText, prosody)
-      : tts.toStream(segText);
-
-    const chunks: Buffer[] = [];
     try {
-      await new Promise<void>((resolve, reject) => {
-        audioStream.on('data', (chunk: Buffer | Uint8Array) => {
-          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      await tts.setMetadata(edgeVoice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+      const { audioStream } = useProsody
+        ? tts.toStream(segText, prosody)
+        : tts.toStream(segText);
+
+      const chunks: Buffer[] = [];
+      try {
+        await new Promise<void>((resolve, reject) => {
+          audioStream.on('data', (chunk: Buffer | Uint8Array) => {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          });
+          audioStream.on('end', () => resolve());
+          audioStream.on('error', (err: Error) => reject(err));
         });
-        audioStream.on('end', () => resolve());
-        audioStream.on('error', (err: Error) => reject(err));
-      });
-    } catch (streamErr) {
-      const partial = Buffer.concat(chunks);
-      if (partial.length >= 2048) {
-        return partial;
+      } catch (streamErr) {
+        const partial = Buffer.concat(chunks);
+        if (partial.length >= 512) {
+          return partial;
+        }
+        throw streamErr;
       }
-      throw streamErr;
+      return Buffer.concat(chunks);
+    } finally {
+      try {
+        (tts as unknown as { close?: () => void }).close?.();
+      } catch {
+        // Ignore close errors
+      }
     }
-    return Buffer.concat(chunks);
   };
 
   const allBuffers: Buffer[] = [];
+  let lastSegError: unknown = null;
   for (const seg of chunksToSynth) {
-    let segBuf: Buffer;
+    let segBuf: Buffer | null = null;
     try {
       segBuf = await synthSegment(seg, true);
     } catch {
-      segBuf = await synthSegment(seg, false);
+      try {
+        segBuf = await synthSegment(seg, false);
+      } catch (err2) {
+        await new Promise((r) => setTimeout(r, 250));
+        try {
+          const plainSeg = seg.replace(/[^\p{L}\p{N}\s,.!?।]/gu, ' ').replace(/\s+/g, ' ').trim();
+          if (plainSeg) {
+            segBuf = await synthSegment(plainSeg, false);
+          }
+        } catch (err3) {
+          lastSegError = err3 || err2;
+        }
+      }
     }
-    if (segBuf.length > 0) allBuffers.push(segBuf);
+    if (segBuf && segBuf.length > 0) allBuffers.push(segBuf);
   }
 
   const buf = Buffer.concat(allBuffers);
   if (buf.length < 256) {
-    throw new Error('Free Edge TTS returned empty audio');
+    throw (lastSegError instanceof Error ? lastSegError : new Error('Free Edge TTS returned empty audio'));
   }
   const durationSec = Math.max(1.5, Number((buf.length / 6000).toFixed(2)));
   return {
@@ -1833,15 +1854,15 @@ async function synthesizeClipWithCartesiaTts(params: {
     });
   };
 
-  let res = await callCartesia('2025-04-16', 'sonic-2', 'x-api-key');
-  if (res.status === 401) {
-    res = await callCartesia('2026-08-14', 'sonic-latest', 'bearer');
-  }
+  let res = await callCartesia('2025-04-16', 'sonic-latest', 'x-api-key');
   if (res.status === 400 || res.status === 404 || res.status === 422) {
-    res = await callCartesia('2025-04-16', 'sonic-2', 'bearer');
+    res = await callCartesia('2025-04-16', 'sonic-3', 'x-api-key');
+  }
+  if (res.status === 401) {
+    res = await callCartesia('2025-04-16', 'sonic-latest', 'bearer');
   }
   if (!res.ok) {
-    if (res.status === 401 || res.status === 402 || res.status === 403) {
+    if (res.status === 400 || res.status === 401 || res.status === 402 || res.status === 403) {
       markTtsKeyRejected('cartesia', apiKey);
     }
     throw new Error(`Cartesia TTS status ${res.status}`);

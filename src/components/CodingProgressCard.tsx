@@ -290,10 +290,11 @@ export function CodingProgressCard({
                 <button
                   type="button"
                   onClick={onOpenPreview}
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#4F6BFF] hover:underline shrink-0"
+                  aria-label="Open Canvas"
+                  title="Open Canvas"
+                  className="inline-flex items-center justify-center w-6 h-6 rounded-md text-[#4F6BFF] hover:bg-[#4F6BFF]/10 transition-colors shrink-0"
                 >
-                  <Code2 className="w-3 h-3" />
-                  <span>Open Canvas</span>
+                  <Code2 className="w-3.5 h-3.5" />
                 </button>
               )}
             </li>

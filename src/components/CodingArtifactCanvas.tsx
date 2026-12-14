@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { renderVsCodeHighlightedCode } from '../lib/vsCodeHighlighter';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -189,6 +190,8 @@ export function CodingArtifactCanvas({
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const codeEditorRef = useRef<HTMLTextAreaElement | null>(null);
+  const codeHighlightRef = useRef<HTMLPreElement | null>(null);
+  const codeGutterRef = useRef<HTMLDivElement | null>(null);
   const consoleIdRef = useRef(0);
   const tabCounterRef = useRef(1);
   const wasStreamingRef = useRef(isStreaming);
@@ -1510,17 +1513,17 @@ export function CodingArtifactCanvas({
             )}
           </div>
         ) : (
-          <div className="flex-1 min-h-0 flex bg-[#0D1117] text-[#E6EDF3] overflow-hidden">
-            {/* Desktop File Explorer Sidebar */}
+          <div className="flex-1 min-h-0 flex bg-[#1E1E1E] text-[#D4D4D4] overflow-hidden">
+            {/* Desktop File Explorer Sidebar (VS Code Dark+) */}
             {projectFiles.length > 1 && explorerOpen && (
               <aside
                 aria-label="Project files"
-                className="hidden md:flex w-52 shrink-0 border-r border-white/10 bg-[#0A0D12] flex-col min-h-0"
+                className="hidden md:flex w-52 shrink-0 border-r border-[#2D2D2D] bg-[#252526] flex-col min-h-0"
               >
-                <div className="px-3 py-2 border-b border-white/10 flex items-center justify-between text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">
+                <div className="px-3 py-2 border-b border-[#2D2D2D] flex items-center justify-between text-[10.5px] font-semibold uppercase tracking-wider text-[#CCCCCC]">
                   <span className="inline-flex items-center gap-1.5">
-                    <FolderOpen className="w-3.5 h-3.5 text-[#7AB3FF]" />
-                    <span>Files ({projectFiles.length})</span>
+                    <FolderOpen className="w-3.5 h-3.5 text-[#75BEFF]" />
+                    <span>Explorer ({projectFiles.length})</span>
                   </span>
                 </div>
 
@@ -1539,10 +1542,10 @@ export function CodingArtifactCanvas({
                         key={file.path}
                         type="button"
                         onClick={() => setSelectedFilePath(file.path)}
-                        className={`w-full px-2 py-1.5 rounded-lg text-left flex items-center justify-between gap-1.5 text-[11.5px] font-mono transition-colors ${
+                        className={`w-full px-2 py-1.5 rounded text-left flex items-center justify-between gap-1.5 text-[11.5px] font-mono transition-colors ${
                           isSelected
-                            ? 'bg-[#1F2937] text-white font-medium'
-                            : 'text-slate-400 hover:bg-white/5 hover:text-slate-200'
+                            ? 'bg-[#37373D] text-white font-medium'
+                            : 'text-[#CCCCCC] hover:bg-[#2A2D2E] hover:text-white'
                         }`}
                       >
                         <span className="flex items-center gap-1.5 min-w-0">
@@ -1562,23 +1565,65 @@ export function CodingArtifactCanvas({
               </aside>
             )}
 
-            {/* File Source Code Editor */}
-            <div className="flex-1 min-w-0 min-h-0 flex flex-col">
-              <textarea
-                ref={codeEditorRef}
-                aria-label="Artifact source code editor"
-                spellCheck={false}
-                value={activeCodeText}
-                onChange={(e) => {
-                  const targetPath =
-                    activeFile?.path || tabArtifact.entryFilePath || tabArtifact.fileName;
-                  setEditedFilesMap((prev) => ({
-                    ...prev,
-                    [`${tabArtifact.id}::${targetPath}`]: e.target.value,
-                  }));
-                }}
-                className="flex-1 w-full h-full resize-none bg-transparent p-3 sm:p-4 font-mono text-[16px] sm:text-[13px] leading-relaxed text-[#E6EDF3] focus:outline-none overflow-auto"
-              />
+            {/* VS Code Dark+ Source Code Editor with Line Numbers & Syntax Highlighting */}
+            <div className="flex-1 min-w-0 min-h-0 flex bg-[#1E1E1E] relative overflow-hidden">
+              {/* Line Numbers Gutter */}
+              <div
+                ref={codeGutterRef}
+                aria-hidden="true"
+                className="shrink-0 w-12 py-3.5 pr-3 pl-2 text-right text-[12px] leading-[22px] text-[#858585] bg-[#1E1E1E] border-r border-[#2B2B2B] select-none overflow-hidden"
+                style={{ fontFamily: "'Inter', 'Noto Serif Bengali', system-ui, sans-serif" }}
+              >
+                {activeCodeText.split('\n').map((_, idx) => (
+                  <div key={idx}>{idx + 1}</div>
+                ))}
+              </div>
+
+              {/* Synchronized Highlight Layer + Transparent Editable Textarea */}
+              <div className="flex-1 min-w-0 relative overflow-hidden">
+                <pre
+                  ref={codeHighlightRef}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 m-0 p-3.5 text-[13.5px] leading-[22px] tracking-normal text-[#D4D4D4] whitespace-pre overflow-hidden"
+                  style={{
+                    fontFamily: "'Inter', 'Noto Serif Bengali', system-ui, sans-serif",
+                    tabSize: 2,
+                  }}
+                >
+                  {renderVsCodeHighlightedCode(activeCodeText)}
+                  {'\n'}
+                </pre>
+                <textarea
+                  ref={codeEditorRef}
+                  aria-label="Artifact source code editor"
+                  spellCheck={false}
+                  wrap="off"
+                  value={activeCodeText}
+                  onScroll={(e) => {
+                    const target = e.currentTarget;
+                    if (codeHighlightRef.current) {
+                      codeHighlightRef.current.scrollTop = target.scrollTop;
+                      codeHighlightRef.current.scrollLeft = target.scrollLeft;
+                    }
+                    if (codeGutterRef.current) {
+                      codeGutterRef.current.scrollTop = target.scrollTop;
+                    }
+                  }}
+                  onChange={(e) => {
+                    const targetPath =
+                      activeFile?.path || tabArtifact.entryFilePath || tabArtifact.fileName;
+                    setEditedFilesMap((prev) => ({
+                      ...prev,
+                      [`${tabArtifact.id}::${targetPath}`]: e.target.value,
+                    }));
+                  }}
+                  className="relative z-10 w-full h-full resize-none bg-transparent p-3.5 text-[13.5px] leading-[22px] tracking-normal text-transparent caret-[#AEAFAD] selection:bg-[#264F78]/60 focus:outline-none overflow-auto whitespace-pre"
+                  style={{
+                    fontFamily: "'Inter', 'Noto Serif Bengali', system-ui, sans-serif",
+                    tabSize: 2,
+                  }}
+                />
+              </div>
             </div>
           </div>
         )}
