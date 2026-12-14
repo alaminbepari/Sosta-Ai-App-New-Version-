@@ -8,7 +8,10 @@ import {
   extractReasoningDelta,
   normalizeDirectGeminiTextModel,
   clearExhaustedFreeModelKeyCache,
+  clearExhaustedOpenRouterKeyCache,
+  clearRejectedGeminiKeyCache,
   completeTurnWithTools,
+  normalizeOpenRouterModelKey,
   normalizeProviderBaseUrl,
   mapModelKeyToFreeModel,
   resolveFreeModelApiKeyChain,
@@ -431,5 +434,276 @@ test('completeTurnWithTools tries freemodel two first and fails over to primary 
     else process.env.FREEMODEL_TWO_API_KEY = prevTwo;
   }
 });
+
+test('resolveProviderApiKey ignores __AIST synthetic AI Studio placeholder tokens for GEMINI_API_KEY', () => {
+  assert.equal(
+    resolveProviderApiKey('GEMINI_API_KEY', {
+      GEMINI_API_KEY: '__AISTUDIO_PLACEHOLDER_TOKEN_DO_NOT_USE_123456',
+    }),
+    undefined
+  );
+  assert.equal(
+    resolveProviderApiKey('GEMINI_API_KEY', {
+      GEMINI_API_KEY: 'AIzaSyTestValidRealKeyFormat1234567890',
+    }),
+    'AIzaSyTestValidRealKeyFormat1234567890'
+  );
+});
+
+test('routeStreamingCompletion caches OpenRouter 402 credit exhaustion and routes subsequent requests directly to FreeModel', async () => {
+  const prevOpenRouter = process.env.OPENROUTER_API_KEY;
+  const prevFreeModel = process.env.FREEMODEL_API_KEY;
+  const prevTwo = process.env.FREEMODEL_TWO_API_KEY;
+  const prevGemini = process.env.GEMINI_API_KEY;
+  const originalFetch = globalThis.fetch;
+
+  clearExhaustedFreeModelKeyCache();
+  clearExhaustedOpenRouterKeyCache();
+  clearRejectedGeminiKeyCache();
+  process.env.OPENROUTER_API_KEY = 'sk-or-v1-low-credit-test-key-12345';
+  process.env.FREEMODEL_TWO_API_KEY = 'fm_two_recovery_key_12345';
+  delete process.env.FREEMODEL_API_KEY;
+  process.env.GEMINI_API_KEY = '__AISTUDIO_PLACEHOLDER_TOKEN_DO_NOT_USE_123456';
+
+  const urlsCalled: string[] = [];
+  const encoder = new TextEncoder();
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    urlsCalled.push(url);
+    if (url.includes('openrouter.ai')) {
+      return new Response(
+        JSON.stringify({
+          error: {
+            message:
+              'This request requires more credits, or fewer max_tokens. You requested up to 512 tokens, but can only afford 106.',
+            code: 402,
+          },
+        }),
+        { status: 402, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    const sseBody = [
+      'data: {"choices":[{"delta":{"content":"Recovered via FreeModel"}}]}\n\n',
+      'data: {"usage":{"prompt_tokens":8,"completion_tokens":4}}\n\n',
+      'data: [DONE]\n\n',
+    ].join('');
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(sseBody));
+          controller.close();
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const r1 = await routeStreamingCompletion({
+      providerSlug: 'openrouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      envKeyName: 'OPENROUTER_API_KEY',
+      modelKey: 'openai/gpt-6-luna',
+      messages: [{ role: 'user', content: 'Hi' }],
+      systemInstruction: 'Be concise.',
+      maxOutputTokens: 512,
+      maxRetries: 0,
+      signal: new AbortController().signal,
+      onChunk: () => {},
+    });
+    assert.equal(r1.fullText, 'Recovered via FreeModel');
+    assert.equal(r1.actualProviderSlug, 'freemodel');
+    // Only 1 OpenRouter call (no wasted 384-token shrink retry) + 1 FreeModel call
+    assert.equal(urlsCalled.filter((u) => u.includes('openrouter.ai')).length, 1);
+
+    // Next turn skips OpenRouter completely because OpenRouter 402 is in cooldown
+    const r2 = await routeStreamingCompletion({
+      providerSlug: 'openrouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      envKeyName: 'OPENROUTER_API_KEY',
+      modelKey: 'openai/gpt-6-luna',
+      messages: [{ role: 'user', content: 'Hi again' }],
+      systemInstruction: 'Be concise.',
+      maxOutputTokens: 512,
+      maxRetries: 0,
+      signal: new AbortController().signal,
+      onChunk: () => {},
+    });
+    assert.equal(r2.fullText, 'Recovered via FreeModel');
+    assert.equal(urlsCalled.filter((u) => u.includes('openrouter.ai')).length, 1);
+  } finally {
+    clearExhaustedFreeModelKeyCache();
+    clearExhaustedOpenRouterKeyCache();
+    clearRejectedGeminiKeyCache();
+    globalThis.fetch = originalFetch;
+    if (prevOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = prevOpenRouter;
+    if (prevFreeModel === undefined) delete process.env.FREEMODEL_API_KEY;
+    else process.env.FREEMODEL_API_KEY = prevFreeModel;
+    if (prevTwo === undefined) delete process.env.FREEMODEL_TWO_API_KEY;
+    else process.env.FREEMODEL_TWO_API_KEY = prevTwo;
+    if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGemini;
+  }
+});
+
+test('routeStreamingCompletion preserves freemodel two budget on 403 paid-model errors and falls back to claude-haiku-5.5', async () => {
+  const prevPrimary = process.env.FREEMODEL_API_KEY;
+  const prevTwo = process.env.FREEMODEL_TWO_API_KEY;
+  const originalFetch = globalThis.fetch;
+
+  clearExhaustedFreeModelKeyCache();
+  process.env.FREEMODEL_TWO_API_KEY = 'fm_two_paid403_test_0001';
+  process.env.FREEMODEL_API_KEY = 'fm_primary_paid403_test_0002';
+
+  const requests: Array<{ auth: string; model: string }> = [];
+  const encoder = new TextEncoder();
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const headers = (init?.headers || {}) as Record<string, string>;
+    const auth = headers.Authorization || headers.authorization || '';
+    const parsedBody = JSON.parse(String(init?.body || '{}')) as { model?: string };
+    const model = parsedBody.model || '';
+    requests.push({ auth, model });
+
+    if (model === 'claude-sonnet-5' || model === 'claude-sonnet-5-5') {
+      return new Response(
+        JSON.stringify({
+          error: {
+            message: `${model} is a paid model. Plans start at $1.49 for 30 days. Buy a plan to use it: https://freemodel.in/pricing`,
+            type: 'permission_error',
+          },
+        }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    const sseBody = [
+      'data: {"choices":[{"delta":{"content":"Free tier ok via Haiku"}}]}\n\n',
+      'data: {"usage":{"prompt_tokens":10,"completion_tokens":5}}\n\n',
+      'data: [DONE]\n\n',
+    ].join('');
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(sseBody));
+          controller.close();
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const res = await routeStreamingCompletion({
+      providerSlug: 'freemodel',
+      baseUrl: 'https://freemodel.in/v1',
+      envKeyName: 'FREEMODEL_API_KEY',
+      modelKey: 'claude-sonnet-5',
+      messages: [{ role: 'user', content: 'Hello' }],
+      systemInstruction: 'Be concise.',
+      maxOutputTokens: 256,
+      maxRetries: 0,
+      signal: new AbortController().signal,
+      onChunk: () => {},
+    });
+
+    assert.equal(res.fullText, 'Free tier ok via Haiku');
+    assert.equal(res.actualModelKey, 'claude-haiku-5.5');
+    // Both keys tried for paid model, then fallback to claude-haiku-5.5 still spent freemodel two first!
+    assert.deepEqual(requests, [
+      { auth: 'Bearer fm_two_paid403_test_0001', model: 'claude-sonnet-5' },
+      { auth: 'Bearer fm_primary_paid403_test_0002', model: 'claude-sonnet-5' },
+      { auth: 'Bearer fm_two_paid403_test_0001', model: 'claude-haiku-5.5' },
+    ]);
+  } finally {
+    clearExhaustedFreeModelKeyCache();
+    globalThis.fetch = originalFetch;
+    if (prevPrimary === undefined) delete process.env.FREEMODEL_API_KEY;
+    else process.env.FREEMODEL_API_KEY = prevPrimary;
+    if (prevTwo === undefined) delete process.env.FREEMODEL_TWO_API_KEY;
+    else process.env.FREEMODEL_TWO_API_KEY = prevTwo;
+  }
+});
+
+test('normalizeOpenRouterModelKey remaps retired Claude 3.x models and falls back cleanly on OpenRouter 404', async () => {
+  assert.equal(normalizeOpenRouterModelKey('anthropic/claude-3.7-sonnet'), 'anthropic/claude-haiku-5.5');
+  assert.equal(normalizeOpenRouterModelKey('anthropic/claude-3.5-sonnet'), 'anthropic/claude-haiku-5.5');
+  assert.equal(normalizeOpenRouterModelKey('anthropic/claude-haiku-5.5'), 'anthropic/claude-haiku-5.5');
+
+  const prevOpenRouter = process.env.OPENROUTER_API_KEY;
+  const prevFreeModel = process.env.FREEMODEL_API_KEY;
+  const prevTwo = process.env.FREEMODEL_TWO_API_KEY;
+  const originalFetch = globalThis.fetch;
+
+  clearExhaustedFreeModelKeyCache();
+  clearExhaustedOpenRouterKeyCache();
+  process.env.OPENROUTER_API_KEY = 'sk-or-test-404-key-12345';
+  process.env.FREEMODEL_TWO_API_KEY = '';
+  process.env.FREEMODEL_API_KEY = 'fm_backup_404_test_12345';
+
+  const seenModels: Array<{ url: string; model: string }> = [];
+  const encoder = new TextEncoder();
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const body = JSON.parse(String(init?.body || '{}')) as { model?: string };
+    seenModels.push({ url, model: body.model || '' });
+
+    if (url.includes('openrouter.ai')) {
+      return new Response(
+        JSON.stringify({ error: { message: 'Model is no longer available on OpenRouter', code: 404 } }),
+        { status: 404, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    const sseBody = [
+      'data: {"choices":[{"delta":{"content":"OpenRouter 404 recovered"}}]}\n\n',
+      'data: {"usage":{"prompt_tokens":8,"completion_tokens":4}}\n\n',
+      'data: [DONE]\n\n',
+    ].join('');
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(sseBody));
+          controller.close();
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const res = await routeStreamingCompletion({
+      providerSlug: 'openrouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      envKeyName: 'OPENROUTER_API_KEY',
+      modelKey: 'anthropic/claude-3.7-sonnet',
+      messages: [{ role: 'user', content: 'Hi' }],
+      systemInstruction: 'Be helpful.',
+      maxOutputTokens: 256,
+      maxRetries: 0,
+      signal: new AbortController().signal,
+      onChunk: () => {},
+    });
+
+    assert.equal(res.fullText, 'OpenRouter 404 recovered');
+    assert.equal(res.actualProviderSlug, 'freemodel');
+    assert.equal(seenModels[0].model, 'anthropic/claude-haiku-5.5');
+    assert.equal(seenModels[1].model, 'claude-haiku-5.5');
+  } finally {
+    clearExhaustedFreeModelKeyCache();
+    clearExhaustedOpenRouterKeyCache();
+    globalThis.fetch = originalFetch;
+    if (prevOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = prevOpenRouter;
+    if (prevFreeModel === undefined) delete process.env.FREEMODEL_API_KEY;
+    else process.env.FREEMODEL_API_KEY = prevFreeModel;
+    if (prevTwo === undefined) delete process.env.FREEMODEL_TWO_API_KEY;
+    else process.env.FREEMODEL_TWO_API_KEY = prevTwo;
+  }
+});
+
 
 

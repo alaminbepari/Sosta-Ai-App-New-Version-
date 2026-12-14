@@ -303,9 +303,11 @@ describe('AI Motion Video Service & Runtime', () => {
       assert.equal(storyboardCandidates[1].providerSlug, 'freemodel');
       assert.equal(storyboardCandidates[1].modelKey, 'gpt-6.2-astra');
       assert.equal(
-        storyboardCandidates.some((c) => c.modelKey === 'claude-sonnet-5-5'),
+        storyboardCandidates.some(
+          (c) => c.modelKey === 'claude-sonnet-5-5' || c.modelKey === 'claude-sonnet-5'
+        ),
         false,
-        'Paid-only claude-sonnet-5-5 must not be auto-selected on FreeModel'
+        'Paid-only claude-sonnet-5 and claude-sonnet-5-5 must not be auto-selected on FreeModel'
       );
 
       const renderModel = resolveMotionModelForStage('renderCode');
@@ -570,8 +572,12 @@ describe('AI Motion Video Service & Runtime', () => {
     assert.ok(exportHtml.includes('is25D'));
   });
 
-  it('recognizes Cartesia and ElevenLabs TTS configuration and falls back from Cartesia to ElevenLabs seamlessly', async () => {
-    const { isAnyServerTtsConfigured, synthesizeMotionTtsClip } = await import('./motionVideoService');
+  it('recognizes Cartesia and ElevenLabs TTS configuration and caches rejected Cartesia keys cleanly', async () => {
+    const {
+      clearRejectedTtsKeyCache,
+      isAnyServerTtsConfigured,
+      synthesizeMotionTtsClip,
+    } = await import('./motionVideoService');
     const keys = ['CARTESIA_API_KEY', 'ELEVENLABS_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY'];
     const saved: Record<string, string | undefined> = {};
     keys.forEach((k) => {
@@ -583,6 +589,7 @@ describe('AI Motion Video Service & Runtime', () => {
     saveMotionVideoConfig({ ...prevMotionCfg, voiceProvider: 'auto', voiceoverEnabled: true });
 
     try {
+      clearRejectedTtsKeyCache();
       assert.equal(isAnyServerTtsConfigured(), false);
       process.env.CARTESIA_API_KEY = 'sk_car_test_tts_123456';
       assert.equal(isAnyServerTtsConfigured(), true);
@@ -591,14 +598,15 @@ describe('AI Motion Video Service & Runtime', () => {
       process.env.ELEVENLABS_API_KEY = 'xi_test_tts_123456';
       assert.equal(isAnyServerTtsConfigured(), true);
 
-      // Both configured: Cartesia fails with 402 -> automatically falls back to ElevenLabs
+      // Both configured: Cartesia uses X-API-Key first; on 401 tries Bearer; if still 401 caches rejection and falls back to ElevenLabs
       process.env.CARTESIA_API_KEY = 'sk_car_test_tts_123456';
-      const urlsCalled: string[] = [];
-      globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const calls: Array<{ url: string; hasXApiKey: boolean }> = [];
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
-        urlsCalled.push(url);
+        const headers = (init?.headers || {}) as Record<string, string>;
+        calls.push({ url, hasXApiKey: Boolean(headers['X-API-Key']) });
         if (url.includes('api.cartesia.ai')) {
-          return new Response('Credits exhausted', { status: 402 });
+          return new Response('Invalid API key', { status: 401 });
         }
         if (url.includes('api.elevenlabs.io')) {
           return new Response(Uint8Array.from([0x49, 0x44, 0x33, 0x03, 0x00]), {
@@ -609,16 +617,25 @@ describe('AI Motion Video Service & Runtime', () => {
         throw new Error(`Unexpected URL: ${url}`);
       }) as typeof fetch;
 
-      const out = await synthesizeMotionTtsClip({
+      const out1 = await synthesizeMotionTtsClip({
         text: 'Hello from Cartesia and ElevenLabs TTS test.',
         voiceName: 'Kore',
       });
-      assert.equal(urlsCalled.length, 2);
-      assert.ok(urlsCalled[0].includes('api.cartesia.ai/tts/bytes'));
-      assert.ok(urlsCalled[1].includes('api.elevenlabs.io/v1/text-to-speech/'));
-      assert.ok(out.audioDataUrl.startsWith('data:audio/mpeg;base64,'));
-      assert.match(out.engineLabel, /ElevenLabs Voice/i);
+      assert.equal(calls[0].hasXApiKey, true);
+      assert.equal(calls.filter((c) => c.url.includes('api.cartesia.ai')).length, 2);
+      assert.ok(out1.audioDataUrl.startsWith('data:audio/mpeg;base64,'));
+      assert.match(out1.engineLabel, /ElevenLabs Voice/i);
+
+      // Second call skips rejected Cartesia key immediately without another 401 round-trip
+      const callsBeforeSecond = calls.length;
+      const out2 = await synthesizeMotionTtsClip({
+        text: 'Second scene voiceover clip.',
+        voiceName: 'Kore',
+      });
+      assert.equal(calls.slice(callsBeforeSecond).filter((c) => c.url.includes('api.cartesia.ai')).length, 0);
+      assert.match(out2.engineLabel, /ElevenLabs Voice/i);
     } finally {
+      clearRejectedTtsKeyCache();
       globalThis.fetch = prevFetch;
       saveMotionVideoConfig(prevMotionCfg);
       for (const [k, v] of Object.entries(saved)) {
@@ -627,4 +644,53 @@ describe('AI Motion Video Service & Runtime', () => {
       }
     }
   });
+
+  it('reports per-provider voice readiness accurately and excludes claude-sonnet-5 from Claude artifact auto candidates', async () => {
+    const { getVoiceProviderReadiness } = await import('./motionVideoService');
+    const { resolveClaudeMotionCandidates } = await import('./claudeMotionArtifactService');
+
+    const keys = [
+      'CARTESIA_API_KEY',
+      'ELEVENLABS_API_KEY',
+      'GEMINI_API_KEY',
+      'OPENAI_API_KEY',
+      'FREEMODEL_API_KEY',
+    ];
+    const saved: Record<string, string | undefined> = {};
+    keys.forEach((k) => {
+      saved[k] = process.env[k];
+      delete process.env[k];
+    });
+
+    try {
+      process.env.CARTESIA_API_KEY = 'sk_car_ready_123456';
+      process.env.GEMINI_API_KEY = '__AIST_SYNTHETIC_IGNORED';
+      process.env.FREEMODEL_API_KEY = 'fm_test_claude_artifact_12345';
+
+      assert.deepEqual(getVoiceProviderReadiness(), {
+        cartesia: true,
+        elevenlabs: false,
+        gemini: false,
+        openai: false,
+        neural: true,
+      });
+
+      const claudeCandidates = resolveClaudeMotionCandidates('auto');
+      assert.ok(claudeCandidates.some((c) => c.modelKey === 'claude-haiku-5.5'));
+      assert.equal(
+        claudeCandidates.some(
+          (c) =>
+            c.providerSlug === 'freemodel' &&
+            (c.modelKey === 'claude-sonnet-5' || c.modelKey === 'claude-sonnet-5-5')
+        ),
+        false
+      );
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
 });
+

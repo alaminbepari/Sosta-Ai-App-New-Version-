@@ -688,18 +688,27 @@ export function parseFriendlyProviderError(rawInput: unknown, context: 'chat' | 
   const raw = rawInput instanceof Error ? rawInput.message : String(rawInput ?? '');
   let extracted = raw;
   let errorCode: number | undefined;
+  let errorType = '';
 
   try {
-    const outer = JSON.parse(raw) as { error?: { message?: string; code?: number; status?: string } };
+    const outer = JSON.parse(raw) as {
+      error?: { message?: string; code?: number; status?: string; type?: string };
+    };
     if (typeof outer.error?.code === 'number') {
       errorCode = outer.error.code;
+    }
+    if (typeof outer.error?.type === 'string') {
+      errorType = outer.error.type.toLowerCase();
     }
     const innerMsg = outer.error?.message;
     if (innerMsg) {
       try {
-        const inner = JSON.parse(innerMsg) as { error?: { message?: string; code?: number } };
+        const inner = JSON.parse(innerMsg) as { error?: { message?: string; code?: number; type?: string } };
         if (typeof inner.error?.code === 'number') {
           errorCode = inner.error.code;
+        }
+        if (typeof inner.error?.type === 'string' && !errorType) {
+          errorType = inner.error.type.toLowerCase();
         }
         extracted = inner.error?.message || innerMsg;
       } catch {
@@ -717,8 +726,12 @@ export function parseFriendlyProviderError(rawInput: unknown, context: 'chat' | 
     errorCode === 401 ||
     errorCode === 402 ||
     errorCode === 403 ||
+    errorType === 'permission_error' ||
     lower === 'user not found.' ||
     lower === 'user not found' ||
+    lower.includes('is a paid model') ||
+    lower.includes('buy a plan to use it') ||
+    lower.includes('freemodel.in') ||
     lower.includes('no auth credentials') ||
     lower.includes('invalid credentials') ||
     lower.includes('incorrect api key') ||

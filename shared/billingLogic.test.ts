@@ -569,6 +569,21 @@ test('promo campaign parsing, expiry checks, and effective pricing discounts wor
   assert.equal(starterPricing.monthlyEffectiveUsd, 9);
 });
 
+test('parseFriendlyProviderError hides FreeModel paid-model pricing URLs and permission_error details', () => {
+  const err403 = JSON.stringify({
+    error: {
+      message:
+        'Claude Sonnet 5.5 is a paid model. Plans start at $1.49 for 30 days. Buy a plan to use it: https://freemodel.in/pricing?utm_source=api',
+      type: 'permission_error',
+    },
+  });
+  const friendly = parseFriendlyProviderError(err403, 'chat');
+  assert.equal(friendly.includes('freemodel.in'), false);
+  assert.equal(friendly.includes('paid model'), false);
+  assert.equal(/temporarily|switch to another/i.test(friendly), true);
+});
+
+
 
 
 

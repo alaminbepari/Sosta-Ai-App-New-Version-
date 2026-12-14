@@ -17,7 +17,7 @@ import type {
   RawFootageZoomBeat,
 } from '../shared/facetalk';
 import type { ProviderSlug } from '../shared/types';
-import { isProviderEnvConfigured, routeStreamingCompletion } from './aiRouter';
+import { ProviderHttpError, isProviderEnvConfigured, routeStreamingCompletion } from './aiRouter';
 import { fetchReferenceVideoContext } from './claudeMotionDirector';
 import { db, getMotionVideoConfig } from './db';
 import { getStudioBrainContext, recordBrainLearning } from './motionStudioBrain';
@@ -27,6 +27,8 @@ import {
 } from './motionVideoService';
 
 const FREEMODEL_BASE_URL = 'https://freemodel.in/v1';
+const FREEMODEL_PAID_MODEL_AUTO_SKIP_RE =
+  /^(claude-sonnet-5|claude-sonnet-5-5|claude-opus-5-5|gpt-6-luna)$/i;
 
 // Short-lived in-memory skip cache so exhausted/paid models aren't retried on every turn
 const skippedProviderUntil = new Map<string, number>();
@@ -44,13 +46,22 @@ function isSkipped(map: Map<string, number>, key: string): boolean {
 
 function markFailureForFastFailover(
   model: ResolvedMotionClaudeModel,
-  errMsg: string
+  errMsg: string,
+  err?: unknown
 ): void {
-  const msg = errMsg.toLowerCase();
-  if (msg.includes('402') || msg.includes('credits') || msg.includes('can only afford')) {
+  const httpStatus = err instanceof ProviderHttpError ? err.status : undefined;
+  const rawBody = err instanceof ProviderHttpError ? err.rawBody.toLowerCase() : '';
+  const msg = `${errMsg} ${rawBody}`.toLowerCase();
+  if (httpStatus === 402 || msg.includes('402') || msg.includes('credits') || msg.includes('can only afford')) {
     skippedProviderUntil.set(model.providerSlug, Date.now() + 5 * 60 * 1000);
   }
-  if (msg.includes('403') || msg.includes('paid model') || msg.includes('upgrade_required')) {
+  if (
+    httpStatus === 403 ||
+    msg.includes('403') ||
+    msg.includes('paid model') ||
+    msg.includes('permission_error') ||
+    msg.includes('upgrade_required')
+  ) {
     skippedModelUntil.set(`${model.providerSlug}:${model.modelKey.toLowerCase()}`, Date.now() + 10 * 60 * 1000);
   }
 }
@@ -100,9 +111,19 @@ function queryActiveModelsByPattern(pattern: RegExp, preferredModelId?: string):
       }
     }
 
-    const matching = rows.filter((r) =>
-      pattern.test(`${String(r.display_name || '')} ${String(r.model_key || '')}`)
-    );
+    const matching = rows.filter((r) => {
+      if (!pattern.test(`${String(r.display_name || '')} ${String(r.model_key || '')}`)) {
+        return false;
+      }
+      if (
+        String(r.provider_slug || '') === 'freemodel' &&
+        String(r.id) !== preferredModelId &&
+        FREEMODEL_PAID_MODEL_AUTO_SKIP_RE.test(String(r.model_key || ''))
+      ) {
+        return false;
+      }
+      return true;
+    });
 
     // Prefer fast, reliably-working models first (FreeModel free tier + direct keys + fast OpenRouter)
     matching.sort((a, b) => {
@@ -113,8 +134,8 @@ function queryActiveModelsByPattern(pattern: RegExp, preferredModelId?: string):
         if (slug === 'anthropic' || slug === 'openai') s += 45;
         else if (slug === 'freemodel') s += 40;
         else if (slug === 'openrouter') s += 25;
-        if (/haiku|astra|claude-sonnet-5(?!\.5)/.test(key)) s += 20;
-        if (/sonnet-5\.5|opus-5\.5/.test(key)) s -= 10;
+        if (/haiku|astra/.test(key)) s += 20;
+        if (/sonnet-5|opus-5|gpt-6-luna/.test(key)) s -= 15;
         return s;
       };
       return score(b) - score(a);
@@ -187,22 +208,13 @@ export function resolveClaudeMotionCandidates(preferredModelId?: string): Resolv
   const claude = queryActiveModelsByPattern(/\b(claude|anthropic)\b/i, effectivePreferred);
   const hasExplicitFirst = Boolean(effectivePreferred && claude[0]?.id === effectivePreferred);
 
-  // Ensure FreeModel's fast free Claude models (Claude Haiku 5.5 & Claude Sonnet 5) are prioritized when FREEMODEL_API_KEY is set
+  // Ensure FreeModel's fast verified free Claude model (Claude Haiku 5.5) is prioritized when FREEMODEL_API_KEY is set
   if (isProviderEnvConfigured('FREEMODEL_API_KEY')) {
     const fmClaudeModels: ResolvedMotionClaudeModel[] = [
       {
         id: 'fm-claude-haiku-5.5',
         displayName: 'Claude Haiku 5.5 (FreeModel)',
         modelKey: 'claude-haiku-5.5',
-        providerSlug: 'freemodel',
-        baseUrl: FREEMODEL_BASE_URL,
-        envKeyName: 'FREEMODEL_API_KEY',
-        maxOutputTokens: 6144,
-      },
-      {
-        id: 'fm-claude-sonnet-5',
-        displayName: 'Claude Sonnet 5 (FreeModel)',
-        modelKey: 'claude-sonnet-5',
         providerSlug: 'freemodel',
         baseUrl: FREEMODEL_BASE_URL,
         envKeyName: 'FREEMODEL_API_KEY',
@@ -520,14 +532,14 @@ Return ONLY valid JSON (no markdown fences) with this exact shape:
         : err instanceof Error
         ? err.message
         : String(err);
-      markFailureForFastFailover(model, msg);
+      markFailureForFastFailover(model, msg, err);
       if (guard.wasTimedOut()) {
         console.info(
           `[ClaudeMotionArtifact] GPT stage timed out on ${model.displayName}; switching to next candidate.`
         );
       } else {
         console.warn(
-          `[ClaudeMotionArtifact] GPT stage failed on ${model.displayName}:`,
+          `[ClaudeMotionArtifact] GPT stage switching from ${model.displayName}:`,
           msg
         );
       }
@@ -1065,14 +1077,14 @@ VISUAL CRAFT STANDARDS (CLAUDE ARTIFACT QUALITY):
         : err instanceof Error
         ? err.message
         : String(err);
-      markFailureForFastFailover(model, msg);
+      markFailureForFastFailover(model, msg, err);
       if (guard.wasTimedOut()) {
         console.info(
           `[ClaudeMotionArtifact] Animation stage timed out on ${model.displayName}; switching to next candidate.`
         );
       } else {
         console.warn(
-          `[ClaudeMotionArtifact] Claude generation failed on ${model.displayName}:`,
+          `[ClaudeMotionArtifact] Animation stage switching from ${model.displayName}:`,
           msg
         );
       }
@@ -1277,14 +1289,14 @@ Return ONLY the complete updated HTML document (<!DOCTYPE html> ... </html>).`,
         : err instanceof Error
         ? err.message
         : String(err);
-      markFailureForFastFailover(model, msg);
+      markFailureForFastFailover(model, msg, err);
       if (guard.wasTimedOut()) {
         console.info(
           `[ClaudeMotionArtifact] Scene edit timed out on ${model.displayName}; trying fallback.`
         );
       } else {
         console.warn(
-          `[ClaudeMotionArtifact] Claude edit failed on ${model.displayName}:`,
+          `[ClaudeMotionArtifact] Scene edit switching from ${model.displayName}:`,
           msg
         );
       }
