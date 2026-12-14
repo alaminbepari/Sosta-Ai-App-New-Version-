@@ -1499,6 +1499,54 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  planClaudeMotionWithGPT: (payload: {
+    prompt: string;
+    aspectRatio?: import('../../shared/claudeMotionArtifact').ClaudeMotionAspectRatio;
+    style?: import('../../shared/claudeMotionArtifact').ClaudeMotionStyle;
+    referenceUrl?: string;
+    modelId?: string;
+  }) =>
+    requestJson<{
+      plan: import('../../shared/claudeMotionArtifact').ClaudeMotionDirectorPlan;
+      gptModelUsed: string;
+      usedFallback: boolean;
+    }>('/api/motion-video/claude-director/plan', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  generateClaudeMotionArtifact: (payload: {
+    script: string;
+    durationInSeconds: number;
+    aspectRatio: import('../../shared/claudeMotionArtifact').ClaudeMotionAspectRatio;
+    style?: import('../../shared/claudeMotionArtifact').ClaudeMotionStyle;
+    directorPlan?: import('../../shared/claudeMotionArtifact').ClaudeMotionDirectorPlan;
+    referenceUrl?: string;
+    modelId?: string;
+  }) =>
+    requestJson<{
+      artifact: import('../../shared/claudeMotionArtifact').ClaudeMotionArtifact;
+      claudeModelUsed: string;
+      usedFallback: boolean;
+    }>('/api/motion-video/claude-artifact/generate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  editClaudeMotionArtifact: (payload: {
+    currentArtifact: import('../../shared/claudeMotionArtifact').ClaudeMotionArtifact;
+    editInstruction: string;
+    modelId?: string;
+  }) =>
+    requestJson<{
+      artifact: import('../../shared/claudeMotionArtifact').ClaudeMotionArtifact;
+      claudeModelUsed: string;
+      usedFallback: boolean;
+    }>('/api/motion-video/claude-artifact/edit', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   adminGetMotionVideo: () =>
     requestJson<{
       config: MotionVideoAdminConfig;

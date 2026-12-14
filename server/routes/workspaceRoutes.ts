@@ -128,6 +128,11 @@ import {
   writeVoiceoverFromPrompt,
 } from '../claudeMotionDirector';
 import {
+  directScriptAndPlanWithGPT,
+  editClaudeMotionArtifact,
+  generateClaudeMotionArtifact,
+} from '../claudeMotionArtifactService';
+import {
   detectLanguageMetadata,
   normalizeAudioMimeType,
   stripMarkdownForSpeech,
@@ -5593,6 +5598,122 @@ workspaceRouter.post('/motion-video/edit-animation', requireAuth, aiRateLimit, a
   } catch (err) {
     res.status(500).json({
       error: err instanceof Error ? err.message : 'Failed to edit and re-render animation.',
+    });
+  }
+});
+
+workspaceRouter.post('/motion-video/claude-director/plan', requireAuth, aiRateLimit, async (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+  const aspectRatio =
+    req.body?.aspectRatio === '16:9' || req.body?.aspectRatio === '1:1' ? req.body.aspectRatio : '9:16';
+  const style = typeof req.body?.style === 'string' ? req.body.style : 'auto';
+  const referenceUrl =
+    typeof req.body?.referenceUrl === 'string' ? req.body.referenceUrl.trim() : undefined;
+  const modelId = typeof req.body?.modelId === 'string' ? req.body.modelId : 'auto';
+  if (!prompt) {
+    res.status(400).json({ error: 'Prompt is required.' });
+    return;
+  }
+  const t0 = Date.now();
+  try {
+    const out = await directScriptAndPlanWithGPT({
+      prompt,
+      aspectRatio,
+      style: style as any,
+      referenceUrl,
+      modelId,
+    });
+    logMotionStudioUsage({
+      userId: req.authUser!.id,
+      modelId: modelId || 'gpt-director',
+      providerSlug: 'openai',
+      inputTokens: out.inputTokens,
+      outputTokens: out.outputTokens,
+      latencyMs: Date.now() - t0,
+      status: out.usedFallback ? 'fallback' : 'success',
+    });
+    res.json(out);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to plan motion video with GPT.',
+    });
+  }
+});
+
+workspaceRouter.post('/motion-video/claude-artifact/generate', requireAuth, aiRateLimit, async (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  const script = typeof req.body?.script === 'string' ? req.body.script.trim() : '';
+  const durationInSeconds = Math.max(4, Math.min(180, Number(req.body?.durationInSeconds) || 10));
+  const aspectRatio =
+    req.body?.aspectRatio === '16:9' || req.body?.aspectRatio === '1:1' ? req.body.aspectRatio : '9:16';
+  const style = typeof req.body?.style === 'string' ? req.body.style : 'auto';
+  const directorPlan = req.body?.directorPlan;
+  const referenceUrl =
+    typeof req.body?.referenceUrl === 'string' ? req.body.referenceUrl.trim() : undefined;
+  const modelId = typeof req.body?.modelId === 'string' ? req.body.modelId : 'auto';
+  if (!script) {
+    res.status(400).json({ error: 'Script is required.' });
+    return;
+  }
+  const t0 = Date.now();
+  try {
+    const out = await generateClaudeMotionArtifact({
+      script,
+      durationInSeconds,
+      aspectRatio,
+      style: style as any,
+      directorPlan,
+      referenceUrl,
+      modelId,
+    });
+    logMotionStudioUsage({
+      userId: req.authUser!.id,
+      modelId: modelId || 'claude-artifact',
+      providerSlug: 'anthropic',
+      inputTokens: out.inputTokens,
+      outputTokens: out.outputTokens,
+      latencyMs: Date.now() - t0,
+      status: out.usedFallback ? 'fallback' : 'success',
+    });
+    res.json(out);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to generate Claude motion artifact.',
+    });
+  }
+});
+
+workspaceRouter.post('/motion-video/claude-artifact/edit', requireAuth, aiRateLimit, async (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  const currentArtifact = req.body?.currentArtifact;
+  const editInstruction =
+    typeof req.body?.editInstruction === 'string' ? req.body.editInstruction.trim() : '';
+  const modelId = typeof req.body?.modelId === 'string' ? req.body.modelId : 'auto';
+  if (!currentArtifact || typeof currentArtifact.htmlCode !== 'string' || !editInstruction) {
+    res.status(400).json({ error: 'Current artifact and edit instruction are required.' });
+    return;
+  }
+  const t0 = Date.now();
+  try {
+    const out = await editClaudeMotionArtifact({
+      currentArtifact,
+      editInstruction,
+      modelId,
+    });
+    logMotionStudioUsage({
+      userId: req.authUser!.id,
+      modelId: modelId || 'claude-artifact-edit',
+      providerSlug: 'anthropic',
+      inputTokens: out.inputTokens,
+      outputTokens: out.outputTokens,
+      latencyMs: Date.now() - t0,
+      status: out.usedFallback ? 'fallback' : 'success',
+    });
+    res.json(out);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to edit Claude motion artifact.',
     });
   }
 });

@@ -24,6 +24,7 @@ import type {
 } from '../../../shared/facetalk';
 import { useAppVoiceEngine } from '../../hooks/useAppVoiceEngine';
 import { api } from '../../lib/api';
+import { exportMotionVideoToFile } from '../../lib/videoExporter';
 import { FacetalkComposition } from '../remotion/FacetalkComposition';
 
 export interface RemotionVideoCardProps {
@@ -104,6 +105,7 @@ export const RemotionVideoCard: React.FC<RemotionVideoCardProps> = ({
 }) => {
   const { generateVoice, isGenerating: restoringVoice } = useAppVoiceEngine();
   const playerRef = useRef<PlayerRef | null>(null);
+  const playerStageRef = useRef<HTMLDivElement | null>(null);
   const [plan, setPlan] = useState<FacetalkAnimationPlan>(initialPlan);
   const [muted, setMuted] = useState(false);
   const [enableSfx, setEnableSfx] = useState(true);
@@ -113,6 +115,7 @@ export const RemotionVideoCard: React.FC<RemotionVideoCardProps> = ({
   const [aiEditing, setAiEditing] = useState(false);
   const [renderVersion, setRenderVersion] = useState(0);
   const [exporting, setExporting] = useState(false);
+  const [exportProgress, setExportProgress] = useState<number>(0);
   const [exportNote, setExportNote] = useState<string | null>(null);
 
   useEffect(() => {
@@ -182,27 +185,38 @@ export const RemotionVideoCard: React.FC<RemotionVideoCardProps> = ({
   };
 
   const handleExportMp4 = async () => {
+    if (exporting) return;
     setExporting(true);
-    setExportNote(null);
+    setExportProgress(0);
+    setExportNote('Rendering Remotion frames to MP4...');
     try {
-      const bundle = {
-        ...plan,
-        audioIncluded: Boolean(audioUrl),
-        sfxEnabled: enableSfx,
-        exportedAt: new Date().toISOString(),
-      };
-      const blob = new Blob([JSON.stringify(bundle, null, 2)], {
-        type: 'application/json',
+      playerRef.current?.pause();
+      const exportFps = Math.min(24, fps);
+      const res = await exportMotionVideoToFile({
+        title: plan.title || 'remotion-motion-video',
+        width: dims.width,
+        height: dims.height,
+        fps: exportFps,
+        durationInSeconds: Math.max(2, plan.durationInSeconds || 8),
+        audioUrl,
+        getTargetElement: () => playerStageRef.current,
+        onSeek: (timeSec) => {
+          const targetFrame = Math.min(
+            durationInFrames - 1,
+            Math.max(0, Math.round(timeSec * fps))
+          );
+          playerRef.current?.seekTo(targetFrame);
+        },
+        onProgress: (pct) => {
+          setExportProgress(pct);
+        },
       });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${(plan.title || 'facetalk-motion').toLowerCase().replace(/[^a-z0-9]+/gi, '-')}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      setExportNote('Remotion project bundle downloaded.');
+      setExportNote(`Exported ${res.extension.toUpperCase()} (${res.filename})!`);
+    } catch (err) {
+      setExportNote(err instanceof Error ? err.message : 'MP4 export failed.');
     } finally {
       setExporting(false);
+      setExportProgress(0);
     }
   };
 
@@ -256,6 +270,7 @@ export const RemotionVideoCard: React.FC<RemotionVideoCardProps> = ({
       {/* Interactive Remotion Player Stage */}
       <div className="flex justify-center bg-[#EFEFEF] dark:bg-[#171717] rounded-xl border border-[#E5E5E5] dark:border-[#2e2e2e] p-3">
         <div
+          ref={playerStageRef}
           className="relative rounded-lg overflow-hidden bg-black shadow-lg"
           style={{
             width:
@@ -378,7 +393,7 @@ export const RemotionVideoCard: React.FC<RemotionVideoCardProps> = ({
             ) : (
               <Download className="w-3.5 h-3.5" />
             )}
-            <span>Export</span>
+            <span>{exporting ? `${exportProgress}%` : 'Export MP4'}</span>
           </button>
         </div>
       </div>

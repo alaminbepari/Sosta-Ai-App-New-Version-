@@ -16,6 +16,11 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ClaudeMotionArtifact,
+  ClaudeMotionDirectorPlan,
+  ClaudeMotionStyle,
+} from '../../../shared/claudeMotionArtifact';
+import type {
   FacetalkAnimationPlan,
   FacetalkAspectRatio,
   FacetalkVideoType,
@@ -24,6 +29,7 @@ import type { MotionVoiceName } from '../../../shared/motionVideo';
 import type { AIModelRecord } from '../../../shared/types';
 import { useAppVoiceEngine } from '../../hooks/useAppVoiceEngine';
 import { api } from '../../lib/api';
+import { ClaudeMotionPlayer } from './ClaudeMotionPlayer';
 import { RemotionVideoCard } from './RemotionVideoCard';
 import { VoiceCard } from './VoiceCard';
 
@@ -51,6 +57,13 @@ type ChatItem =
       audioUrl?: string;
       waveformPeaks?: number[];
       modelUsed: string;
+    }
+  | {
+      id: string;
+      role: 'claude-video';
+      artifact: ClaudeMotionArtifact;
+      audioUrl?: string;
+      waveformPeaks?: number[];
     };
 
 interface MotionChatSession {
@@ -350,31 +363,37 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ onBack }) => {
     setCreatingVideoId(voiceCardId);
     setErrorMsg(null);
     try {
-      const res = await api.generateFacetalkAnimation({
+      setStatusStep('Claude is coding custom SVG & motion graphics...');
+      const styleMap: Record<FacetalkVideoType, ClaudeMotionStyle> = {
+        auto: 'auto',
+        '3d-motion': '3d-motion',
+        cartoon: '2d-cartoon',
+        infographic: 'infographic',
+        'motion-promo': 'kinetic-explainer',
+      };
+      const res = await api.generateClaudeMotionArtifact({
         script: card.script,
         durationInSeconds: card.durationInSeconds,
         aspectRatio,
+        style: styleMap[videoType] || 'auto',
         modelId: selectedModelId,
         referenceUrl: referenceUrl.trim() || undefined,
-        videoType,
       });
       setMessages((prev) => [
         ...prev,
         {
-          id: `vid-${Date.now()}`,
-          role: 'video',
-          plan: res.plan,
+          id: `cvid-${Date.now()}`,
+          role: 'claude-video',
+          artifact: res.artifact,
           audioUrl: card.audioUrl,
           waveformPeaks: card.waveformPeaks,
-          modelUsed: res.usedFallback
-            ? `${res.modelDisplayName || 'Studio Engine'} (No .env API Key)`
-            : res.modelDisplayName || 'AI Model',
         },
       ]);
       scrollToBottom();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to create Facetalk animation.');
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to create Claude motion video.');
     } finally {
+      setStatusStep(null);
       setCreatingVideoId(null);
     }
   };
@@ -391,32 +410,38 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ onBack }) => {
     scrollToBottom();
 
     try {
-      const prevVideos = messages.filter((m) => m.role === 'video');
-      const lastVideo = prevVideos[prevVideos.length - 1];
+      const prevClaudeVideos = messages.filter((m) => m.role === 'claude-video');
+      const lastVideo = prevClaudeVideos[prevClaudeVideos.length - 1];
       const continuityPrompt =
-        lastVideo && lastVideo.role === 'video'
-          ? `${prompt}\n(Context: This is video #${prevVideos.length + 1} in the same chat after "${lastVideo.plan.title}". Keep continuity if the user is making a sequel/part 2, otherwise create a fresh video.)`
+        lastVideo && lastVideo.role === 'claude-video'
+          ? `${prompt}\n(Context: This is video #${prevClaudeVideos.length + 1} in the same chat after "${lastVideo.artifact.title}".)`
           : prompt;
 
+      const styleMap: Record<FacetalkVideoType, ClaudeMotionStyle> = {
+        auto: 'auto',
+        '3d-motion': '3d-motion',
+        cartoon: '2d-cartoon',
+        infographic: 'infographic',
+        'motion-promo': 'kinetic-explainer',
+      };
+      const claudeStyle = styleMap[videoType] || 'auto';
       const refUrl = referenceUrl.trim() || undefined;
-      if (refUrl) {
-        setStatusStep('1/4 · Checking reference video & trending style...');
-        await api.analyzeMotionReference(refUrl).catch(() => null);
-      }
 
-      setStatusStep(refUrl ? '2/4 · AI writing voiceover script...' : '1/3 · AI writing voiceover script...');
-      const scriptRes = await api.writeMotionVoiceoverScript({
+      setStatusStep('1/3 · GPT is writing script & directing scenes...');
+      const gptOut = await api.planClaudeMotionWithGPT({
         prompt: continuityPrompt,
-        modelId: selectedModelId,
+        aspectRatio,
+        style: claudeStyle,
         referenceUrl: refUrl,
-        videoType,
+        modelId: selectedModelId,
       });
-      const finalScript = scriptRes.voiceoverScript;
+      const directorPlan: ClaudeMotionDirectorPlan = gptOut.plan;
+      const finalScript = directorPlan.voiceoverScript;
 
-      setStatusStep(refUrl ? '3/4 · Generating emotional voiceover...' : '2/3 · Generating emotional voiceover...');
+      setStatusStep('2/3 · Generating emotional voiceover...');
       let audioUrl: string | undefined;
       let waveformPeaks: number[] | undefined;
-      let durationInSeconds = 8;
+      let durationInSeconds = Math.max(8, Math.round(finalScript.split(/\s+/).length / 2.2));
 
       try {
         const voiceRes = await generateVoice(finalScript, 'Kore');
@@ -425,7 +450,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ onBack }) => {
         durationInSeconds = voiceRes.durationInSeconds;
       } catch (voiceErr) {
         try {
-          // Retry once with compact script if first TTS attempt timed out
           const retryRes = await generateVoice(finalScript.slice(0, 900), 'Kore');
           audioUrl = retryRes.audioUrl;
           waveformPeaks = retryRes.waveformPeaks;
@@ -439,27 +463,29 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ onBack }) => {
         }
       }
 
-      setStatusStep(refUrl ? '4/4 · Directing & rendering final video...' : '3/3 · Directing multi-scene motion video...');
-      const res = await api.generateFacetalkAnimation({
+      setStatusStep('3/3 · Claude is coding custom SVG & motion video...');
+      const claudeOut = await api.generateClaudeMotionArtifact({
         script: finalScript,
         durationInSeconds,
         aspectRatio,
-        modelId: selectedModelId,
+        style: claudeStyle,
+        directorPlan,
         referenceUrl: refUrl,
-        videoType,
+        modelId: selectedModelId,
       });
 
       setMessages((prev) => [
         ...prev,
         {
-          id: `vid-${Date.now()}`,
-          role: 'video',
-          plan: res.plan,
+          id: `cvid-${Date.now()}`,
+          role: 'claude-video',
+          artifact: {
+            ...claudeOut.artifact,
+            gptModelUsed: gptOut.gptModelUsed,
+            claudeModelUsed: claudeOut.claudeModelUsed,
+          },
           audioUrl,
           waveformPeaks,
-          modelUsed: res.usedFallback
-            ? `${res.modelDisplayName || 'Studio Engine'} (No .env API Key)`
-            : res.modelDisplayName || scriptRes.modelDisplayName,
         },
       ]);
       scrollToBottom();
@@ -492,7 +518,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ onBack }) => {
               <h1 className="text-sm font-semibold tracking-tight">AI Motion Studio</h1>
             </div>
             <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#FAFAFA] dark:bg-[#212121] border border-[#E5E5E5] dark:border-[#2e2e2e] text-[#6B6B6B] dark:text-neutral-400">
-              Remotion Engine
+              Claude + GPT Engine
             </span>
           </div>
 
@@ -564,6 +590,36 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ onBack }) => {
                     isAnimating={creatingVideoId === item.id}
                     onSelectVoicePreset={(preset) => void handleRegenerateVoicePreset(item.id, preset)}
                     onAnimateWithVoice={() => void handleAnimateFromVoice(item.id)}
+                  />
+                </div>
+              );
+            }
+
+            if (item.role === 'claude-video') {
+              return (
+                <div key={item.id} className="max-w-xl">
+                  <ClaudeMotionPlayer
+                    artifact={item.artifact}
+                    audioUrl={item.audioUrl}
+                    selectedModelId={selectedModelId}
+                    onUpdateArtifact={(updatedArtifact) =>
+                      setMessages((prev) =>
+                        prev.map((m) =>
+                          m.id === item.id && m.role === 'claude-video'
+                            ? { ...m, artifact: updatedArtifact }
+                            : m
+                        )
+                      )
+                    }
+                    onUpdateAudio={(newAudioUrl, newPeaks) =>
+                      setMessages((prev) =>
+                        prev.map((m) =>
+                          m.id === item.id && m.role === 'claude-video'
+                            ? { ...m, audioUrl: newAudioUrl, waveformPeaks: newPeaks }
+                            : m
+                        )
+                      )
+                    }
                   />
                 </div>
               );
