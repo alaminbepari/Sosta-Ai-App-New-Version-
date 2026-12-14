@@ -2159,7 +2159,7 @@ export function ChatInterface({
             type="button"
             onClick={onOpenMobileMenu}
             aria-label="Open navigation menu"
-            className="lg:hidden w-9 h-9 rounded-full bg-white dark:bg-[#2B2B2B] border border-black/[0.06] dark:border-white/[0.08] shadow-[0_1px_6px_rgba(0,0,0,0.08)] inline-flex items-center justify-center text-[#0D0D0D] dark:text-[#ECECEC] active:scale-95 transition-all shrink-0"
+            className="lg:hidden w-9 h-9 rounded-full bg-white dark:bg-[#2B2B2B] border border-black/[0.06] dark:border-white/[0.08] shadow-[0_1px_6px_rgba(0,0,0,0.08)] inline-flex items-center justify-center text-[#3B3B5E] active:scale-95 transition-all shrink-0"
           >
             <svg
               className="w-[17px] h-[17px]"
@@ -2181,7 +2181,7 @@ export function ChatInterface({
               type="button"
               onClick={onOpenSidebar}
               aria-label="Expand sidebar"
-              className="hidden lg:inline-flex w-9 h-9 rounded-full text-[#5C5C5C] dark:text-[#B4B4B4] hover:bg-[#F4F4F4] dark:hover:bg-[#2F2F2F] items-center justify-center transition-colors shrink-0"
+              className="hidden lg:inline-flex w-9 h-9 rounded-full text-[#3B3B5E] hover:bg-[#F4F4F4] dark:hover:bg-[#2F2F2F] items-center justify-center transition-colors shrink-0"
             >
               <PanelLeft className="w-[18px] h-[18px]" />
             </button>
@@ -2259,7 +2259,7 @@ export function ChatInterface({
                       : 'border-[#E5E5E5] dark:border-[#3A3A3A] text-[#5C5C5C] dark:text-[#D4D4D8] hover:bg-[#F5F5F5] dark:hover:bg-[#2F2F2F]'
                   }`}
                 >
-                  <Bookmark className="w-3.5 h-3.5" />
+                  <Bookmark className="w-3.5 h-3.5 text-[#3B3B5E]" />
                   <span className="hidden sm:inline">{conversation.isSaved ? 'Saved' : 'Save'}</span>
                 </button>
               )}
@@ -2269,7 +2269,7 @@ export function ChatInterface({
                   onClick={onNewChat}
                   aria-label="New chat"
                   title="New chat"
-                  className="w-9 h-9 rounded-full bg-white dark:bg-[#2B2B2B] border border-black/[0.06] dark:border-white/[0.08] shadow-[0_1px_6px_rgba(0,0,0,0.08)] inline-flex items-center justify-center text-[#0D0D0D] dark:text-[#ECECEC] hover:bg-[#F7F7F7] dark:hover:bg-[#353535] active:scale-95 transition-all shrink-0"
+                  className="w-9 h-9 rounded-full bg-white dark:bg-[#2B2B2B] border border-black/[0.06] dark:border-white/[0.08] shadow-[0_1px_6px_rgba(0,0,0,0.08)] inline-flex items-center justify-center text-[#3B3B5E] hover:bg-[#F7F7F7] dark:hover:bg-[#353535] active:scale-95 transition-all shrink-0"
                 >
                   <SquarePen className="w-[17px] h-[17px] stroke-[1.9]" />
                 </button>

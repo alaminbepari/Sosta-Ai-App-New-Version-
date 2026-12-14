@@ -1,18 +1,22 @@
 import { useEffect, useState } from 'react';
 import { Loader2, Lock } from 'lucide-react';
 import { api } from '../lib/api';
-import { ChatWorkspace } from './motion-studio/ChatWorkspace';
+import { ChatWorkspace, type MotionNavigationRequest } from './motion-studio/ChatWorkspace';
 
 interface MotionVideoStudioProps {
   onBack?: () => void;
   onOpenUpgrade?: () => void;
   initialAllowed?: boolean;
+  motionRequest?: MotionNavigationRequest;
+  onActiveSessionChange?: (sessionId: string | null) => void;
 }
 
 export function MotionVideoStudio({
   onBack,
   onOpenUpgrade,
   initialAllowed = true,
+  motionRequest,
+  onActiveSessionChange,
 }: MotionVideoStudioProps) {
   const [configLoading, setConfigLoading] = useState(true);
   const [studioEnabled, setStudioEnabled] = useState(true);
@@ -90,5 +94,12 @@ export function MotionVideoStudio({
     );
   }
 
-  return <ChatWorkspace onBack={onBack} adminModels={adminModels} />;
+  return (
+    <ChatWorkspace
+      onBack={onBack}
+      adminModels={adminModels}
+      motionRequest={motionRequest}
+      onActiveSessionChange={onActiveSessionChange}
+    />
+  );
 }

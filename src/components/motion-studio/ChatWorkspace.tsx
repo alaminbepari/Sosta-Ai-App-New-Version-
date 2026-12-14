@@ -9,16 +9,23 @@ import {
   Video,
 } from 'lucide-react';
 import type {
-  ClaudeMotionArtifact,
   ClaudeMotionDirectorPlan,
 } from '../../../shared/claudeMotionArtifact';
 import type {
-  FacetalkAnimationPlan,
   FacetalkAspectRatio,
 } from '../../../shared/facetalk';
 import type { MotionVoiceName } from '../../../shared/motionVideo';
 import { useAppVoiceEngine } from '../../hooks/useAppVoiceEngine';
 import { api } from '../../lib/api';
+import {
+  MOTION_SESSIONS_UPDATED_EVENT,
+  createEmptyMotionSession,
+  deriveMotionSessionTitle,
+  loadSavedMotionSessions,
+  saveMotionSessions,
+  type MotionChatItem,
+  type MotionChatSession,
+} from '../../lib/motionSessions';
 import { ClaudeMotionPlayer } from './ClaudeMotionPlayer';
 import { RemotionVideoCard } from './RemotionVideoCard';
 import { VoiceCard } from './VoiceCard';
@@ -28,49 +35,17 @@ export interface AdminMotionModelOption {
   name: string;
 }
 
+export type MotionNavigationRequest =
+  | { mode: 'new'; nonce: number }
+  | { mode: 'open'; sessionId: string; nonce: number };
+
 export interface ChatWorkspaceProps {
   onBack?: () => void;
   adminModels?: AdminMotionModelOption[];
+  motionRequest?: MotionNavigationRequest;
+  onActiveSessionChange?: (sessionId: string | null) => void;
 }
 
-type ChatItem =
-  | { id: string; role: 'user'; text: string }
-  | {
-      id: string;
-      role: 'voice';
-      script: string;
-      audioUrl: string;
-      durationInSeconds: number;
-      voicePreset: MotionVoiceName;
-      engineLabel?: string;
-      resolvedEmotion?: string;
-      waveformPeaks: number[];
-    }
-  | {
-      id: string;
-      role: 'video';
-      plan: FacetalkAnimationPlan;
-      audioUrl?: string;
-      waveformPeaks?: number[];
-      modelUsed: string;
-    }
-  | {
-      id: string;
-      role: 'claude-video';
-      artifact: ClaudeMotionArtifact;
-      audioUrl?: string;
-      waveformPeaks?: number[];
-    };
-
-interface MotionChatSession {
-  id: string;
-  title: string;
-  updatedAt: number;
-  messages: ChatItem[];
-}
-
-const HISTORY_STORAGE_KEY = 'sosta_motion_studio_history_v1';
-const SESSIONS_STORAGE_KEY = 'sosta_motion_studio_sessions_v1';
 const RATIOS: FacetalkAspectRatio[] = ['9:16', '16:9', '1:1'];
 
 const EXAMPLE_PROMPTS = [
@@ -79,7 +54,11 @@ const EXAMPLE_PROMPTS = [
   'Create an energetic 2D cartoon promo explaining how smart automation saves 10 hours a week',
 ];
 
-export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ adminModels }) => {
+export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
+  adminModels,
+  motionRequest,
+  onActiveSessionChange,
+}) => {
   const { generateVoice, isGenerating: voiceLoading } = useAppVoiceEngine();
   const [inputText, setInputText] = useState('');
 
@@ -95,46 +74,27 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ adminModels }) => 
 
   const [aspectRatio, setAspectRatio] = useState<FacetalkAspectRatio>('9:16');
 
-  const [sessions, setSessions] = useState<MotionChatSession[]>(() => {
-    try {
-      const raw = localStorage.getItem(SESSIONS_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-      const legacyRaw = localStorage.getItem(HISTORY_STORAGE_KEY);
-      if (legacyRaw) {
-        const legacyMsgs = JSON.parse(legacyRaw);
-        if (Array.isArray(legacyMsgs) && legacyMsgs.length > 0) {
-          const firstUser = legacyMsgs.find((m: ChatItem) => m.role === 'user');
-          return [
-            {
-              id: `sess-${Date.now()}`,
-              title: (firstUser?.text || 'Previous Motion Chat').slice(0, 42),
-              updatedAt: Date.now(),
-              messages: legacyMsgs,
-            },
-          ];
-        }
-      }
-    } catch {
-      // Ignore storage errors
+  // Initialize sessions:
+  // - If opened by clicking a saved Motion Chat in Chats history -> open that exact session
+  // - Otherwise (opened via "AI Motion Video Studio" nav) -> start a fresh empty Motion Chat
+  //   while preserving ALL previous non-empty chats safely in history!
+  const initialSessionState = useMemo(() => {
+    const saved = loadSavedMotionSessions();
+    if (
+      motionRequest?.mode === 'open' &&
+      saved.some((s) => s.id === motionRequest.sessionId)
+    ) {
+      return { sessions: saved, activeId: motionRequest.sessionId };
     }
-    return [{ id: `sess-${Date.now()}`, title: 'New Motion Chat', updatedAt: Date.now(), messages: [] }];
-  });
-  const [activeSessionId, setActiveSessionId] = useState<string>(() => sessions[0]?.id || '');
-
-  // Listen for sidebar clicks from UserWorkspace Chat History
-  useEffect(() => {
-    const onOpenSession = (e: Event) => {
-      const sessId = (e as CustomEvent<{ sessionId?: string }>).detail?.sessionId;
-      if (sessId) {
-        setActiveSessionId(sessId);
-      }
-    };
-    window.addEventListener('open-motion-session', onOpenSession);
-    return () => window.removeEventListener('open-motion-session', onOpenSession);
+    const fresh = createEmptyMotionSession();
+    return { sessions: [fresh, ...saved], activeId: fresh.id };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const [sessions, setSessions] = useState<MotionChatSession[]>(initialSessionState.sessions);
+  const [activeSessionId, setActiveSessionId] = useState<string>(initialSessionState.activeId);
+  const lastHandledNonceRef = useRef<number>(motionRequest?.nonce ?? 0);
+  const isInternalSaveRef = useRef(false);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) || sessions[0],
@@ -142,24 +102,142 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ adminModels }) => 
   );
   const messages = activeSession?.messages || [];
 
-  const setMessages = (updater: ChatItem[] | ((prev: ChatItem[]) => ChatItem[])) => {
-    setSessions((prevSessions) =>
-      prevSessions.map((sess) => {
-        if (sess.id !== (activeSession?.id || activeSessionId)) return sess;
+  // Report currently open saved session to UserWorkspace sidebar for active row highlighting
+  useEffect(() => {
+    if (!onActiveSessionChange) return;
+    if (activeSession && activeSession.messages.length > 0) {
+      onActiveSessionChange(activeSession.id);
+    } else {
+      onActiveSessionChange(null);
+    }
+  }, [activeSession, onActiveSessionChange]);
+
+  const startFreshMotionChat = () => {
+    setSessions((prev) => {
+      const nonEmpty = prev.filter((s) => s.messages.length > 0);
+      const fresh = createEmptyMotionSession();
+      setActiveSessionId(fresh.id);
+      return [fresh, ...nonEmpty];
+    });
+    setInputText('');
+    setErrorMsg(null);
+    setStatusStep(null);
+  };
+
+  // Respond deterministically to UserWorkspace navigation requests (sidebar nav click OR saved history click)
+  useEffect(() => {
+    if (!motionRequest || motionRequest.nonce === lastHandledNonceRef.current) return;
+    lastHandledNonceRef.current = motionRequest.nonce;
+
+    if (motionRequest.mode === 'open') {
+      const latestSaved = loadSavedMotionSessions();
+      setSessions((prev) => {
+        const mergedMap = new Map<string, MotionChatSession>();
+        for (const s of latestSaved) mergedMap.set(s.id, s);
+        for (const s of prev) {
+          if (s.messages.length > 0 && !mergedMap.has(s.id)) {
+            mergedMap.set(s.id, s);
+          }
+        }
+        const merged = Array.from(mergedMap.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+        return merged.length > 0 ? merged : [createEmptyMotionSession()];
+      });
+      setActiveSessionId(motionRequest.sessionId);
+      setErrorMsg(null);
+      setStatusStep(null);
+      return;
+    }
+
+    // mode === 'new': always open a brand-new empty chat interface while keeping prior chats saved
+    startFreshMotionChat();
+  }, [motionRequest]);
+
+  // Listen for sidebar legacy events + sidebar rename/delete sync
+  useEffect(() => {
+    const onOpenSession = (e: Event) => {
+      const sessId = (e as CustomEvent<{ sessionId?: string }>).detail?.sessionId;
+      if (sessId) {
+        setActiveSessionId(sessId);
+        setErrorMsg(null);
+        setStatusStep(null);
+      }
+    };
+    const onNewMotionChat = () => {
+      startFreshMotionChat();
+    };
+    const onExternalStorageSync = () => {
+      if (isInternalSaveRef.current) return;
+      const latestSaved = loadSavedMotionSessions();
+      setSessions((prev) => {
+        const activeDraft = prev.find((s) => s.id === activeSessionId && s.messages.length === 0);
+        if (activeDraft) {
+          return [activeDraft, ...latestSaved];
+        }
+        if (latestSaved.length === 0) {
+          const fresh = createEmptyMotionSession();
+          setActiveSessionId(fresh.id);
+          return [fresh];
+        }
+        if (!latestSaved.some((s) => s.id === activeSessionId)) {
+          const fresh = createEmptyMotionSession();
+          setActiveSessionId(fresh.id);
+          return [fresh, ...latestSaved];
+        }
+        return latestSaved;
+      });
+    };
+    window.addEventListener('open-motion-session', onOpenSession);
+    window.addEventListener('new-motion-chat', onNewMotionChat);
+    window.addEventListener(MOTION_SESSIONS_UPDATED_EVENT, onExternalStorageSync);
+    return () => {
+      window.removeEventListener('open-motion-session', onOpenSession);
+      window.removeEventListener('new-motion-chat', onNewMotionChat);
+      window.removeEventListener(MOTION_SESSIONS_UPDATED_EVENT, onExternalStorageSync);
+    };
+  }, [activeSessionId]);
+
+  // Session-pinned message updater so async voice/video generation ALWAYS writes to the exact chat
+  const updateSessionMessages = (
+    targetSessionId: string,
+    updater: MotionChatItem[] | ((prev: MotionChatItem[]) => MotionChatItem[])
+  ) => {
+    setSessions((prevSessions) => {
+      const exists = prevSessions.some((s) => s.id === targetSessionId);
+      const baseList = exists
+        ? prevSessions
+        : [
+            {
+              id: targetSessionId,
+              title: 'New Motion Chat',
+              updatedAt: Date.now(),
+              messages: [],
+            },
+            ...prevSessions,
+          ];
+
+      return baseList.map((sess) => {
+        if (sess.id !== targetSessionId) return sess;
         const nextMsgs = typeof updater === 'function' ? updater(sess.messages) : updater;
-        const firstUser = nextMsgs.find((m) => m.role === 'user');
         const nextTitle =
-          firstUser && firstUser.role === 'user'
-            ? firstUser.text.slice(0, 44)
-            : sess.title;
+          sess.title && sess.title !== 'New Motion Chat'
+            ? sess.title
+            : deriveMotionSessionTitle(nextMsgs, sess.title);
         return {
           ...sess,
           title: nextTitle,
           updatedAt: Date.now(),
           messages: nextMsgs,
         };
-      })
-    );
+      });
+    });
+  };
+
+  const setMessages = (
+    updater: MotionChatItem[] | ((prev: MotionChatItem[]) => MotionChatItem[])
+  ) => {
+    const targetId = activeSession?.id || activeSessionId;
+    if (!targetId) return;
+    updateSessionMessages(targetId, updater);
   };
 
   const [statusStep, setStatusStep] = useState<string | null>(null);
@@ -169,27 +247,15 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ adminModels }) => 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const pickerRef = useRef<HTMLDivElement | null>(null);
 
-  // Persist all chat sessions safely in localStorage & notify App Sidebar History
+  // Persist all non-empty chat sessions safely with quota fallback & notify Sidebar Chat History
   useEffect(() => {
-    try {
-      const trimmed = sessions.slice(0, 12);
-      localStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify(trimmed));
-      window.dispatchEvent(new CustomEvent('motion-sessions-updated'));
-    } catch {
-      try {
-        // Strip heavy audio data URLs only from older inactive sessions so active session videos keep their voice
-        const compact = sessions.slice(0, 8).map((sess, sIdx) => ({
-          ...sess,
-          messages: sess.messages.map((m) =>
-            sIdx > 0 && 'audioUrl' in m ? { ...m, audioUrl: undefined } : m
-          ),
-        }));
-        localStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify(compact));
-        window.dispatchEvent(new CustomEvent('motion-sessions-updated'));
-      } catch {
-        // Ignore quota exceeded
-      }
-    }
+    const hasNonEmpty = sessions.some((s) => s.messages.length > 0);
+    if (!hasNonEmpty) return;
+    isInternalSaveRef.current = true;
+    saveMotionSessions(sessions);
+    queueMicrotask(() => {
+      isInternalSaveRef.current = false;
+    });
   }, [sessions]);
 
   // Close model picker on outside click
@@ -216,28 +282,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ adminModels }) => 
     return found?.name || 'Duo AI';
   }, [resolvedAdminModels, selectedModelId]);
 
-  // Listen for main top bar "New chat" action when in AI Motion Video Studio
-  useEffect(() => {
-    const onNewMotionChat = () => {
-      setSessions((prev) => {
-        const active = prev.find((s) => s.id === activeSessionId) || prev[0];
-        if (!active || active.messages.length === 0) return prev;
-        const newSess: MotionChatSession = {
-          id: `sess-${Date.now()}`,
-          title: 'New Motion Chat',
-          updatedAt: Date.now(),
-          messages: [],
-        };
-        setActiveSessionId(newSess.id);
-        return [newSess, ...prev.filter((s) => s.messages.length > 0)];
-      });
-      setErrorMsg(null);
-      setStatusStep(null);
-    };
-    window.addEventListener('new-motion-chat', onNewMotionChat);
-    return () => window.removeEventListener('new-motion-chat', onNewMotionChat);
-  }, [activeSessionId]);
-
   const scrollToBottom = () => {
     setTimeout(() => {
       bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -249,8 +293,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ adminModels }) => 
     if (!prompt || voiceLoading || creatingVideoId || statusStep) return;
     setErrorMsg(null);
 
+    const targetSessionId = activeSession?.id || activeSessionId;
     const userMsgId = `u-${Date.now()}`;
-    setMessages((prev) => [...prev, { id: userMsgId, role: 'user', text: prompt }]);
+    updateSessionMessages(targetSessionId, (prev) => [
+      ...prev,
+      { id: userMsgId, role: 'user', text: prompt },
+    ]);
     setInputText('');
     scrollToBottom();
 
@@ -265,7 +313,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ adminModels }) => 
       setStatusStep('Synthesizing human-like voice...');
       const voiceRes = await generateVoice(scriptRes.voiceoverScript, 'Kore');
 
-      const voiceMsg: ChatItem = {
+      const voiceMsg: MotionChatItem = {
         id: `v-${Date.now()}`,
         role: 'voice',
         script: scriptRes.voiceoverScript,
@@ -276,7 +324,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ adminModels }) => 
         resolvedEmotion: voiceRes.resolvedEmotion,
         waveformPeaks: voiceRes.waveformPeaks,
       };
-      setMessages((prev) => [...prev, voiceMsg]);
+      updateSessionMessages(targetSessionId, (prev) => [...prev, voiceMsg]);
       scrollToBottom();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to generate voice.');
@@ -288,11 +336,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ adminModels }) => 
   const handleRegenerateVoicePreset = async (voiceCardId: string, preset: MotionVoiceName) => {
     const card = messages.find((m) => m.id === voiceCardId && m.role === 'voice');
     if (!card || card.role !== 'voice') return;
+    const targetSessionId = activeSession?.id || activeSessionId;
     setRegeneratingVoiceId(voiceCardId);
     setErrorMsg(null);
     try {
       const voiceRes = await generateVoice(card.script, preset);
-      setMessages((prev) =>
+      updateSessionMessages(targetSessionId, (prev) =>
         prev.map((m) =>
           m.id === voiceCardId && m.role === 'voice'
             ? {
@@ -317,6 +366,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ adminModels }) => 
   const handleAnimateFromVoice = async (voiceCardId: string) => {
     const card = messages.find((m) => m.id === voiceCardId && m.role === 'voice');
     if (!card || card.role !== 'voice') return;
+    const targetSessionId = activeSession?.id || activeSessionId;
     setCreatingVideoId(voiceCardId);
     setErrorMsg(null);
     try {
@@ -328,7 +378,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ adminModels }) => 
         style: 'auto',
         modelId: selectedModelId,
       });
-      setMessages((prev) => [
+      updateSessionMessages(targetSessionId, (prev) => [
         ...prev,
         {
           id: `cvid-${Date.now()}`,
@@ -352,8 +402,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ adminModels }) => 
     if (!prompt || voiceLoading || creatingVideoId || statusStep) return;
     setErrorMsg(null);
 
+    const targetSessionId = activeSession?.id || activeSessionId;
     const userMsgId = `u-${Date.now()}`;
-    setMessages((prev) => [...prev, { id: userMsgId, role: 'user', text: prompt }]);
+    updateSessionMessages(targetSessionId, (prev) => [
+      ...prev,
+      { id: userMsgId, role: 'user', text: prompt },
+    ]);
     setInputText('');
     setCreatingVideoId('direct');
     scrollToBottom();
@@ -411,7 +465,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ adminModels }) => 
         modelId: selectedModelId,
       });
 
-      setMessages((prev) => [
+      updateSessionMessages(targetSessionId, (prev) => [
         ...prev,
         {
           id: `cvid-${Date.now()}`,
@@ -483,7 +537,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ adminModels }) => 
                 <div key={item.id} className="max-w-xl">
                   <VoiceCard
                     script={item.script}
-                    audioUrl={item.audioUrl}
+                    audioUrl={item.audioUrl || ''}
                     durationInSeconds={item.durationInSeconds}
                     voicePreset={item.voicePreset}
                     engineLabel={item.engineLabel}
