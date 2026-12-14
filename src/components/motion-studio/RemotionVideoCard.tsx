@@ -393,7 +393,7 @@ export const RemotionVideoCard: React.FC<RemotionVideoCardProps> = ({
             ) : (
               <Download className="w-3.5 h-3.5" />
             )}
-            <span>{exporting ? `${exportProgress}%` : 'Export MP4'}</span>
+            <span>{exporting ? `Downloading ${exportProgress}%` : 'Download MP4'}</span>
           </button>
         </div>
       </div>
