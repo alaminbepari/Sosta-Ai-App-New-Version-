@@ -48,9 +48,11 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
   const [editPrompt, setEditPrompt] = useState('');
   const [editing, setEditing] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
+  const [editNotice, setEditNotice] = useState<string | null>(null);
   const [selectedSceneIdx, setSelectedSceneIdx] = useState<number>(0);
   const [showSceneEditor, setShowSceneEditor] = useState(false);
   const [sceneEditPrompt, setSceneEditPrompt] = useState('');
+  const [scriptDraft, setScriptDraft] = useState(initialArtifact.script || '');
   const [exportingMp4, setExportingMp4] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
 
@@ -61,6 +63,7 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
 
   useEffect(() => {
     setArtifact(initialArtifact);
+    setScriptDraft(initialArtifact.script || '');
     setCurrentTime(0);
     setPlaying(false);
   }, [initialArtifact]);
@@ -134,6 +137,11 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
     if (audioRef.current) {
       audioRef.current.muted = muted;
     }
+    try {
+      iframeRef.current?.contentWindow?.postMessage({ type: 'motion-mute', muted }, '*');
+    } catch {
+      // Ignore cross-origin iframe errors
+    }
   }, [muted]);
 
   const handleSeek = (nextSec: number) => {
@@ -146,7 +154,14 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
   };
 
   const handleTogglePlay = () => {
-    setPlaying((p) => !p);
+    setPlaying((p) => {
+      const next = !p;
+      if (next && audioUrl && audioRef.current) {
+        audioRef.current.muted = muted;
+        void audioRef.current.play().catch(() => {});
+      }
+      return next;
+    });
   };
 
   const handleRestart = () => {
@@ -158,28 +173,66 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
     postSeekToIframe(0, true);
   };
 
-  const handleEditWithClaude = async (customInstruction?: string) => {
-    const instr = (customInstruction ?? editPrompt).trim();
-    if (!instr || editing) return;
+  const handleEditWithClaude = async (opts?: {
+    customInstruction?: string;
+    nextScript?: string;
+  }) => {
+    const instr = (opts?.customInstruction ?? editPrompt).trim();
+    const candidateScript = (opts?.nextScript ?? artifact.script ?? '').trim();
+    const prevScript = (artifact.script || '').trim();
+    const scriptChanged = Boolean(candidateScript && candidateScript !== prevScript);
+
+    if ((!instr && !scriptChanged) || editing) return;
     setEditing(true);
     setEditError(null);
+    setEditNotice(null);
+
     try {
+      let updatedDuration = duration;
+      let voiceRegenerated = false;
+
+      if (scriptChanged) {
+        try {
+          const voiceRes = await generateVoice(candidateScript, 'Kore');
+          onUpdateAudio?.(voiceRes.audioUrl, voiceRes.waveformPeaks);
+          if (Number.isFinite(voiceRes.durationInSeconds) && voiceRes.durationInSeconds >= 3) {
+            updatedDuration = voiceRes.durationInSeconds;
+          }
+          voiceRegenerated = true;
+        } catch {
+          // Proceed with design & subtitle update even if TTS is temporarily unavailable
+        }
+      }
+
       const res = await api.editClaudeMotionArtifact({
         currentArtifact: artifact,
-        editInstruction: instr,
+        editInstruction:
+          instr || 'Update subtitles, scene pacing, and visuals to match the updated voiceover script.',
+        updatedScript: scriptChanged ? candidateScript : undefined,
+        updatedDurationInSeconds: scriptChanged ? updatedDuration : undefined,
         modelId: selectedModelId,
       });
+
       setArtifact(res.artifact);
+      setScriptDraft(res.artifact.script || candidateScript);
       onUpdateArtifact?.(res.artifact);
-      if (customInstruction) {
+
+      if (opts?.customInstruction !== undefined || opts?.nextScript !== undefined) {
         setSceneEditPrompt('');
       } else {
         setEditPrompt('');
       }
       setCurrentTime(0);
       setPlaying(false);
+      setEditNotice(
+        voiceRegenerated
+          ? 'Design & voiceover updated!'
+          : scriptChanged
+          ? 'Design & voiceover script updated!'
+          : 'Design updated!'
+      );
     } catch (err) {
-      setEditError(err instanceof Error ? err.message : 'Failed to update motion artifact.');
+      setEditError(err instanceof Error ? err.message : 'Failed to update motion design.');
     } finally {
       setEditing(false);
     }
@@ -187,18 +240,31 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
 
   const handleEditSelectedScene = async () => {
     const instr = sceneEditPrompt.trim();
+    const trimmedScript = scriptDraft.trim();
+    const scriptChanged = Boolean(trimmedScript && trimmedScript !== (artifact.script || '').trim());
+    if (!instr && !scriptChanged) return;
+
     const targetScene = artifact.scenes[selectedSceneIdx];
-    if (!instr || !targetScene) return;
-    const scopedInstruction = `Modify ONLY Scene ${selectedSceneIdx + 1} ("${targetScene.title}", from ${targetScene.startSec}s to ${targetScene.endSec}s): ${instr}. Keep all other scenes unchanged.`;
-    await handleEditWithClaude(scopedInstruction);
+    const scopedInstruction = instr
+      ? targetScene
+        ? `Modify Scene ${selectedSceneIdx + 1} ("${targetScene.title}", from ${targetScene.startSec}s to ${targetScene.endSec}s) and apply requested background/design edits: ${instr}.`
+        : instr
+      : 'Update on-screen subtitles and timing to match the updated voiceover script.';
+
+    await handleEditWithClaude({
+      customInstruction: scopedInstruction,
+      nextScript: trimmedScript || artifact.script,
+    });
   };
 
   const handleRestoreVoice = async () => {
     if (!artifact.script || restoringVoice) return;
     setEditError(null);
+    setEditNotice(null);
     try {
       const res = await generateVoice(artifact.script, 'Kore');
       onUpdateAudio?.(res.audioUrl, res.waveformPeaks);
+      setEditNotice('Voiceover ready! Use the audio icon to mute or unmute.');
     } catch (err) {
       setEditError(err instanceof Error ? err.message : 'Failed to generate voiceover.');
     }
@@ -209,15 +275,16 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
     setExportingMp4(true);
     setExportProgress(0);
     setEditError(null);
+    setEditNotice(null);
     setPlaying(false);
     try {
-      await exportMotionVideoToFile({
-        title: artifact.title || 'claude-motion-video',
+      const res = await exportMotionVideoToFile({
+        title: artifact.title || 'motion-video',
         width: artifact.width || 720,
         height: artifact.height || 1280,
         fps: 24,
         durationInSeconds: duration,
-        audioUrl,
+        audioUrl: muted ? undefined : audioUrl,
         getTargetElement: () => iframeRef.current?.contentDocument?.body || null,
         onSeek: (timeSec) => {
           const win = iframeRef.current?.contentWindow as
@@ -231,6 +298,7 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
         },
         onProgress: (pct) => setExportProgress(pct),
       });
+      setEditNotice(`Downloaded ${res.filename}`);
     } catch (err) {
       setEditError(err instanceof Error ? err.message : 'MP4 export failed.');
     } finally {
@@ -273,17 +341,18 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            data-testid="motion-download-mp4-btn"
             onClick={() => void handleExportMp4()}
             disabled={exportingMp4}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-neutral-950 text-[11px] font-semibold disabled:opacity-50 transition"
-            title="Download MP4 Video via Remotion Engine"
+            title="Download MP4 Video"
           >
             {exportingMp4 ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
               <Download className="w-3.5 h-3.5" />
             )}
-            <span>{exportingMp4 ? `Downloading ${exportProgress}%` : 'Download MP4'}</span>
+            <span>{exportingMp4 ? `Exporting ${exportProgress}%` : 'Download MP4'}</span>
           </button>
         </div>
       </div>
@@ -335,21 +404,31 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
             {formatTime(currentTime)} / {formatTime(duration)}
           </span>
 
-          {audioUrl ? (
-            <button
-              type="button"
-              onClick={() => setMuted((m) => !m)}
-              className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-neutral-200 transition"
-              title={muted ? 'Unmute Voice' : 'Mute Voice'}
-            >
-              {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-            </button>
-          ) : (
+          {/* Always-visible Audio Mute / Unmute Control */}
+          <button
+            type="button"
+            data-testid="motion-player-mute-btn"
+            onClick={() => setMuted((m) => !m)}
+            aria-pressed={muted}
+            aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+            className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[10px] font-medium transition ${
+              muted
+                ? 'bg-rose-500/20 text-rose-300 hover:bg-rose-500/30'
+                : 'bg-white/10 hover:bg-white/20 text-neutral-200'
+            }`}
+            title={muted ? 'Unmute Audio' : 'Mute Audio'}
+          >
+            {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+            <span className="hidden sm:inline">{muted ? 'Muted' : 'Audio'}</span>
+          </button>
+
+          {!audioUrl && (
             <button
               type="button"
               onClick={() => void handleRestoreVoice()}
               disabled={restoringVoice}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-[10px] font-medium transition"
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-[10px] font-medium transition"
+              title="Generate Voiceover Audio"
             >
               {restoringVoice ? (
                 <Loader2 className="w-3 h-3 animate-spin" />
@@ -361,87 +440,139 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
           )}
         </div>
 
-        {/* Scene Jump & Edit Pills */}
-        {artifact.scenes.length > 0 && (
-          <div className="mt-3 space-y-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {artifact.scenes.map((sc, idx) => {
-                const isActive = currentTime >= sc.startSec && currentTime <= sc.endSec;
-                const isSelected = showSceneEditor && selectedSceneIdx === idx;
-                return (
-                  <button
-                    key={sc.id || idx}
-                    type="button"
-                    onClick={() => {
-                      setSelectedSceneIdx(idx);
-                      handleSeek(sc.startSec + 0.05);
-                    }}
-                    className={`px-2 py-1 rounded-md text-[10px] font-medium transition ${
-                      isSelected
-                        ? 'bg-amber-400 text-neutral-950 font-semibold ring-2 ring-amber-300/60'
-                        : isActive
-                        ? 'bg-amber-500 text-neutral-950 font-semibold'
-                        : 'bg-white/10 hover:bg-white/15 text-neutral-300'
-                    }`}
-                  >
-                    {idx + 1}. {sc.title}
-                  </button>
-                );
-              })}
+        {/* Scene Jump Pills & Edit Scene Panel (with Voiceover Script + Design Editor) */}
+        <div className="mt-3 space-y-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {artifact.scenes.map((sc, idx) => {
+              const isActive = currentTime >= sc.startSec && currentTime <= sc.endSec;
+              const isSelected = showSceneEditor && selectedSceneIdx === idx;
+              return (
+                <button
+                  key={sc.id || idx}
+                  type="button"
+                  onClick={() => {
+                    setSelectedSceneIdx(idx);
+                    handleSeek(sc.startSec + 0.05);
+                  }}
+                  className={`px-2 py-1 rounded-md text-[10px] font-medium transition ${
+                    isSelected
+                      ? 'bg-amber-400 text-neutral-950 font-semibold ring-2 ring-amber-300/60'
+                      : isActive
+                      ? 'bg-amber-500 text-neutral-950 font-semibold'
+                      : 'bg-white/10 hover:bg-white/15 text-neutral-300'
+                  }`}
+                >
+                  {idx + 1}. {sc.title}
+                </button>
+              );
+            })}
 
-              <button
-                type="button"
-                onClick={() => setShowSceneEditor((s) => !s)}
-                className={`ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-semibold transition ${
-                  showSceneEditor
-                    ? 'bg-amber-500 text-neutral-950'
-                    : 'bg-white/10 hover:bg-white/20 text-amber-300'
-                }`}
-              >
-                {showSceneEditor ? <X className="w-3 h-3" /> : <Pencil className="w-3 h-3" />}
-                <span>{showSceneEditor ? 'Close Scene Edit' : 'Edit Scene'}</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              data-testid="motion-edit-scene-btn"
+              onClick={() => setShowSceneEditor((s) => !s)}
+              className={`ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-semibold transition ${
+                showSceneEditor
+                  ? 'bg-amber-500 text-neutral-950'
+                  : 'bg-white/10 hover:bg-white/20 text-amber-300'
+              }`}
+            >
+              {showSceneEditor ? <X className="w-3 h-3" /> : <Pencil className="w-3 h-3" />}
+              <span>{showSceneEditor ? 'Close Editor' : 'Edit Scene'}</span>
+            </button>
+          </div>
 
-            {showSceneEditor && artifact.scenes[selectedSceneIdx] && (
-              <div className="rounded-xl bg-white/5 border border-white/10 p-2.5 space-y-2">
-                <div className="flex items-center justify-between text-[11px] text-amber-300 font-medium">
-                  <span>
-                    Editing Scene {selectedSceneIdx + 1}: {artifact.scenes[selectedSceneIdx].title}
-                  </span>
-                  <span className="text-[10px] text-neutral-400">
+          {showSceneEditor && (
+            <div
+              data-testid="motion-scene-editor-panel"
+              className="rounded-xl bg-white/5 border border-white/10 p-3 space-y-3"
+            >
+              <div className="flex items-center justify-between text-[11px] text-amber-300 font-medium">
+                <span>
+                  {artifact.scenes[selectedSceneIdx]
+                    ? `Editing Scene ${selectedSceneIdx + 1}: ${artifact.scenes[selectedSceneIdx].title}`
+                    : 'Editing Video Scene & Voiceover'}
+                </span>
+                {artifact.scenes[selectedSceneIdx] && (
+                  <span className="text-[10px] text-neutral-400 font-mono tabular-nums">
                     {artifact.scenes[selectedSceneIdx].startSec.toFixed(1)}s –{' '}
                     {artifact.scenes[selectedSceneIdx].endSec.toFixed(1)}s
                   </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={sceneEditPrompt}
-                    onChange={(e) => setSceneEditPrompt(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        void handleEditSelectedScene();
-                      }
-                    }}
-                    placeholder={`Edit Scene ${selectedSceneIdx + 1} (e.g. 'add a rocket animation', 'change background to blue')...`}
-                    className="flex-1 rounded-lg bg-black/40 border border-white/15 px-2.5 py-1.5 text-xs text-white placeholder:text-neutral-500 outline-none focus:border-amber-500/60"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void handleEditSelectedScene()}
-                    disabled={!sceneEditPrompt.trim() || editing}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-neutral-950 text-[11px] font-semibold disabled:opacity-45 transition shrink-0"
-                  >
-                    {editing ? <Loader2 className="w-3 h-3 animate-spin" /> : <Wand2 className="w-3 h-3" />}
-                    <span>Apply</span>
-                  </button>
-                </div>
+                )}
               </div>
-            )}
-          </div>
-        )}
+
+              {/* Voiceover Script Editor */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <label
+                    htmlFor={`vo-script-${artifact.id}`}
+                    className="text-[11px] font-medium text-neutral-200 flex items-center gap-1.5"
+                  >
+                    <Mic className="w-3 h-3 text-amber-400" />
+                    <span>Voiceover Script</span>
+                  </label>
+                  {scriptDraft.trim() !== (artifact.script || '').trim() && (
+                    <span className="text-[10px] text-amber-300">
+                      Voiceover will regenerate on update
+                    </span>
+                  )}
+                </div>
+                <textarea
+                  id={`vo-script-${artifact.id}`}
+                  data-testid="motion-edit-script-input"
+                  rows={3}
+                  value={scriptDraft}
+                  onChange={(e) => setScriptDraft(e.target.value)}
+                  placeholder="Edit voiceover script in Bengali or English..."
+                  className="w-full rounded-lg bg-black/45 border border-white/15 px-2.5 py-2 text-xs text-white placeholder:text-neutral-500 outline-none focus:border-amber-500/60 resize-y"
+                />
+              </div>
+
+              {/* Background / Design / Visual Edit Prompt */}
+              <div className="space-y-1">
+                <label
+                  htmlFor={`scene-design-${artifact.id}`}
+                  className="text-[11px] font-medium text-neutral-200 block"
+                >
+                  Background, Design &amp; Scene Changes
+                </label>
+                <textarea
+                  id={`scene-design-${artifact.id}`}
+                  data-testid="motion-edit-design-input"
+                  rows={2}
+                  value={sceneEditPrompt}
+                  onChange={(e) => setSceneEditPrompt(e.target.value)}
+                  placeholder="Change background color, lighting, animations, text style, or anything..."
+                  className="w-full rounded-lg bg-black/45 border border-white/15 px-2.5 py-2 text-xs text-white placeholder:text-neutral-500 outline-none focus:border-amber-500/60 resize-y"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowSceneEditor(false)}
+                  className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-neutral-200 text-[11px] font-medium transition"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  data-testid="motion-scene-update-btn"
+                  onClick={() => void handleEditSelectedScene()}
+                  disabled={
+                    (!sceneEditPrompt.trim() &&
+                      scriptDraft.trim() === (artifact.script || '').trim()) ||
+                    editing
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-neutral-950 text-[11px] font-semibold disabled:opacity-45 transition"
+                >
+                  {editing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
+                  <span>{editing ? 'Updating...' : 'Update Design'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Prompt-based Full Video Design Editor */}
@@ -454,16 +585,29 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault();
-                void handleEditWithClaude();
+                void handleEditWithClaude({
+                  customInstruction: editPrompt,
+                  nextScript: scriptDraft,
+                });
               }
             }}
-            placeholder="Change video design by prompt (e.g. 'cyberpunk neon theme', 'bigger Bangla text', 'add 3D cards')..."
+            placeholder="Change video background, design, or style by prompt..."
             className="flex-1 rounded-xl bg-[#FAFAFA] dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] px-3 py-2 text-xs text-[#0D0D0D] dark:text-neutral-100 placeholder:text-[#8E8E93] outline-none focus:border-amber-500/60"
           />
           <button
             type="button"
-            onClick={() => void handleEditWithClaude()}
-            disabled={!editPrompt.trim() || editing}
+            data-testid="motion-update-design-btn"
+            onClick={() =>
+              void handleEditWithClaude({
+                customInstruction: editPrompt,
+                nextScript: scriptDraft,
+              })
+            }
+            disabled={
+              (!editPrompt.trim() &&
+                scriptDraft.trim() === (artifact.script || '').trim()) ||
+              editing
+            }
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-semibold disabled:opacity-45 transition shrink-0"
           >
             {editing ? (
@@ -471,9 +615,14 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
             ) : (
               <Wand2 className="w-3.5 h-3.5" />
             )}
-            <span>Update Design</span>
+            <span>{editing ? 'Updating...' : 'Update Design'}</span>
           </button>
         </div>
+        {editNotice && (
+          <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+            {editNotice}
+          </div>
+        )}
         {editError && (
           <div className="text-[11px] text-rose-500">{editError}</div>
         )}

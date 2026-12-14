@@ -1221,7 +1221,19 @@ export async function probeProviderLiveConnection(provider: HubProviderRow): Pro
     const url = `${baseUrl}/chat/completions`;
     const keyChain = resolveFreeModelApiKeyChain();
     const keysToTry = keyChain.length > 0 ? keyChain : [apiKey];
+    const hasTwoTierFailover =
+      keysToTry.length > 1 && Boolean(resolveProviderApiKey('FREEMODEL_TWO_API_KEY'));
     const probePayloads: Array<Record<string, unknown>> = [
+      {
+        model: 'claude-haiku-5.5',
+        messages: [{ role: 'user', content: 'hi' }],
+        max_tokens: 16,
+      },
+      {
+        model: 'gpt-6.2-astra',
+        messages: [{ role: 'user', content: 'hi' }],
+        max_tokens: 16,
+      },
       {
         model: 'gpt-6-luna',
         messages: [{ role: 'user', content: 'hi' }],
@@ -1233,23 +1245,16 @@ export async function probeProviderLiveConnection(provider: HubProviderRow): Pro
         max_tokens: 16,
       },
       {
-        model: 'claude-haiku-5.5',
+        model: 'deepseek-v4.1-flash-1017',
         messages: [{ role: 'user', content: 'hi' }],
         max_tokens: 16,
-      },
-      {
-        model: 'deepseek-v4-flash',
-        messages: [{ role: 'user', content: 'hi' }],
-      },
-      {
-        model: 'gpt-6-luna',
-        messages: [{ role: 'user', content: 'hi' }],
       },
     ];
 
     const startedAt = Date.now();
     let lastStatus: number | undefined;
     let lastDetail = '';
+    let sawTimeout = false;
 
     for (let keyIdx = 0; keyIdx < keysToTry.length; keyIdx++) {
       const candidateKey = keysToTry[keyIdx];
@@ -1273,15 +1278,18 @@ export async function probeProviderLiveConnection(provider: HubProviderRow): Pro
           });
           const latencyMs = Date.now() - startedAt;
           if (response.ok) {
+            const statusMessage =
+              keyIdx > 0
+                ? `${provider.name} connected via backup FreeModel key after FreeModel Two failed (${latencyMs} ms).`
+                : hasTwoTierFailover
+                  ? `${provider.name} connected via FreeModel Two (primary) · backup FreeModel key ready (${latencyMs} ms).`
+                  : `${provider.name} connected successfully (${latencyMs} ms).`;
             return {
               ok: true,
               isConfigured: true,
               latencyMs,
               status: response.status,
-              message:
-                keyIdx > 0
-                  ? `${provider.name} connected via backup key after primary key failed (${latencyMs} ms).`
-                  : `${provider.name} connected successfully (${latencyMs} ms).`,
+              message: statusMessage,
             };
           }
           lastStatus = response.status;
@@ -1308,15 +1316,13 @@ export async function probeProviderLiveConnection(provider: HubProviderRow): Pro
             };
           }
         } catch (err) {
-          return {
-            ok: false,
-            isConfigured: true,
-            latencyMs: Date.now() - startedAt,
-            message:
-              err instanceof Error && err.name === 'AbortError'
-                ? `${provider.name} timed out after 10s.`
-                : `${provider.name} connection check failed.`,
-          };
+          if (err instanceof Error && err.name === 'AbortError') {
+            sawTimeout = true;
+            lastDetail = 'Request timed out after 10s';
+          } else {
+            lastDetail = 'Connection check failed';
+          }
+          // Try next fast probe model or backup key before failing
         } finally {
           clearTimeout(timer);
         }
@@ -1329,9 +1335,11 @@ export async function probeProviderLiveConnection(provider: HubProviderRow): Pro
       isConfigured: true,
       latencyMs: totalLatency,
       status: lastStatus,
-      message: lastDetail
-        ? `${provider.name} returned HTTP ${lastStatus ?? 'error'}: ${lastDetail}`
-        : `${provider.name} returned HTTP ${lastStatus ?? 'error'}.`,
+      message: sawTimeout && !lastStatus
+        ? `${provider.name} timed out after 10s.`
+        : lastDetail
+          ? `${provider.name} returned HTTP ${lastStatus ?? 'error'}: ${lastDetail}`
+          : `${provider.name} returned HTTP ${lastStatus ?? 'error'}.`,
     };
   }
 

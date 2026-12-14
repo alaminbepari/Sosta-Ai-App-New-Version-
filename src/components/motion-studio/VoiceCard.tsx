@@ -1,47 +1,33 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Loader2, Mic, Pause, Play, Sparkles } from 'lucide-react';
-import { MOTION_VOICE_OPTIONS, type MotionVoiceName } from '../../../shared/motionVideo';
+import { Film, Loader2, Pause, Play, Volume2 } from 'lucide-react';
+import type { MotionVoiceName } from '../../../shared/motionVideo';
 
 export interface VoiceCardProps {
   script: string;
   audioUrl: string;
   durationInSeconds: number;
-  voicePreset: MotionVoiceName;
+  voicePreset?: MotionVoiceName;
   engineLabel?: string;
   resolvedEmotion?: string;
   waveformPeaks: number[];
-  isRegenerating?: boolean;
   isAnimating?: boolean;
-  onSelectVoicePreset: (preset: MotionVoiceName) => void;
   onAnimateWithVoice: () => void;
-}
-
-function fmtSec(sec: number): string {
-  const s = Math.max(0, Math.floor(sec));
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return `${m}:${String(r).padStart(2, '0')}`;
 }
 
 export const VoiceCard: React.FC<VoiceCardProps> = ({
   script,
   audioUrl,
   durationInSeconds,
-  voicePreset,
-  engineLabel,
-  resolvedEmotion,
   waveformPeaks,
-  isRegenerating = false,
   isAnimating = false,
-  onSelectVoicePreset,
   onAnimateWithVoice,
 }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const [playing, setPlaying] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
 
   useEffect(() => {
-    setPlaying(false);
+    setIsPlaying(false);
     setCurrentTime(0);
     if (audioRef.current) {
       audioRef.current.pause();
@@ -51,96 +37,76 @@ export const VoiceCard: React.FC<VoiceCardProps> = ({
 
   const togglePlay = () => {
     const el = audioRef.current;
-    if (!el) return;
-    if (playing) {
+    if (!el || !audioUrl) return;
+    if (isPlaying) {
       el.pause();
-      setPlaying(false);
+      setIsPlaying(false);
     } else {
-      void el.play();
-      setPlaying(true);
+      void el.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
     }
   };
 
-  const progressPct =
-    durationInSeconds > 0 ? Math.min(100, (currentTime / durationInSeconds) * 100) : 0;
+  const progress = durationInSeconds > 0 ? Math.min(1, currentTime / durationInSeconds) : 0;
+  const bars = waveformPeaks.length > 0 ? waveformPeaks : Array.from({ length: 36 }, () => 0.3);
 
   return (
-    <div className="rounded-2xl bg-[#FAFAFA] dark:bg-[#212121] border border-[#E5E5E5] dark:border-[#2e2e2e] p-4 space-y-3.5 shadow-sm">
+    <div className="rounded-2xl bg-[#FAFAFA] dark:bg-[#212121] border border-[#E5E5E5] dark:border-[#2e2e2e] p-4 space-y-3 shadow-sm">
       <audio
         ref={audioRef}
         src={audioUrl}
         onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
         onEnded={() => {
-          setPlaying(false);
+          setIsPlaying(false);
           setCurrentTime(0);
         }}
       />
 
-      {/* Top Meta Row */}
+      {/* Header */}
       <div className="flex items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400 font-medium">
-          <Mic className="w-3.5 h-3.5" />
+          <Volume2 className="w-3.5 h-3.5" />
           <span>AI Voiceover Ready</span>
-          {resolvedEmotion && (
-            <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] capitalize">
-              {resolvedEmotion}
-            </span>
-          )}
         </div>
-        <span className="text-[11px] text-[#6B6B6B] dark:text-neutral-400 truncate">
-          {engineLabel || voicePreset}
+        <span className="text-[11px] text-[#6B6B6B] dark:text-neutral-400 tabular-nums">
+          {durationInSeconds.toFixed(1)}s
         </span>
       </div>
 
-      {/* AI-Written Script Preview */}
-      <p className="text-xs text-[#262626] dark:text-neutral-300 leading-relaxed">{script}</p>
+      {/* Script text */}
+      <p className="text-xs leading-relaxed text-[#262626] dark:text-neutral-200 bg-white dark:bg-[#171717] rounded-xl p-3 border border-[#E5E5E5] dark:border-[#2e2e2e]">
+        {script}
+      </p>
 
-      {/* Custom Waveform Audio Player */}
-      <div className="flex items-center gap-3 p-2.5 rounded-xl bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e]">
+      {/* Play + Waveform */}
+      <div className="flex items-center gap-3">
         <button
           type="button"
           onClick={togglePlay}
-          disabled={isRegenerating}
-          className="w-9 h-9 rounded-full bg-amber-500 hover:bg-amber-400 text-neutral-950 flex items-center justify-center shrink-0 transition disabled:opacity-50"
-          aria-label={playing ? 'Pause voice' : 'Play voice'}
+          disabled={!audioUrl}
+          className="w-10 h-10 rounded-full bg-amber-500 hover:bg-amber-400 text-neutral-950 flex items-center justify-center shrink-0 transition disabled:opacity-50"
+          aria-label={isPlaying ? 'Pause voice' : 'Play voice'}
         >
-          {isRegenerating ? (
-            <Loader2 className="w-4 h-4 animate-spin" />
-          ) : playing ? (
-            <Pause className="w-4 h-4" />
-          ) : (
-            <Play className="w-4 h-4 ml-0.5" />
-          )}
+          {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
         </button>
 
-        {/* Interactive Waveform Bars */}
         <div
-          className="flex-1 h-9 flex items-center gap-[2px] cursor-pointer"
+          className="flex-1 h-10 flex items-center gap-[3px] cursor-pointer"
           onClick={(e) => {
+            if (!audioRef.current || !durationInSeconds) return;
             const rect = e.currentTarget.getBoundingClientRect();
             const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-            const targetSec = ratio * durationInSeconds;
-            if (audioRef.current) {
-              audioRef.current.currentTime = targetSec;
-              setCurrentTime(targetSec);
-            }
+            audioRef.current.currentTime = ratio * durationInSeconds;
+            setCurrentTime(ratio * durationInSeconds);
           }}
-          role="slider"
-          aria-label="Audio waveform scrubber"
-          aria-valuenow={Math.round(currentTime)}
-          aria-valuemin={0}
-          aria-valuemax={Math.round(durationInSeconds)}
         >
-          {waveformPeaks.map((peak, idx) => {
-            const barPct = (idx / Math.max(1, waveformPeaks.length)) * 100;
-            const active = barPct <= progressPct;
+          {bars.map((peak, i) => {
+            const barRatio = i / Math.max(1, bars.length - 1);
+            const filled = barRatio <= progress;
             return (
               <div
-                key={idx}
+                key={i}
                 className={`flex-1 rounded-full transition-colors ${
-                  active
-                    ? 'bg-amber-500 dark:bg-amber-400'
-                    : 'bg-neutral-300 dark:bg-neutral-700 hover:bg-neutral-400 dark:hover:bg-neutral-500'
+                  filled ? 'bg-amber-500' : 'bg-[#D4D4D4] dark:bg-neutral-700'
                 }`}
                 style={{ height: `${Math.max(18, Math.round(peak * 100))}%` }}
               />
@@ -148,53 +114,32 @@ export const VoiceCard: React.FC<VoiceCardProps> = ({
           })}
         </div>
 
-        <span className="text-[11px] font-mono text-[#6B6B6B] dark:text-neutral-400 shrink-0">
-          {fmtSec(currentTime)} / {fmtSec(durationInSeconds)}
+        <span className="text-[11px] font-mono text-[#6B6B6B] dark:text-neutral-400 tabular-nums shrink-0">
+          {currentTime.toFixed(1)}s
         </span>
       </div>
 
-      {/* Quick Voice Preset Pills */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="text-[11px] text-[#6B6B6B] dark:text-neutral-400 mr-1">Tone:</span>
-        {MOTION_VOICE_OPTIONS.map((opt) => {
-          const active = opt.id === voicePreset;
-          return (
-            <button
-              key={opt.id}
-              type="button"
-              disabled={isRegenerating}
-              onClick={() => onSelectVoicePreset(opt.id)}
-              className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition ${
-                active
-                  ? 'bg-amber-500/20 border-amber-500/50 text-amber-700 dark:text-amber-300'
-                  : 'bg-white dark:bg-[#171717] border-[#E5E5E5] dark:border-[#2e2e2e] text-[#5C5C5C] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200'
-              }`}
-            >
-              {opt.label}
-            </button>
-          );
-        })}
+      {/* Primary Action Only — Voice Model & Tone are Admin-controlled */}
+      <div className="flex items-center justify-end pt-1">
+        <button
+          type="button"
+          onClick={onAnimateWithVoice}
+          disabled={isAnimating}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 font-semibold text-xs transition disabled:opacity-50"
+        >
+          {isAnimating ? (
+            <>
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <span>Creating Video...</span>
+            </>
+          ) : (
+            <>
+              <Film className="w-3.5 h-3.5" />
+              <span>Animate Video</span>
+            </>
+          )}
+        </button>
       </div>
-
-      {/* Primary CTA: Animate with this Voice (Facetalk) */}
-      <button
-        type="button"
-        onClick={onAnimateWithVoice}
-        disabled={isAnimating || isRegenerating}
-        className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-neutral-950 font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-sm transition disabled:opacity-50"
-      >
-        {isAnimating ? (
-          <>
-            <Loader2 className="w-4 h-4 animate-spin" />
-            <span>Creating Facetalk Animation...</span>
-          </>
-        ) : (
-          <>
-            <Sparkles className="w-4 h-4" />
-            <span>Animate with this Voice (Facetalk)</span>
-          </>
-        )}
-      </button>
     </div>
   );
 };

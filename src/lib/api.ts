@@ -1287,6 +1287,10 @@ export const api = {
       storyboardModelName: string;
       renderCodeModelName: string;
       adminModels?: Array<{ id: string; name: string }>;
+      duoStoryModels?: Array<{ id: string; name: string }>;
+      duoAnimationModels?: Array<{ id: string; name: string }>;
+      defaultStoryModelId?: string;
+      defaultAnimationModelId?: string;
     }>('/api/motion-video/config'),
 
   directProduceMotionVideo: (payload: {
@@ -1537,6 +1541,8 @@ export const api = {
   editClaudeMotionArtifact: (payload: {
     currentArtifact: import('../../shared/claudeMotionArtifact').ClaudeMotionArtifact;
     editInstruction: string;
+    updatedScript?: string;
+    updatedDurationInSeconds?: number;
     modelId?: string;
   }) =>
     requestJson<{
@@ -1546,6 +1552,174 @@ export const api = {
     }>('/api/motion-video/claude-artifact/edit', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  planRawFootageFaceTalk: (payload: {
+    prompt: string;
+    durationInSeconds: number;
+    aspectRatio: import('../../shared/facetalk').FacetalkAspectRatio;
+    speakerName?: string;
+    storyModelId?: string;
+    animationModelId?: string;
+  }) =>
+    requestJson<{
+      plan: import('../../shared/facetalk').RawFootageFaceTalkPlan;
+      storyModelUsed: string;
+      animationModelUsed: string;
+      usedFallback: boolean;
+    }>('/api/motion-video/facetalk-footage/plan', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  startMotionVideoJob: (payload: {
+    sessionId: string;
+    prompt: string;
+    aspectRatio: import('../../shared/facetalk').FacetalkAspectRatio;
+    storyModelId?: string;
+    animationModelId?: string;
+    continuityContext?: string;
+  }) =>
+    requestJson<{
+      job: {
+        id: string;
+        sessionId: string;
+        jobType: string;
+        prompt: string;
+        aspectRatio: import('../../shared/facetalk').FacetalkAspectRatio;
+        storyModelId: string;
+        animationModelId: string;
+        status:
+          | 'queued'
+          | 'planning'
+          | 'voicing'
+          | 'animating'
+          | 'verifying'
+          | 'completed'
+          | 'failed'
+          | 'canceled';
+        progressPct: number;
+        stageMessage: string;
+        errorMessage?: string;
+        hasResult: boolean;
+        createdAt: string;
+        updatedAt: string;
+        completedAt?: string;
+      };
+    }>('/api/motion-video/jobs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listMotionVideoJobs: (limit = 30) =>
+    requestJson<{
+      jobs: Array<{
+        id: string;
+        sessionId: string;
+        jobType: string;
+        prompt: string;
+        aspectRatio: import('../../shared/facetalk').FacetalkAspectRatio;
+        storyModelId: string;
+        animationModelId: string;
+        status:
+          | 'queued'
+          | 'planning'
+          | 'voicing'
+          | 'animating'
+          | 'verifying'
+          | 'completed'
+          | 'failed'
+          | 'canceled';
+        progressPct: number;
+        stageMessage: string;
+        errorMessage?: string;
+        hasResult: boolean;
+        createdAt: string;
+        updatedAt: string;
+        completedAt?: string;
+      }>;
+    }>(`/api/motion-video/jobs?limit=${encodeURIComponent(String(limit))}`),
+
+  getMotionVideoJob: (jobId: string) =>
+    requestJson<{
+      job: {
+        id: string;
+        sessionId: string;
+        jobType: string;
+        prompt: string;
+        aspectRatio: import('../../shared/facetalk').FacetalkAspectRatio;
+        storyModelId: string;
+        animationModelId: string;
+        status:
+          | 'queued'
+          | 'planning'
+          | 'voicing'
+          | 'animating'
+          | 'verifying'
+          | 'completed'
+          | 'failed'
+          | 'canceled';
+        progressPct: number;
+        stageMessage: string;
+        errorMessage?: string;
+        hasResult: boolean;
+        createdAt: string;
+        updatedAt: string;
+        completedAt?: string;
+        result?: {
+          artifact: import('../../shared/claudeMotionArtifact').ClaudeMotionArtifact;
+          audioUrl?: string;
+          script: string;
+          durationInSeconds: number;
+          voiceWarning?: string;
+          gptModelUsed?: string;
+          claudeModelUsed?: string;
+        };
+      };
+    }>(`/api/motion-video/jobs/${encodeURIComponent(jobId)}`),
+
+  retryMotionVideoJob: (jobId: string) =>
+    requestJson<{
+      job: {
+        id: string;
+        sessionId: string;
+        status:
+          | 'queued'
+          | 'planning'
+          | 'voicing'
+          | 'animating'
+          | 'verifying'
+          | 'completed'
+          | 'failed'
+          | 'canceled';
+        progressPct: number;
+        stageMessage: string;
+        errorMessage?: string;
+      };
+    }>(`/api/motion-video/jobs/${encodeURIComponent(jobId)}/retry`, {
+      method: 'POST',
+    }),
+
+  cancelMotionVideoJob: (jobId: string) =>
+    requestJson<{
+      job: {
+        id: string;
+        sessionId: string;
+        status:
+          | 'queued'
+          | 'planning'
+          | 'voicing'
+          | 'animating'
+          | 'verifying'
+          | 'completed'
+          | 'failed'
+          | 'canceled';
+        progressPct: number;
+        stageMessage: string;
+        errorMessage?: string;
+      };
+    }>(`/api/motion-video/jobs/${encodeURIComponent(jobId)}/cancel`, {
+      method: 'POST',
     }),
 
   adminGetMotionVideo: () =>
@@ -1560,6 +1734,13 @@ export const api = {
         isActive: boolean;
       }>;
       geminiVoiceoverReady: boolean;
+      voiceProvidersReady?: {
+        cartesia: boolean;
+        elevenlabs: boolean;
+        gemini: boolean;
+        openai: boolean;
+        neural: boolean;
+      };
       resolved: {
         script: { id: string; displayName: string; modelKey: string; providerSlug: string } | null;
         storyboard: { id: string; displayName: string; modelKey: string; providerSlug: string } | null;
@@ -1572,6 +1753,13 @@ export const api = {
       ok: boolean;
       config: MotionVideoAdminConfig;
       geminiVoiceoverReady: boolean;
+      voiceProvidersReady?: {
+        cartesia: boolean;
+        elevenlabs: boolean;
+        gemini: boolean;
+        openai: boolean;
+        neural: boolean;
+      };
       resolved: {
         script: { id: string; displayName: string; modelKey: string; providerSlug: string } | null;
         storyboard: { id: string; displayName: string; modelKey: string; providerSlug: string } | null;

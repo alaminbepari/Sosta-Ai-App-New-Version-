@@ -187,3 +187,49 @@ export interface FacetalkAnimationPlan {
   scenes: FacetalkSceneItem[];
   subtitles: FacetalkSubtitleCue[];
 }
+
+export type RawFootageFaceTalkTheme =
+  | 'studio-amber'
+  | 'clean-white'
+  | 'editorial-indigo'
+  | 'creator-emerald';
+
+export interface RawFootageZoomBeat {
+  id: string;
+  startSec: number;
+  endSec: number;
+  scaleFrom: number;
+  scaleTo: number;
+  panX?: number;
+  panY?: number;
+}
+
+export interface RawFootageCallout {
+  id: string;
+  startSec: number;
+  endSec: number;
+  badge?: string;
+  headline: string;
+  detail?: string;
+  position: 'top-left' | 'top-right' | 'center-top';
+}
+
+export interface RawFootageFaceTalkPlan {
+  title: string;
+  aspectRatio: FacetalkAspectRatio;
+  fps: number;
+  durationInSeconds: number;
+  speakerName?: string;
+  speakerRole?: string;
+  theme: RawFootageFaceTalkTheme;
+  showProgressBar: boolean;
+  showLowerThird: boolean;
+  showCaptions: boolean;
+  enableDynamicZoom: boolean;
+  captions: FacetalkSubtitleCue[];
+  zoomBeats: RawFootageZoomBeat[];
+  callouts: RawFootageCallout[];
+  storyModelUsed?: string;
+  animationModelUsed?: string;
+}
+

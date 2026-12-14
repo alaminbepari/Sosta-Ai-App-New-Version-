@@ -1,5 +1,9 @@
 import crypto from 'node:crypto';
-import { Router, type Request, type Response } from 'express';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import express, { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import {
   DEFAULT_OPENROUTER_PROFIT_MARGIN_PERCENT,
@@ -43,7 +47,18 @@ import {
   validateTrxId,
 } from '../../shared/manualPaymentLogic';
 import { isModelVisibleForFamilySettings } from '../../shared/providerFamilies';
-import { isPlanAllowedForMotionVideo } from '../../shared/motionVideo';
+import {
+  MOTION_NO_MODELS_SENTINEL,
+  isPlanAllowedForMotionVideo,
+  resolveEffectiveEnabledMotionModelIds,
+} from '../../shared/motionVideo';
+import {
+  cancelUserMotionJob,
+  enqueueMotionVideoJob,
+  getUserMotionJob,
+  listUserMotionJobs,
+  retryUserMotionJob,
+} from '../motionJobRunner';
 import {
   isPlanAllowedForVisualBrowser,
   selectCodingAgentTrio,
@@ -132,6 +147,7 @@ import {
   directScriptAndPlanWithGPT,
   editClaudeMotionArtifact,
   generateClaudeMotionArtifact,
+  planRawFootageFaceTalkWithDuoAI,
 } from '../claudeMotionArtifactService';
 import {
   detectLanguageMetadata,
@@ -2548,31 +2564,32 @@ workspaceRouter.post('/voice/speak', optionalAuth, voiceRateLimit, async (req, r
     let audioBase64 = '';
     let mimeType = 'audio/wav';
 
-    if (geminiVoiceReady) {
-      try {
-        const result = await synthesizeSpeechWithGemini({
-          text: cleanText,
-          voiceName: parsed.data.voiceName ?? 'Kore',
-        });
-        audioBase64 = result.audioBase64;
-        mimeType = result.mimeType;
-      } catch {
-        // Fall through to Cartesia / ElevenLabs / OpenAI / Neural TTS
-      }
-    }
-
-    if (!audioBase64) {
+    try {
       const tts = await synthesizeMotionTtsClip({
         text: cleanText,
         voiceName: parsed.data.voiceName ?? 'Kore',
         signal: AbortSignal.timeout(20_000),
       });
       const match = /^data:([^;]+);base64,(.+)$/i.exec(tts.audioDataUrl);
-      if (!match) {
-        throw new Error('Speech engine returned an invalid audio format.');
+      if (match) {
+        mimeType = match[1];
+        audioBase64 = match[2];
       }
-      mimeType = match[1];
-      audioBase64 = match[2];
+    } catch {
+      // Fall through to direct Gemini speech backup if configured
+    }
+
+    if (!audioBase64 && geminiVoiceReady) {
+      const result = await synthesizeSpeechWithGemini({
+        text: cleanText,
+        voiceName: parsed.data.voiceName ?? 'Kore',
+      });
+      audioBase64 = result.audioBase64;
+      mimeType = result.mimeType;
+    }
+
+    if (!audioBase64) {
+      throw new Error('Speech engine returned an invalid audio format.');
     }
 
     if (!req.authUser) {
@@ -4991,65 +5008,226 @@ workspaceRouter.get('/motion-video/config', requireAuth, (req, res) => {
   const isAdmin = req.authUser?.role === 'admin';
   const planSlug = resolveUserPlanSlug(req.authUser!.id).toLowerCase();
   const planAllowed = isPlanAllowedForMotionVideo(planSlug, cfg.allowedPlanSlugs, isAdmin);
-  let scriptModelName = 'Duo AI';
-  let storyboardModelName = 'Duo AI';
-  let renderCodeModelName = 'Duo AI';
+  let scriptModelName = 'GPT Story AI';
+  let storyboardModelName = 'Claude Motion AI';
+  let renderCodeModelName = 'Claude Motion AI';
   const adminModels: Array<{ id: string; name: string }> = [];
-  const seenAdminModelIds = new Set<string>();
-  const seenAdminModelNames = new Set<string>();
+  const duoStoryModels: Array<{ id: string; name: string }> = [];
+  const duoAnimationModels: Array<{ id: string; name: string }> = [];
 
-  const pushAdminModel = (id: string, rawName: string) => {
+  const pushUnique = (
+    list: Array<{ id: string; name: string }>,
+    id: string,
+    rawName: string
+  ) => {
     const cleanName = stripProviderLabelFromModelName(rawName);
     if (!cleanName) return;
-    const normName = cleanName.toLowerCase();
-    if (seenAdminModelIds.has(id) || seenAdminModelNames.has(normName)) return;
-    seenAdminModelIds.add(id);
-    seenAdminModelNames.add(normName);
-    adminModels.push({ id, name: cleanName });
+    const norm = cleanName.toLowerCase();
+    if (list.some((x) => x.id === id || x.name.toLowerCase() === norm)) return;
+    list.push({ id, name: cleanName });
   };
 
-  // First honor explicit Admin Panel model selections (storyboard / renderCode / script)
-  const explicitIds = [cfg.storyboardModelId, cfg.renderCodeModelId, cfg.scriptModelId].filter(
-    (id): id is string => Boolean(id && id !== 'auto')
+  const activeRows = db
+    .prepare(`
+      SELECT m.id, m.display_name, m.model_key, p.slug AS provider_slug, p.env_key_name
+      FROM ai_models m
+      JOIN ai_providers p ON p.id = m.provider_id
+      WHERE m.is_active = 1 AND p.is_active = 1
+      ORDER BY m.min_plan_tier ASC, m.display_name ASC
+    `)
+    .all() as Array<{
+    id: string;
+    display_name: string;
+    model_key: string;
+    provider_slug: string;
+    env_key_name: string;
+  }>;
+
+  const configuredRows = activeRows.filter((r) => isProviderEnvConfigured(r.env_key_name));
+  const pool = configuredRows.length > 0 ? configuredRows : activeRows;
+
+  // Enforce Admin's per-package (or global default) Enable/Disable list when configured
+  const explicitEnabledIds = resolveEffectiveEnabledMotionModelIds(cfg, planSlug);
+  const adminExplicitlyConfiguredVisibility = explicitEnabledIds.length > 0;
+  const adminDisabledAllModels = explicitEnabledIds.includes(MOTION_NO_MODELS_SENTINEL);
+  const enabledIdSet = new Set(
+    explicitEnabledIds.filter((id) => id !== MOTION_NO_MODELS_SENTINEL)
   );
-  if (explicitIds.length > 0) {
-    for (const modelId of explicitIds) {
+
+  let defaultStoryModelId = 'auto';
+  let defaultAnimationModelId = 'auto';
+
+  if (adminExplicitlyConfiguredVisibility) {
+    if (!adminDisabledAllModels && enabledIdSet.size > 0) {
+      // Load ALL models whose IDs Admin explicitly enabled (regardless of active filter, preserving order)
+      const allSiteRows = db
+        .prepare(`
+          SELECT m.id, m.display_name, m.model_key, p.slug AS provider_slug
+          FROM ai_models m
+          JOIN ai_providers p ON p.id = m.provider_id
+          ORDER BY m.is_active DESC, m.min_plan_tier ASC, m.display_name ASC
+        `)
+        .all() as Array<{
+        id: string;
+        display_name: string;
+        model_key: string;
+        provider_slug: string;
+      }>;
+
+      const enabledRows = allSiteRows.filter((r) => enabledIdSet.has(r.id));
+
+      // Place Admin's default Story & Animation models first if they are enabled
+      if (cfg.scriptModelId !== 'auto' && enabledIdSet.has(cfg.scriptModelId)) {
+        const defStory = enabledRows.find((r) => r.id === cfg.scriptModelId);
+        if (defStory) {
+          pushUnique(duoStoryModels, defStory.id, defStory.display_name || defStory.model_key);
+          pushUnique(adminModels, defStory.id, defStory.display_name || defStory.model_key);
+          defaultStoryModelId = defStory.id;
+        }
+      }
+      const explicitAnimId =
+        cfg.renderCodeModelId !== 'auto'
+          ? cfg.renderCodeModelId
+          : cfg.storyboardModelId !== 'auto'
+          ? cfg.storyboardModelId
+          : '';
+      if (explicitAnimId && enabledIdSet.has(explicitAnimId)) {
+        const defAnim = enabledRows.find((r) => r.id === explicitAnimId);
+        if (defAnim) {
+          pushUnique(duoAnimationModels, defAnim.id, defAnim.display_name || defAnim.model_key);
+          pushUnique(adminModels, defAnim.id, defAnim.display_name || defAnim.model_key);
+          defaultAnimationModelId = defAnim.id;
+        }
+      }
+
+      // Route each Admin-enabled model to Story (GPT), Animation (Claude), or BOTH (other families like Gemini/DeepSeek/Grok)
+      for (const row of enabledRows) {
+        const combined = `${row.display_name} ${row.model_key}`;
+        const isClaude = /\b(claude|anthropic)\b/i.test(combined);
+        const isGpt =
+          /\b(gpt|openai|o1|o3|o4)\b/i.test(combined) &&
+          !/image|tts|whisper|embed/i.test(combined);
+
+        pushUnique(adminModels, row.id, row.display_name || row.model_key);
+        if (isGpt) {
+          pushUnique(duoStoryModels, row.id, row.display_name || row.model_key);
+        } else if (isClaude) {
+          pushUnique(duoAnimationModels, row.id, row.display_name || row.model_key);
+        } else {
+          pushUnique(duoStoryModels, row.id, row.display_name || row.model_key);
+          pushUnique(duoAnimationModels, row.id, row.display_name || row.model_key);
+        }
+      }
+
+      // If Admin enabled only GPT models (or only Claude models), allow the enabled models to fill the empty side
+      if (duoStoryModels.length === 0 && enabledRows.length > 0) {
+        for (const row of enabledRows) {
+          pushUnique(duoStoryModels, row.id, row.display_name || row.model_key);
+        }
+      }
+      if (duoAnimationModels.length === 0 && enabledRows.length > 0) {
+        for (const row of enabledRows) {
+          pushUnique(duoAnimationModels, row.id, row.display_name || row.model_key);
+        }
+      }
+    }
+  } else {
+    // Default backward-compatible behavior when Admin hasn't customized individual model toggles
+    // 1) Admin's explicit Story (GPT) model goes FIRST in duoStoryModels
+    if (cfg.scriptModelId && cfg.scriptModelId !== 'auto') {
       const row = db
         .prepare('SELECT id, display_name, model_key FROM ai_models WHERE id = ? LIMIT 1')
-        .get(modelId) as { id: string; display_name: string; model_key: string } | undefined;
+        .get(cfg.scriptModelId) as { id: string; display_name: string; model_key: string } | undefined;
       if (row) {
-        pushAdminModel(row.id, row.display_name || row.model_key);
+        pushUnique(duoStoryModels, row.id, row.display_name || row.model_key);
+        pushUnique(adminModels, row.id, row.display_name || row.model_key);
+        defaultStoryModelId = row.id;
+      }
+    }
+
+    // 2) Admin's explicit Animation (Claude) model goes FIRST in duoAnimationModels
+    const explicitAnimId =
+      cfg.renderCodeModelId !== 'auto'
+        ? cfg.renderCodeModelId
+        : cfg.storyboardModelId !== 'auto'
+        ? cfg.storyboardModelId
+        : '';
+    if (explicitAnimId) {
+      const row = db
+        .prepare('SELECT id, display_name, model_key FROM ai_models WHERE id = ? LIMIT 1')
+        .get(explicitAnimId) as { id: string; display_name: string; model_key: string } | undefined;
+      if (row) {
+        pushUnique(duoAnimationModels, row.id, row.display_name || row.model_key);
+        pushUnique(adminModels, row.id, row.display_name || row.model_key);
+        defaultAnimationModelId = row.id;
+      }
+    }
+
+    // 3) Populate GPT/OpenAI story models & Claude/Anthropic animation models from active site models
+    for (const row of pool) {
+      const combined = `${row.display_name} ${row.model_key}`;
+      if (/\b(gpt|openai|o1|o3|o4)\b/i.test(combined) && !/image|tts|whisper|embed/i.test(combined)) {
+        pushUnique(duoStoryModels, row.id, row.display_name || row.model_key);
+      }
+      if (/\b(claude|anthropic)\b/i.test(combined)) {
+        pushUnique(duoAnimationModels, row.id, row.display_name || row.model_key);
       }
     }
   }
 
   try {
     const resolvedScript = resolveMotionModelForStage('script');
-    scriptModelName = stripProviderLabelFromModelName(resolvedScript.displayName) || 'Duo AI';
-    if (adminModels.length === 0) {
-      pushAdminModel(resolvedScript.id, resolvedScript.displayName);
+    scriptModelName = stripProviderLabelFromModelName(resolvedScript.displayName) || 'GPT Story AI';
+    if (!adminExplicitlyConfiguredVisibility) {
+      pushUnique(duoStoryModels, resolvedScript.id, resolvedScript.displayName);
+      if (adminModels.length === 0) {
+        pushUnique(adminModels, resolvedScript.id, resolvedScript.displayName);
+      }
     }
   } catch {
     // Keep default label
   }
   try {
     const resolvedStoryboard = resolveMotionModelForStage('storyboard');
-    storyboardModelName = stripProviderLabelFromModelName(resolvedStoryboard.displayName) || 'Duo AI';
-    if (explicitIds.length === 0) {
-      pushAdminModel(resolvedStoryboard.id, resolvedStoryboard.displayName);
+    storyboardModelName =
+      stripProviderLabelFromModelName(resolvedStoryboard.displayName) || 'Claude Motion AI';
+    if (!adminExplicitlyConfiguredVisibility) {
+      pushUnique(duoAnimationModels, resolvedStoryboard.id, resolvedStoryboard.displayName);
     }
   } catch {
     // Keep default label
   }
   try {
     const resolvedRender = resolveMotionModelForStage('renderCode');
-    renderCodeModelName = stripProviderLabelFromModelName(resolvedRender.displayName) || 'Duo AI';
+    renderCodeModelName =
+      stripProviderLabelFromModelName(resolvedRender.displayName) || 'Claude Motion AI';
+    if (!adminExplicitlyConfiguredVisibility) {
+      pushUnique(duoAnimationModels, resolvedRender.id, resolvedRender.displayName);
+    }
   } catch {
     // Keep default label
   }
 
+  if (duoStoryModels.length === 0) {
+    duoStoryModels.push({
+      id: 'auto',
+      name: adminDisabledAllModels ? 'Auto Story AI' : scriptModelName || 'GPT Story AI',
+    });
+  }
+  if (duoAnimationModels.length === 0) {
+    duoAnimationModels.push({
+      id: 'auto',
+      name: adminDisabledAllModels ? 'Auto Motion AI' : renderCodeModelName || 'Claude Motion AI',
+    });
+  }
+  if (defaultStoryModelId === 'auto' && duoStoryModels[0]) {
+    defaultStoryModelId = duoStoryModels[0].id;
+  }
+  if (defaultAnimationModelId === 'auto' && duoAnimationModels[0]) {
+    defaultAnimationModelId = duoAnimationModels[0].id;
+  }
   if (adminModels.length === 0) {
-    adminModels.push({ id: 'auto', name: 'Duo AI' });
+    adminModels.push({ id: defaultAnimationModelId, name: 'Duo AI' });
   }
 
   res.json({
@@ -5059,11 +5237,15 @@ workspaceRouter.get('/motion-video/config', requireAuth, (req, res) => {
     allowedPlanSlugs: cfg.allowedPlanSlugs,
     maxDurationSec: isAdmin ? 120 : cfg.maxDurationSec,
     scriptModelName,
-    voiceoverEnabled: cfg.voiceoverEnabled && isAnyServerTtsConfigured(),
+    voiceoverEnabled: cfg.voiceoverEnabled,
     defaultVoiceName: cfg.defaultVoiceName,
     storyboardModelName,
     renderCodeModelName,
     adminModels,
+    duoStoryModels,
+    duoAnimationModels,
+    defaultStoryModelId,
+    defaultAnimationModelId,
   });
 });
 
@@ -5447,17 +5629,22 @@ workspaceRouter.post('/motion-video/render-code', requireAuth, aiRateLimit, asyn
 
 workspaceRouter.post('/motion-video/tts', requireAuth, aiRateLimit, async (req, res) => {
   if (enforceMaintenanceGate(req, res)) return;
+  const adminCfg = getMotionVideoConfig();
+  if (!adminCfg.voiceoverEnabled) {
+    res.status(403).json({ error: 'Voiceover generation is currently disabled by admin.' });
+    return;
+  }
   const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
-  const voiceName = typeof req.body?.voiceName === 'string' ? req.body.voiceName : 'Kore';
   const emotion = typeof req.body?.emotion === 'string' ? req.body.emotion : 'auto';
   if (!text) {
     res.status(400).json({ error: 'Voiceover text is required.' });
     return;
   }
   try {
+    // Voice model & tone are controlled exclusively via Admin Panel -> Motion Video
     const result = await synthesizeMotionTtsClip({
       text,
-      voiceName: voiceName as any,
+      voiceName: adminCfg.defaultVoiceName,
       emotion: emotion as any,
     });
     res.json(result);
@@ -5763,21 +5950,37 @@ workspaceRouter.post('/motion-video/claude-artifact/generate', requireAuth, aiRa
   }
 });
 
+const editClaudeMotionSchema = z.object({
+  currentArtifact: z.object({
+    htmlCode: z.string().min(10).max(500_000),
+  }).passthrough(),
+  editInstruction: z.string().trim().max(4000).optional().default(''),
+  updatedScript: z.string().trim().max(8000).optional(),
+  updatedDurationInSeconds: z.number().min(2).max(300).optional(),
+  modelId: z.string().trim().max(120).optional().default('auto'),
+});
+
 workspaceRouter.post('/motion-video/claude-artifact/edit', requireAuth, aiRateLimit, async (req, res) => {
   if (enforceMaintenanceGate(req, res)) return;
-  const currentArtifact = req.body?.currentArtifact;
-  const editInstruction =
-    typeof req.body?.editInstruction === 'string' ? req.body.editInstruction.trim() : '';
-  const modelId = typeof req.body?.modelId === 'string' ? req.body.modelId : 'auto';
-  if (!currentArtifact || typeof currentArtifact.htmlCode !== 'string' || !editInstruction) {
-    res.status(400).json({ error: 'Current artifact and edit instruction are required.' });
+  const parsed = editClaudeMotionSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid edit request.' });
+    return;
+  }
+  const { currentArtifact, editInstruction, updatedScript, updatedDurationInSeconds, modelId } =
+    parsed.data;
+  if (!editInstruction && !updatedScript) {
+    res.status(400).json({ error: 'Provide a design change or updated voiceover script.' });
     return;
   }
   const t0 = Date.now();
   try {
     const out = await editClaudeMotionArtifact({
-      currentArtifact,
-      editInstruction,
+      currentArtifact: currentArtifact as unknown as import('../../shared/claudeMotionArtifact').ClaudeMotionArtifact,
+      editInstruction:
+        editInstruction || 'Update on-screen subtitles and timing to match the new voiceover script.',
+      updatedScript,
+      updatedDurationInSeconds,
       modelId,
     });
     logMotionStudioUsage({
@@ -5796,6 +5999,250 @@ workspaceRouter.post('/motion-video/claude-artifact/edit', requireAuth, aiRateLi
     });
   }
 });
+
+const rawFootageFaceTalkPlanSchema = z.object({
+  prompt: z.string().trim().max(4000).default(''),
+  durationInSeconds: z.number().min(2).max(600),
+  aspectRatio: z.enum(['9:16', '16:9', '1:1']).default('9:16'),
+  speakerName: z.string().trim().max(60).optional(),
+  storyModelId: z.string().trim().max(120).optional(),
+  animationModelId: z.string().trim().max(120).optional(),
+});
+
+workspaceRouter.post(
+  '/motion-video/facetalk-footage/plan',
+  requireAuth,
+  aiRateLimit,
+  async (req, res) => {
+    if (enforceMaintenanceGate(req, res)) return;
+    const parsed = rawFootageFaceTalkPlanSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Invalid raw footage face talk parameters.',
+      });
+      return;
+    }
+    const t0 = Date.now();
+    try {
+      const out = await planRawFootageFaceTalkWithDuoAI({
+        prompt: parsed.data.prompt,
+        durationInSeconds: parsed.data.durationInSeconds,
+        aspectRatio: parsed.data.aspectRatio,
+        speakerName: parsed.data.speakerName,
+        storyModelId: parsed.data.storyModelId,
+        animationModelId: parsed.data.animationModelId,
+      });
+      logMotionStudioUsage({
+        userId: req.authUser!.id,
+        modelId: parsed.data.animationModelId || parsed.data.storyModelId || 'duo-facetalk',
+        providerSlug: 'anthropic',
+        inputTokens: out.inputTokens,
+        outputTokens: out.outputTokens,
+        latencyMs: Date.now() - t0,
+        status: out.usedFallback ? 'fallback' : 'success',
+      });
+      res.json(out);
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Failed to plan raw footage face talk video.',
+      });
+    }
+  }
+);
+
+// ───────────────────────────────────────────────────────────────────────────
+// Autonomous Agentic Motion Video Background Jobs (survives chat switches,
+// network drops, tab close, phone sleep, and server restarts)
+// ───────────────────────────────────────────────────────────────────────────
+const createMotionVideoJobSchema = z.object({
+  sessionId: z.string().trim().min(1).max(120),
+  prompt: z.string().trim().min(2, 'Please write a video idea first.').max(4000),
+  aspectRatio: z.enum(['9:16', '16:9', '1:1']).default('9:16'),
+  storyModelId: z.string().trim().max(120).optional().default('auto'),
+  animationModelId: z.string().trim().max(120).optional().default('auto'),
+  continuityContext: z.string().trim().max(600).optional(),
+});
+
+workspaceRouter.post('/motion-video/jobs', requireAuth, aiRateLimit, (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  if (!checkMotionVideoAccess(req, res)) return;
+
+  const parsed = createMotionVideoJobSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Invalid autonomous motion video job payload.',
+    });
+    return;
+  }
+
+  // Enforce Admin's per-package (or global default) enabled models on non-admin requests
+  const cfg = getMotionVideoConfig();
+  const isAdmin = req.authUser?.role === 'admin';
+  const planSlug = resolveUserPlanSlug(req.authUser!.id).toLowerCase();
+  const explicitEnabled = resolveEffectiveEnabledMotionModelIds(cfg, planSlug);
+  let safeStoryModelId = parsed.data.storyModelId || 'auto';
+  let safeAnimationModelId = parsed.data.animationModelId || 'auto';
+
+  if (!isAdmin && explicitEnabled.length > 0) {
+    const allowedSet = new Set(
+      explicitEnabled.filter((id) => id !== MOTION_NO_MODELS_SENTINEL)
+    );
+    if (safeStoryModelId !== 'auto' && !allowedSet.has(safeStoryModelId)) {
+      safeStoryModelId = 'auto';
+    }
+    if (safeAnimationModelId !== 'auto' && !allowedSet.has(safeAnimationModelId)) {
+      safeAnimationModelId = 'auto';
+    }
+  }
+
+  try {
+    const job = enqueueMotionVideoJob({
+      userId: req.authUser!.id,
+      sessionId: parsed.data.sessionId,
+      prompt: parsed.data.prompt,
+      aspectRatio: parsed.data.aspectRatio,
+      storyModelId: safeStoryModelId,
+      animationModelId: safeAnimationModelId,
+      continuityContext: parsed.data.continuityContext,
+    });
+    res.status(202).json({ job });
+  } catch (err) {
+    res.status(429).json({
+      error: err instanceof Error ? err.message : 'Unable to queue motion video job.',
+    });
+  }
+});
+
+workspaceRouter.get('/motion-video/jobs', requireAuth, (req, res) => {
+  const limitRaw = Number(req.query.limit);
+  const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(50, limitRaw) : 30;
+  const jobs = listUserMotionJobs(req.authUser!.id, limit);
+  res.json({ jobs });
+});
+
+workspaceRouter.get('/motion-video/jobs/:id', requireAuth, (req, res) => {
+  const jobId = String(req.params.id || '').trim();
+  if (!jobId || jobId.length > 120) {
+    res.status(400).json({ error: 'Invalid job ID.' });
+    return;
+  }
+  const job = getUserMotionJob(req.authUser!.id, jobId);
+  if (!job) {
+    res.status(404).json({ error: 'Motion video job not found.' });
+    return;
+  }
+  res.json({ job });
+});
+
+workspaceRouter.post('/motion-video/jobs/:id/retry', requireAuth, aiRateLimit, (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  if (!checkMotionVideoAccess(req, res)) return;
+
+  const jobId = String(req.params.id || '').trim();
+  if (!jobId || jobId.length > 120) {
+    res.status(400).json({ error: 'Invalid job ID.' });
+    return;
+  }
+  const job = retryUserMotionJob(req.authUser!.id, jobId);
+  if (!job) {
+    res.status(404).json({ error: 'Motion video job not found.' });
+    return;
+  }
+  res.status(202).json({ job });
+});
+
+workspaceRouter.post('/motion-video/jobs/:id/cancel', requireAuth, (req, res) => {
+  const jobId = String(req.params.id || '').trim();
+  if (!jobId || jobId.length > 120) {
+    res.status(400).json({ error: 'Invalid job ID.' });
+    return;
+  }
+  const job = cancelUserMotionJob(req.authUser!.id, jobId);
+  if (!job) {
+    res.status(404).json({ error: 'Motion video job not found.' });
+    return;
+  }
+  res.json({ job });
+});
+
+// Zero-error guaranteed H.264/AAC MP4 transcoding/remux endpoint for browsers whose MediaRecorder outputs WebM
+workspaceRouter.post(
+  '/motion-video/remux-mp4',
+  requireAuth,
+  express.raw({
+    type: ['video/webm', 'video/mp4', 'application/octet-stream'],
+    limit: '80mb',
+  }),
+  async (req, res) => {
+    const bodyBuf = req.body;
+    if (!Buffer.isBuffer(bodyBuf) || bodyBuf.length < 32) {
+      res.status(400).json({ error: 'Valid recorded video binary payload is required.' });
+      return;
+    }
+
+    const token = crypto.randomBytes(8).toString('hex');
+    const tmpDir = os.tmpdir();
+    const inPath = path.join(tmpDir, `sosta-in-${token}.webm`);
+    const outPath = path.join(tmpDir, `sosta-out-${token}.mp4`);
+
+    try {
+      await fs.writeFile(inPath, bodyBuf);
+      await new Promise<void>((resolve, reject) => {
+        execFile(
+          'ffmpeg',
+          [
+            '-y',
+            '-i',
+            inPath,
+            '-c:v',
+            'libx264',
+            '-preset',
+            'veryfast',
+            '-crf',
+            '22',
+            '-pix_fmt',
+            'yuv420p',
+            '-vf',
+            'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+            '-c:a',
+            'aac',
+            '-b:a',
+            '128k',
+            '-movflags',
+            '+faststart',
+            outPath,
+          ],
+          { timeout: 90_000, maxBuffer: 10 * 1024 * 1024 },
+          (err) => {
+            if (err) reject(err);
+            else resolve();
+          }
+        );
+      });
+
+      const mp4Buffer = await fs.readFile(outPath);
+      res.setHeader('Content-Type', 'video/mp4');
+      res.setHeader('Content-Length', String(mp4Buffer.length));
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(mp4Buffer);
+    } catch (err) {
+      console.warn(
+        '[MotionVideo] ffmpeg MP4 remux failed:',
+        err instanceof Error ? err.message : String(err)
+      );
+      res.status(500).json({ error: 'Unable to convert video to MP4 right now.' });
+    } finally {
+      await fs.unlink(inPath).catch(() => {});
+      await fs.unlink(outPath).catch(() => {});
+    }
+  }
+);
+
+
+
 
 
 

@@ -27,6 +27,7 @@ import {
   saveVisualBrowserConfig,
 } from '../db';
 import {
+  getVoiceProviderReadiness,
   resolveMotionModelForStage,
   type MotionPipelineStage,
 } from '../motionVideoService';
@@ -2527,19 +2528,33 @@ const motionVideoAdminConfigSchema = z.object({
   enabled: z.boolean(),
   scriptModelId: z.string().trim().min(1).max(100).default('auto'),
   voiceoverEnabled: z.boolean().default(true),
+  voiceProvider: z
+    .enum(['auto', 'cartesia', 'elevenlabs', 'gemini', 'openai', 'neural'])
+    .optional()
+    .default('auto'),
   defaultVoiceName: z.enum(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']).default('Kore'),
-  storyboardModelId: z.string().trim().min(1).max(100),
-  renderCodeModelId: z.string().trim().min(1).max(100),
-  fallbackToAutoIfUnavailable: z.boolean(),
-  maxDurationSec: z.union([
-    z.literal(15),
-    z.literal(30),
-    z.literal(45),
-    z.literal(60),
-    z.literal(90),
-    z.literal(120),
-  ]),
+  storyboardModelId: z.string().trim().min(1).max(100).default('auto'),
+  renderCodeModelId: z.string().trim().min(1).max(100).default('auto'),
+  fallbackToAutoIfUnavailable: z.boolean().default(true),
+  maxDurationSec: z
+    .union([
+      z.literal(15),
+      z.literal(30),
+      z.literal(45),
+      z.literal(60),
+      z.literal(90),
+      z.literal(120),
+    ])
+    .optional()
+    .default(120),
   allowedPlanSlugs: z.array(z.string().trim().min(1).max(60)).max(20),
+  enabledModelIds: z.array(z.string().trim().min(1).max(100)).max(200).optional(),
+  planModelIds: z
+    .record(
+      z.string().trim().min(1).max(60),
+      z.array(z.string().trim().min(1).max(100)).max(200)
+    )
+    .optional(),
 });
 
 function safeResolveMotionModelPreview(stage: MotionPipelineStage): {
@@ -2563,41 +2578,39 @@ function safeResolveMotionModelPreview(stage: MotionPipelineStage): {
 
 adminRouter.get('/motion-video', (_req, res) => {
   const config = getMotionVideoConfig();
+  // Return ALL models registered across the entire site so Admin can pick any model in the sleek dropdown
   const modelRows = db
     .prepare(`
       SELECT m.*, p.slug as provider_slug, p.name as provider_name,
              p.env_key_name, p.is_active as provider_active
       FROM ai_models m
       JOIN ai_providers p ON p.id = m.provider_id
-      WHERE m.is_active = 1 AND p.is_active = 1
-      ORDER BY m.min_plan_tier ASC, m.display_name ASC
+      ORDER BY m.is_active DESC, p.is_active DESC, m.min_plan_tier ASC, m.display_name ASC
     `)
     .all() as Array<Record<string, unknown>>;
 
-  const models = modelRows
-    .map((r) => ({
-      id: String(r.id),
-      providerId: String(r.provider_id),
-      providerSlug: String(r.provider_slug),
-      providerName: String(r.provider_name),
-      providerConfigured: isProviderEnvConfigured(String(r.env_key_name)),
-      providerActive: Boolean(r.provider_active),
-      modelKey: String(r.model_key),
-      displayName: String(r.display_name),
-      description: String(r.description ?? ''),
-      capabilities: JSON.parse(String(r.capabilities_json || '["chat"]')),
-      creditCostBase: Number(r.credit_cost_base),
-      creditCostPer1kTokens: Number(r.credit_cost_per_1k_tokens),
-      providerInputCostPer1m: Number(r.provider_input_cost_per_1m),
-      providerOutputCostPer1m: Number(r.provider_output_cost_per_1m),
-      maxInputTokens: Number(r.max_input_tokens),
-      maxOutputTokens: Number(r.max_output_tokens),
-      minPlanTier: Number(r.min_plan_tier),
-      isActive: Boolean(r.is_active),
-      assignedFamilyId: r.assigned_family_id ? String(r.assigned_family_id) : null,
-      logoUrl: r.logo_url ? String(r.logo_url) : null,
-    }))
-    .filter((m) => isChatCapableModel(m));
+  const models = modelRows.map((r) => ({
+    id: String(r.id),
+    providerId: String(r.provider_id),
+    providerSlug: String(r.provider_slug),
+    providerName: String(r.provider_name),
+    providerConfigured: isProviderEnvConfigured(String(r.env_key_name)),
+    providerActive: Boolean(r.provider_active),
+    modelKey: String(r.model_key),
+    displayName: String(r.display_name),
+    description: String(r.description ?? ''),
+    capabilities: JSON.parse(String(r.capabilities_json || '["chat"]')),
+    creditCostBase: Number(r.credit_cost_base),
+    creditCostPer1kTokens: Number(r.credit_cost_per_1k_tokens),
+    providerInputCostPer1m: Number(r.provider_input_cost_per_1m),
+    providerOutputCostPer1m: Number(r.provider_output_cost_per_1m),
+    maxInputTokens: Number(r.max_input_tokens),
+    maxOutputTokens: Number(r.max_output_tokens),
+    minPlanTier: Number(r.min_plan_tier),
+    isActive: Boolean(r.is_active),
+    assignedFamilyId: r.assigned_family_id ? String(r.assigned_family_id) : null,
+    logoUrl: r.logo_url ? String(r.logo_url) : null,
+  }));
 
   const planRows = db
     .prepare('SELECT id, slug, name, tier_level, is_active FROM subscription_plans ORDER BY tier_level ASC')
@@ -2614,6 +2627,7 @@ adminRouter.get('/motion-video', (_req, res) => {
       isActive: Boolean(p.is_active),
     })),
     geminiVoiceoverReady: isProviderEnvConfigured('GEMINI_API_KEY'),
+    voiceProvidersReady: getVoiceProviderReadiness(),
     resolved: {
       script: safeResolveMotionModelPreview('script'),
       storyboard: safeResolveMotionModelPreview('storyboard'),
@@ -2655,11 +2669,12 @@ adminRouter.put('/motion-video', (req, res) => {
       enabled: saved.enabled,
       scriptModelId: saved.scriptModelId,
       voiceoverEnabled: saved.voiceoverEnabled,
+      voiceProvider: saved.voiceProvider,
       defaultVoiceName: saved.defaultVoiceName,
       storyboardModelId: saved.storyboardModelId,
       renderCodeModelId: saved.renderCodeModelId,
-      maxDurationSec: saved.maxDurationSec,
       allowedPlanSlugs: saved.allowedPlanSlugs,
+      enabledModelIdsCount: Array.isArray(saved.enabledModelIds) ? saved.enabledModelIds.length : 0,
     },
   });
 
@@ -2667,6 +2682,7 @@ adminRouter.put('/motion-video', (req, res) => {
     ok: true,
     config: saved,
     geminiVoiceoverReady: isProviderEnvConfigured('GEMINI_API_KEY'),
+    voiceProvidersReady: getVoiceProviderReadiness(),
     resolved: {
       script: safeResolveMotionModelPreview('script'),
       storyboard: safeResolveMotionModelPreview('storyboard'),

@@ -229,32 +229,84 @@ export interface MotionProduceResult {
   voiceoverWarning?: string;
 }
 
+export type MotionVoiceProvider =
+  | 'auto'
+  | 'cartesia'
+  | 'elevenlabs'
+  | 'gemini'
+  | 'openai'
+  | 'neural';
+
+export const MOTION_VOICE_PROVIDER_OPTIONS: ReadonlyArray<{
+  id: MotionVoiceProvider;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: 'auto',
+    label: 'Auto Smart Failover (Recommended)',
+    description: 'Cartesia Sonic → ElevenLabs → Gemini → OpenAI → Free Neural',
+  },
+  {
+    id: 'cartesia',
+    label: 'Cartesia Sonic',
+    description: 'Ultra-low-latency expressive multilingual voice',
+  },
+  {
+    id: 'elevenlabs',
+    label: 'ElevenLabs Voice',
+    description: 'Studio-grade natural human narration',
+  },
+  {
+    id: 'gemini',
+    label: 'Gemini Neural Voice',
+    description: 'Native Gemini speech synthesis',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI TTS',
+    description: 'Crisp studio narration via OpenAI audio',
+  },
+  {
+    id: 'neural',
+    label: 'Free Neural Voice',
+    description: 'Built-in zero-cost neural voice engine',
+  },
+];
+
 export interface MotionVideoAdminConfig {
   enabled: boolean;
   scriptModelId: string; // 'auto' (prefers GPT) or ai_models.id
-  voiceoverEnabled: boolean; // Gemini TTS voiceover master switch
+  voiceoverEnabled: boolean; // Voiceover master switch (Admin-only control)
+  voiceProvider?: MotionVoiceProvider; // Admin-selected voice engine ('auto' | specific provider)
   defaultVoiceName: MotionVoiceName;
   storyboardModelId: string; // 'auto' (prefers Claude) or ai_models.id
   renderCodeModelId: string; // 'auto' (prefers Claude) or ai_models.id
   fallbackToAutoIfUnavailable: boolean;
   maxDurationSec: MotionDurationSec;
   allowedPlanSlugs: string[]; // empty array = all signed-in plans allowed
+  enabledModelIds?: string[]; // empty/undefined = default active GPT/Claude models; ['__none__'] = none enabled; non-empty = exact site model IDs visible in User Studio
+  planModelIds?: Record<string, string[]>; // optional per-package override: planSlug -> exact model IDs enabled for that subscription package
 }
 
 export const DEFAULT_MOTION_ALLOWED_PLAN_SLUGS = ['pro', 'business', 'agency'] as const;
 
 export const MOTION_NO_PLANS_SENTINEL = '__none__';
+export const MOTION_NO_MODELS_SENTINEL = '__none__';
 
 export const DEFAULT_MOTION_VIDEO_CONFIG: MotionVideoAdminConfig = {
   enabled: true,
   scriptModelId: 'auto',
   voiceoverEnabled: true,
+  voiceProvider: 'auto',
   defaultVoiceName: 'Kore',
   storyboardModelId: 'auto',
   renderCodeModelId: 'auto',
   fallbackToAutoIfUnavailable: true,
   maxDurationSec: 120,
   allowedPlanSlugs: [...DEFAULT_MOTION_ALLOWED_PLAN_SLUGS],
+  enabledModelIds: [],
+  planModelIds: {},
 };
 
 function canonicalMotionPlanSlug(slug: string): string {
@@ -280,6 +332,36 @@ export function isPlanAllowedForMotionVideo(
   }
   const normalizedUserSlug = canonicalMotionPlanSlug(planSlug || 'free');
   return allowedPlanSlugs.some((allowed) => canonicalMotionPlanSlug(allowed) === normalizedUserSlug);
+}
+
+/**
+ * Resolves the effective list of Admin-enabled model IDs for a given user's subscription package.
+ * If Admin configured a package-specific override for this plan, that list takes precedence;
+ * otherwise falls back to the global `enabledModelIds`.
+ */
+export function resolveEffectiveEnabledMotionModelIds(
+  cfg: MotionVideoAdminConfig,
+  planSlug: string | null | undefined
+): string[] {
+  const map = cfg.planModelIds;
+  if (map && typeof map === 'object') {
+    const rawSlug = (planSlug || 'free').trim().toLowerCase();
+    const canonical = canonicalMotionPlanSlug(rawSlug);
+    const direct = map[rawSlug];
+    if (Array.isArray(direct) && direct.length > 0) {
+      return direct;
+    }
+    const byCanonical = map[canonical];
+    if (Array.isArray(byCanonical) && byCanonical.length > 0) {
+      return byCanonical;
+    }
+    for (const [key, list] of Object.entries(map)) {
+      if (canonicalMotionPlanSlug(key) === canonical && Array.isArray(list) && list.length > 0) {
+        return list;
+      }
+    }
+  }
+  return Array.isArray(cfg.enabledModelIds) ? cfg.enabledModelIds : [];
 }
 
 export const MOTION_REFERENCE_IMAGE_MAX_DATAURL_CHARS = 5_500_000;
@@ -338,6 +420,19 @@ export function normalizeMotionVideoConfig(input: unknown): MotionVideoAdminConf
     ? voiceRaw
     : DEFAULT_MOTION_VIDEO_CONFIG.defaultVoiceName;
 
+  const validVoiceProviders = new Set<MotionVoiceProvider>([
+    'auto',
+    'cartesia',
+    'elevenlabs',
+    'gemini',
+    'openai',
+    'neural',
+  ]);
+  const voiceProvRaw = String(raw.voiceProvider || '').trim().toLowerCase() as MotionVoiceProvider;
+  const voiceProvider: MotionVoiceProvider = validVoiceProviders.has(voiceProvRaw)
+    ? voiceProvRaw
+    : 'auto';
+
   const hasExplicitPlans = Array.isArray(raw.allowedPlanSlugs);
   const allowedPlanSlugs = hasExplicitPlans
     ? Array.from(
@@ -350,6 +445,39 @@ export function normalizeMotionVideoConfig(input: unknown): MotionVideoAdminConf
       ).slice(0, 20)
     : [...DEFAULT_MOTION_ALLOWED_PLAN_SLUGS];
 
+  const enabledModelIds = Array.isArray(raw.enabledModelIds)
+    ? Array.from(
+        new Set(
+          (raw.enabledModelIds as unknown[])
+            .filter((s): s is string => typeof s === 'string')
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .map((s) => s.slice(0, 100))
+        )
+      ).slice(0, 200)
+    : [];
+
+  const planModelIds: Record<string, string[]> = {};
+  if (raw.planModelIds && typeof raw.planModelIds === 'object' && !Array.isArray(raw.planModelIds)) {
+    const entries = Object.entries(raw.planModelIds as Record<string, unknown>).slice(0, 20);
+    for (const [rawSlug, rawList] of entries) {
+      const slug = rawSlug.trim().toLowerCase().slice(0, 60);
+      if (!slug || !Array.isArray(rawList)) continue;
+      const cleaned = Array.from(
+        new Set(
+          rawList
+            .filter((s): s is string => typeof s === 'string')
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .map((s) => s.slice(0, 100))
+        )
+      ).slice(0, 200);
+      if (cleaned.length > 0) {
+        planModelIds[slug] = cleaned;
+      }
+    }
+  }
+
   return {
     enabled: typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULT_MOTION_VIDEO_CONFIG.enabled,
     scriptModelId:
@@ -360,6 +488,7 @@ export function normalizeMotionVideoConfig(input: unknown): MotionVideoAdminConf
       typeof raw.voiceoverEnabled === 'boolean'
         ? raw.voiceoverEnabled
         : DEFAULT_MOTION_VIDEO_CONFIG.voiceoverEnabled,
+    voiceProvider,
     defaultVoiceName,
     storyboardModelId:
       typeof raw.storyboardModelId === 'string' && raw.storyboardModelId.trim()
@@ -375,6 +504,8 @@ export function normalizeMotionVideoConfig(input: unknown): MotionVideoAdminConf
         : true,
     maxDurationSec,
     allowedPlanSlugs,
+    enabledModelIds,
+    planModelIds,
   };
 }
 

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import { hydratePaymentConfigFromFirestore, initDatabase } from './server/db';
+import { resumeInterruptedMotionJobs } from './server/motionJobRunner';
 import { authRouter } from './server/routes/authRoutes';
 import { handleMcpOAuthCallback, workspaceRouter } from './server/routes/workspaceRoutes';
 import { adminRouter } from './server/routes/adminRoutes';
@@ -18,6 +19,7 @@ import {
 } from './server/previewRuntime';
 
 initDatabase();
+resumeInterruptedMotionJobs();
 void hydratePaymentConfigFromFirestore();
 
 async function startServer() {

@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { getMotionVideoConfig, saveMotionVideoConfig } from './db';
 import {
   ensureWavBufferAndDuration,
   extractJsonObjectFromText,
@@ -217,6 +218,7 @@ describe('AI Motion Video Service & Runtime', () => {
       fallbackToAutoIfUnavailable: false,
       maxDurationSec: 90,
       allowedPlanSlugs: ['Pro', 'pro', ' Ultra '],
+      enabledModelIds: ['mdl-or-gpt6-luna', 'mdl-or-claude-haiku', 'mdl-or-gpt6-luna', '  '],
     });
     assert.equal(custom.enabled, false);
     assert.equal(custom.scriptModelId, 'mdl-openai-gpt-5');
@@ -226,6 +228,7 @@ describe('AI Motion Video Service & Runtime', () => {
     assert.equal(custom.renderCodeModelId, 'mdl-or-claude-sonnet');
     assert.equal(custom.maxDurationSec, 90);
     assert.deepEqual(custom.allowedPlanSlugs, ['pro', 'ultra']);
+    assert.deepEqual(custom.enabledModelIds, ['mdl-or-gpt6-luna', 'mdl-or-claude-haiku']);
   });
 
   it('supports video footage overlay player runtime and validates footage frames strictly', () => {
@@ -273,7 +276,15 @@ describe('AI Motion Video Service & Runtime', () => {
       GEMINI_API_KEY: process.env.GEMINI_API_KEY,
     };
 
+    const prevMotionCfg = getMotionVideoConfig();
+
     try {
+      saveMotionVideoConfig({
+        ...prevMotionCfg,
+        scriptModelId: 'auto',
+        storyboardModelId: 'auto',
+        renderCodeModelId: 'auto',
+      });
       delete process.env.OPENROUTER_API_KEY;
       delete process.env.OPENAI_API_KEY;
       delete process.env.ANTHROPIC_API_KEY;
@@ -301,6 +312,7 @@ describe('AI Motion Video Service & Runtime', () => {
       assert.equal(renderModel.providerSlug, 'freemodel');
       assert.equal(renderModel.modelKey, 'claude-haiku-5.5');
     } finally {
+      saveMotionVideoConfig(prevMotionCfg);
       for (const [k, v] of Object.entries(savedEnv)) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
@@ -567,6 +579,8 @@ describe('AI Motion Video Service & Runtime', () => {
       delete process.env[k];
     });
     const prevFetch = globalThis.fetch;
+    const prevMotionCfg = getMotionVideoConfig();
+    saveMotionVideoConfig({ ...prevMotionCfg, voiceProvider: 'auto', voiceoverEnabled: true });
 
     try {
       assert.equal(isAnyServerTtsConfigured(), false);
@@ -606,6 +620,7 @@ describe('AI Motion Video Service & Runtime', () => {
       assert.match(out.engineLabel, /ElevenLabs Voice/i);
     } finally {
       globalThis.fetch = prevFetch;
+      saveMotionVideoConfig(prevMotionCfg);
       for (const [k, v] of Object.entries(saved)) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;

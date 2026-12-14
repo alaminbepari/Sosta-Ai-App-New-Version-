@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Loader2, Lock } from 'lucide-react';
 import { api } from '../lib/api';
-import { ChatWorkspace, type MotionNavigationRequest } from './motion-studio/ChatWorkspace';
+import {
+  ChatWorkspace,
+  type AdminMotionModelOption,
+  type MotionNavigationRequest,
+} from './motion-studio/ChatWorkspace';
 
 interface MotionVideoStudioProps {
   onBack?: () => void;
@@ -21,7 +25,12 @@ export function MotionVideoStudio({
   const [configLoading, setConfigLoading] = useState(true);
   const [studioEnabled, setStudioEnabled] = useState(true);
   const [planAllowed, setPlanAllowed] = useState(initialAllowed);
-  const [adminModels, setAdminModels] = useState<Array<{ id: string; name: string }>>([]);
+  const [voiceoverEnabled, setVoiceoverEnabled] = useState(true);
+  const [adminModels, setAdminModels] = useState<AdminMotionModelOption[]>([]);
+  const [duoStoryModels, setDuoStoryModels] = useState<AdminMotionModelOption[]>([]);
+  const [duoAnimationModels, setDuoAnimationModels] = useState<AdminMotionModelOption[]>([]);
+  const [defaultStoryModelId, setDefaultStoryModelId] = useState<string>('auto');
+  const [defaultAnimationModelId, setDefaultAnimationModelId] = useState<string>('auto');
 
   useEffect(() => {
     let cancelled = false;
@@ -32,8 +41,21 @@ export function MotionVideoStudio({
         if (cancelled) return;
         setStudioEnabled(cfg.enabled);
         setPlanAllowed(cfg.planAllowed !== false);
+        setVoiceoverEnabled(cfg.voiceoverEnabled !== false);
         if (Array.isArray(cfg.adminModels) && cfg.adminModels.length > 0) {
           setAdminModels(cfg.adminModels);
+        }
+        if (Array.isArray(cfg.duoStoryModels) && cfg.duoStoryModels.length > 0) {
+          setDuoStoryModels(cfg.duoStoryModels);
+        }
+        if (Array.isArray(cfg.duoAnimationModels) && cfg.duoAnimationModels.length > 0) {
+          setDuoAnimationModels(cfg.duoAnimationModels);
+        }
+        if (cfg.defaultStoryModelId) {
+          setDefaultStoryModelId(cfg.defaultStoryModelId);
+        }
+        if (cfg.defaultAnimationModelId) {
+          setDefaultAnimationModelId(cfg.defaultAnimationModelId);
         }
       })
       .catch(() => {})
@@ -98,6 +120,11 @@ export function MotionVideoStudio({
     <ChatWorkspace
       onBack={onBack}
       adminModels={adminModels}
+      duoStoryModels={duoStoryModels}
+      duoAnimationModels={duoAnimationModels}
+      defaultStoryModelId={defaultStoryModelId}
+      defaultAnimationModelId={defaultAnimationModelId}
+      voiceoverEnabled={voiceoverEnabled}
       motionRequest={motionRequest}
       onActiveSessionChange={onActiveSessionChange}
     />

@@ -20,7 +20,7 @@ export function useAppVoiceEngine() {
   const [error, setError] = useState<string | null>(null);
 
   const generateVoice = useCallback(
-    async (text: string, voicePreset: MotionVoiceName = 'Kore'): Promise<VoiceEngineResult> => {
+    async (text: string, _voicePreset?: MotionVoiceName): Promise<VoiceEngineResult> => {
       const clean = text.trim();
       if (!clean) {
         throw new Error('Please enter a dialogue or script first.');
@@ -28,9 +28,9 @@ export function useAppVoiceEngine() {
       setIsGenerating(true);
       setError(null);
       try {
+        // Voice engine & voice tone are controlled strictly via Admin Panel -> Motion Video
         const res = await api.generateMotionSceneTts({
           text: clean,
-          voiceName: voicePreset,
           emotion: 'auto',
         });
         const decoded = await decodeAudioDurationAndPeaks(res.audioDataUrl, 48);

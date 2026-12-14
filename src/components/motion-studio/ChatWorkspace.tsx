@@ -1,21 +1,23 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Check,
   ChevronDown,
+  Clapperboard,
+  Cloud,
   Cpu,
+  Film,
   Loader2,
   Mic,
+  RotateCcw,
   Sparkles,
+  Square,
   Video,
+  X,
 } from 'lucide-react';
-import type {
-  ClaudeMotionDirectorPlan,
-} from '../../../shared/claudeMotionArtifact';
-import type {
-  FacetalkAspectRatio,
-} from '../../../shared/facetalk';
-import type { MotionVoiceName } from '../../../shared/motionVideo';
+import type { FacetalkAspectRatio } from '../../../shared/facetalk';
 import { useAppVoiceEngine } from '../../hooks/useAppVoiceEngine';
+import { MOTION_JOB_STARTED_EVENT } from '../../hooks/useMotionJobSync';
 import { api } from '../../lib/api';
 import {
   MOTION_SESSIONS_UPDATED_EVENT,
@@ -27,6 +29,7 @@ import {
   type MotionChatSession,
 } from '../../lib/motionSessions';
 import { ClaudeMotionPlayer } from './ClaudeMotionPlayer';
+import { RawFootageFaceTalkCard } from './RawFootageFaceTalkCard';
 import { RemotionVideoCard } from './RemotionVideoCard';
 import { VoiceCard } from './VoiceCard';
 
@@ -42,11 +45,25 @@ export type MotionNavigationRequest =
 export interface ChatWorkspaceProps {
   onBack?: () => void;
   adminModels?: AdminMotionModelOption[];
+  duoStoryModels?: AdminMotionModelOption[];
+  duoAnimationModels?: AdminMotionModelOption[];
+  defaultStoryModelId?: string;
+  defaultAnimationModelId?: string;
+  voiceoverEnabled?: boolean;
   motionRequest?: MotionNavigationRequest;
   onActiveSessionChange?: (sessionId: string | null) => void;
 }
 
+interface AttachedRawFootage {
+  url: string;
+  name: string;
+  durationSec: number;
+  width: number;
+  height: number;
+}
+
 const RATIOS: FacetalkAspectRatio[] = ['9:16', '16:9', '1:1'];
+const MAX_RAW_FOOTAGE_BYTES = 500 * 1024 * 1024; // 500MB safe local browser compositing cap
 
 const EXAMPLE_PROMPTS = [
   'আমার অনলাইন দোকানের জন্য ঈদ অফারের একটা মজার ২ডি কার্টুন ভিডিও বানাও',
@@ -56,28 +73,56 @@ const EXAMPLE_PROMPTS = [
 
 export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   adminModels,
+  duoStoryModels,
+  duoAnimationModels,
+  defaultStoryModelId,
+  defaultAnimationModelId,
+  voiceoverEnabled = true,
   motionRequest,
   onActiveSessionChange,
 }) => {
   const { generateVoice, isGenerating: voiceLoading } = useAppVoiceEngine();
   const [inputText, setInputText] = useState('');
 
-  // Admin-configured Motion Video model(s) only (clean model name, no provider prefix)
-  const resolvedAdminModels = useMemo<AdminMotionModelOption[]>(
-    () => (adminModels && adminModels.length > 0 ? adminModels : [{ id: 'auto', name: 'Duo AI' }]),
-    [adminModels]
+  // Duo Switch: Auto + Admin-enabled models for Story & Script (GPT) + Animation & Motion (Claude)
+  const resolvedStoryModels = useMemo<AdminMotionModelOption[]>(() => {
+    const base =
+      duoStoryModels && duoStoryModels.length > 0
+        ? duoStoryModels
+        : adminModels && adminModels.length > 0
+        ? adminModels
+        : [];
+    const deduped = base.filter((m) => m.id !== 'auto');
+    return [{ id: 'auto', name: 'Auto' }, ...deduped];
+  }, [duoStoryModels, adminModels]);
+
+  const resolvedAnimationModels = useMemo<AdminMotionModelOption[]>(() => {
+    const base =
+      duoAnimationModels && duoAnimationModels.length > 0
+        ? duoAnimationModels
+        : adminModels && adminModels.length > 0
+        ? adminModels
+        : [];
+    const deduped = base.filter((m) => m.id !== 'auto');
+    return [{ id: 'auto', name: 'Auto' }, ...deduped];
+  }, [duoAnimationModels, adminModels]);
+
+  const [selectedStoryModelId, setSelectedStoryModelId] = useState<string>(
+    () => defaultStoryModelId || 'auto'
   );
-  const [selectedModelId, setSelectedModelId] = useState<string>(
-    () => resolvedAdminModels[0]?.id || 'auto'
+  const [selectedAnimationModelId, setSelectedAnimationModelId] = useState<string>(
+    () => defaultAnimationModelId || 'auto'
   );
-  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [duoPickerOpen, setDuoPickerOpen] = useState(false);
+  const [stoppingJobId, setStoppingJobId] = useState<string | null>(null);
 
   const [aspectRatio, setAspectRatio] = useState<FacetalkAspectRatio>('9:16');
+  const [attachedFootage, setAttachedFootage] = useState<AttachedRawFootage | null>(null);
+  const footageInputRef = useRef<HTMLInputElement | null>(null);
 
   // Initialize sessions:
   // - If opened by clicking a saved Motion Chat in Chats history -> open that exact session
   // - Otherwise (opened via "AI Motion Video Studio" nav) -> start a fresh empty Motion Chat
-  //   while preserving ALL previous non-empty chats safely in history!
   const initialSessionState = useMemo(() => {
     const saved = loadSavedMotionSessions();
     if (
@@ -95,6 +140,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [activeSessionId, setActiveSessionId] = useState<string>(initialSessionState.activeId);
   const lastHandledNonceRef = useRef<number>(motionRequest?.nonce ?? 0);
   const isInternalSaveRef = useRef(false);
+  const skipNextPersistRef = useRef(false);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) || sessions[0],
@@ -102,7 +148,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   );
   const messages = activeSession?.messages || [];
 
-  // Report currently open saved session to UserWorkspace sidebar for active row highlighting
   useEffect(() => {
     if (!onActiveSessionChange) return;
     if (activeSession && activeSession.messages.length > 0) {
@@ -120,11 +165,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       return [fresh, ...nonEmpty];
     });
     setInputText('');
+    setAttachedFootage(null);
     setErrorMsg(null);
     setStatusStep(null);
   };
 
-  // Respond deterministically to UserWorkspace navigation requests (sidebar nav click OR saved history click)
   useEffect(() => {
     if (!motionRequest || motionRequest.nonce === lastHandledNonceRef.current) return;
     lastHandledNonceRef.current = motionRequest.nonce;
@@ -148,11 +193,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       return;
     }
 
-    // mode === 'new': always open a brand-new empty chat interface while keeping prior chats saved
     startFreshMotionChat();
   }, [motionRequest]);
 
-  // Listen for sidebar legacy events + sidebar rename/delete sync
   useEffect(() => {
     const onOpenSession = (e: Event) => {
       const sessId = (e as CustomEvent<{ sessionId?: string }>).detail?.sessionId;
@@ -168,6 +211,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const onExternalStorageSync = () => {
       if (isInternalSaveRef.current) return;
       const latestSaved = loadSavedMotionSessions();
+      skipNextPersistRef.current = true;
       setSessions((prev) => {
         const activeDraft = prev.find((s) => s.id === activeSessionId && s.messages.length === 0);
         if (activeDraft) {
@@ -196,7 +240,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     };
   }, [activeSessionId]);
 
-  // Session-pinned message updater so async voice/video generation ALWAYS writes to the exact chat
   const updateSessionMessages = (
     targetSessionId: string,
     updater: MotionChatItem[] | ((prev: MotionChatItem[]) => MotionChatItem[])
@@ -242,13 +285,15 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   const [statusStep, setStatusStep] = useState<string | null>(null);
   const [creatingVideoId, setCreatingVideoId] = useState<string | null>(null);
-  const [regeneratingVoiceId, setRegeneratingVoiceId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const pickerRef = useRef<HTMLDivElement | null>(null);
 
-  // Persist all non-empty chat sessions safely with quota fallback & notify Sidebar Chat History
   useEffect(() => {
+    if (skipNextPersistRef.current) {
+      skipNextPersistRef.current = false;
+      return;
+    }
     const hasNonEmpty = sessions.some((s) => s.messages.length > 0);
     if (!hasNonEmpty) return;
     isInternalSaveRef.current = true;
@@ -258,34 +303,138 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     });
   }, [sessions]);
 
-  // Close model picker on outside click
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
       if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
-        setModelPickerOpen(false);
+        setDuoPickerOpen(false);
       }
     };
     document.addEventListener('mousedown', onDocClick);
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
 
-  // Keep selectedModelId locked to Admin Panel configured model(s)
+  // Sync defaults when config loads
   useEffect(() => {
-    if (!resolvedAdminModels.some((m) => m.id === selectedModelId)) {
-      setSelectedModelId(resolvedAdminModels[0]?.id || 'auto');
+    if (!resolvedStoryModels.some((m) => m.id === selectedStoryModelId)) {
+      setSelectedStoryModelId(defaultStoryModelId || resolvedStoryModels[0]?.id || 'auto');
     }
-  }, [resolvedAdminModels, selectedModelId]);
+  }, [resolvedStoryModels, selectedStoryModelId, defaultStoryModelId]);
 
-  const activeModelLabel = useMemo(() => {
-    const found =
-      resolvedAdminModels.find((m) => m.id === selectedModelId) || resolvedAdminModels[0];
-    return found?.name || 'Duo AI';
-  }, [resolvedAdminModels, selectedModelId]);
+  useEffect(() => {
+    if (!resolvedAnimationModels.some((m) => m.id === selectedAnimationModelId)) {
+      setSelectedAnimationModelId(
+        defaultAnimationModelId || resolvedAnimationModels[0]?.id || 'auto'
+      );
+    }
+  }, [resolvedAnimationModels, selectedAnimationModelId, defaultAnimationModelId]);
+
+  const activeStoryModel = useMemo(
+    () =>
+      resolvedStoryModels.find((m) => m.id === selectedStoryModelId) || resolvedStoryModels[0],
+    [resolvedStoryModels, selectedStoryModelId]
+  );
+
+  const activeAnimationModel = useMemo(
+    () =>
+      resolvedAnimationModels.find((m) => m.id === selectedAnimationModelId) ||
+      resolvedAnimationModels[0],
+    [resolvedAnimationModels, selectedAnimationModelId]
+  );
 
   const scrollToBottom = () => {
     setTimeout(() => {
       bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
     }, 60);
+  };
+
+  const handleSelectRawFootage = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setErrorMsg(null);
+    if (!file.type.startsWith('video/')) {
+      setErrorMsg('Please upload a valid video file (MP4, WebM, or MOV).');
+      return;
+    }
+    if (file.size > MAX_RAW_FOOTAGE_BYTES) {
+      setErrorMsg('Raw footage file is too large (max 500MB for smooth browser MP4 export).');
+      return;
+    }
+
+    const url = URL.createObjectURL(file);
+    const probe = document.createElement('video');
+    probe.preload = 'metadata';
+    probe.onloadedmetadata = () => {
+      const dur = Number.isFinite(probe.duration) && probe.duration > 1 ? probe.duration : 12;
+      const vw = probe.videoWidth || 720;
+      const vh = probe.videoHeight || 1280;
+      const detectedRatio: FacetalkAspectRatio =
+        vh > vw * 1.15 ? '9:16' : vw > vh * 1.15 ? '16:9' : '1:1';
+      setAspectRatio(detectedRatio);
+      setAttachedFootage({
+        url,
+        name: file.name,
+        durationSec: Math.min(600, Math.max(2, dur)),
+        width: vw,
+        height: vh,
+      });
+    };
+    probe.onerror = () => {
+      URL.revokeObjectURL(url);
+      setErrorMsg('Unable to read the selected video clip. Try MP4 or WebM format.');
+    };
+    probe.src = url;
+  };
+
+  const handleCreateRawFootageFaceTalk = async () => {
+    if (!attachedFootage || creatingVideoId || statusStep) return;
+    setErrorMsg(null);
+    const prompt = inputText.trim();
+    const clip = attachedFootage;
+    const targetSessionId = activeSession?.id || activeSessionId;
+
+    updateSessionMessages(targetSessionId, (prev) => [
+      ...prev,
+      {
+        id: `u-${Date.now()}`,
+        role: 'user',
+        text: prompt
+          ? `[Raw Footage: ${clip.name}] ${prompt}`
+          : `[Raw Footage: ${clip.name}] Create Head Talk clip with kinetic captions & zooms`,
+      },
+    ]);
+    setInputText('');
+    setAttachedFootage(null);
+    setCreatingVideoId('raw-facetalk');
+    scrollToBottom();
+
+    try {
+      setStatusStep('Duo AI is writing kinetic captions & Remotion Head Talk overlays...');
+      const res = await api.planRawFootageFaceTalk({
+        prompt: prompt || `Head Talk video from ${clip.name}`,
+        durationInSeconds: clip.durationSec,
+        aspectRatio,
+        storyModelId: selectedStoryModelId,
+        animationModelId: selectedAnimationModelId,
+      });
+
+      updateSessionMessages(targetSessionId, (prev) => [
+        ...prev,
+        {
+          id: `rft-${Date.now()}`,
+          role: 'raw-facetalk',
+          plan: res.plan,
+          footageUrl: clip.url,
+          footageName: clip.name,
+        },
+      ]);
+      scrollToBottom();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to build Head Talk video.');
+    } finally {
+      setStatusStep(null);
+      setCreatingVideoId(null);
+    }
   };
 
   const handleGenerateVoice = async () => {
@@ -306,12 +455,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       setStatusStep('Writing voiceover script with Duo AI...');
       const scriptRes = await api.writeMotionVoiceoverScript({
         prompt,
-        modelId: selectedModelId,
+        modelId: selectedStoryModelId,
         videoType: 'auto',
       });
 
-      setStatusStep('Synthesizing human-like voice...');
-      const voiceRes = await generateVoice(scriptRes.voiceoverScript, 'Kore');
+      setStatusStep('Generating studio voiceover...');
+      const voiceRes = await generateVoice(scriptRes.voiceoverScript);
 
       const voiceMsg: MotionChatItem = {
         id: `v-${Date.now()}`,
@@ -319,8 +468,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         script: scriptRes.voiceoverScript,
         audioUrl: voiceRes.audioUrl,
         durationInSeconds: voiceRes.durationInSeconds,
-        voicePreset: 'Kore',
-        engineLabel: voiceRes.engineLabel,
         resolvedEmotion: voiceRes.resolvedEmotion,
         waveformPeaks: voiceRes.waveformPeaks,
       };
@@ -333,36 +480,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     }
   };
 
-  const handleRegenerateVoicePreset = async (voiceCardId: string, preset: MotionVoiceName) => {
-    const card = messages.find((m) => m.id === voiceCardId && m.role === 'voice');
-    if (!card || card.role !== 'voice') return;
-    const targetSessionId = activeSession?.id || activeSessionId;
-    setRegeneratingVoiceId(voiceCardId);
-    setErrorMsg(null);
-    try {
-      const voiceRes = await generateVoice(card.script, preset);
-      updateSessionMessages(targetSessionId, (prev) =>
-        prev.map((m) =>
-          m.id === voiceCardId && m.role === 'voice'
-            ? {
-                ...m,
-                audioUrl: voiceRes.audioUrl,
-                durationInSeconds: voiceRes.durationInSeconds,
-                voicePreset: preset,
-                engineLabel: voiceRes.engineLabel,
-                resolvedEmotion: voiceRes.resolvedEmotion,
-                waveformPeaks: voiceRes.waveformPeaks,
-              }
-            : m
-        )
-      );
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to regenerate voice tone.');
-    } finally {
-      setRegeneratingVoiceId(null);
-    }
-  };
-
   const handleAnimateFromVoice = async (voiceCardId: string) => {
     const card = messages.find((m) => m.id === voiceCardId && m.role === 'voice');
     if (!card || card.role !== 'voice') return;
@@ -370,13 +487,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     setCreatingVideoId(voiceCardId);
     setErrorMsg(null);
     try {
-      setStatusStep('Duo AI is creating custom motion graphics...');
+      setStatusStep('Duo AI is creating custom motion animation...');
       const res = await api.generateClaudeMotionArtifact({
         script: card.script,
         durationInSeconds: card.durationInSeconds,
         aspectRatio,
         style: 'auto',
-        modelId: selectedModelId,
+        modelId: selectedAnimationModelId,
       });
       updateSessionMessages(targetSessionId, (prev) => [
         ...prev,
@@ -397,116 +514,161 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     }
   };
 
+  const handleRetryMotionJob = async (jobId: string) => {
+    setErrorMsg(null);
+    try {
+      const { job } = await api.retryMotionVideoJob(jobId);
+      setSessions((prev) =>
+        prev.map((sess) => ({
+          ...sess,
+          messages: sess.messages.map((m) =>
+            m.role === 'job' && m.jobId === jobId
+              ? {
+                  ...m,
+                  status: job.status === 'completed' ? 'verifying' : job.status,
+                  progressPct: job.progressPct,
+                  stageMessage: job.stageMessage,
+                  errorMessage: undefined,
+                }
+              : m
+          ),
+        }))
+      );
+      window.dispatchEvent(new CustomEvent(MOTION_JOB_STARTED_EVENT));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to retry video job.');
+    }
+  };
+
+  const activeSessionJob = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (
+        m.role === 'job' &&
+        m.status !== 'failed' &&
+        m.status !== 'canceled'
+      ) {
+        return m;
+      }
+    }
+    return null;
+  }, [messages]);
+
+  const handleStopActiveVideo = async () => {
+    if (!activeSessionJob || stoppingJobId) return;
+    const jobId = activeSessionJob.jobId;
+    setStoppingJobId(jobId);
+    setErrorMsg(null);
+    try {
+      const { job } = await api.cancelMotionVideoJob(jobId);
+      setSessions((prev) =>
+        prev.map((sess) => ({
+          ...sess,
+          messages: sess.messages.map((m) =>
+            m.role === 'job' && m.jobId === jobId
+              ? {
+                  ...m,
+                  status: 'canceled' as const,
+                  stageMessage: job.stageMessage || 'Generation stopped by user.',
+                  errorMessage: undefined,
+                }
+              : m
+          ),
+        }))
+      );
+      window.dispatchEvent(new CustomEvent(MOTION_JOB_STARTED_EVENT));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to stop video generation.');
+    } finally {
+      setStoppingJobId(null);
+    }
+  };
+
   const handleDirectCreateVideo = async () => {
+    if (attachedFootage) {
+      await handleCreateRawFootageFaceTalk();
+      return;
+    }
+
     const prompt = inputText.trim();
     if (!prompt || voiceLoading || creatingVideoId || statusStep) return;
     setErrorMsg(null);
 
     const targetSessionId = activeSession?.id || activeSessionId;
-    const userMsgId = `u-${Date.now()}`;
-    updateSessionMessages(targetSessionId, (prev) => [
-      ...prev,
-      { id: userMsgId, role: 'user', text: prompt },
-    ]);
-    setInputText('');
+    const prevClaudeVideos = messages.filter((m) => m.role === 'claude-video');
+    const lastVideo = prevClaudeVideos[prevClaudeVideos.length - 1];
+    const continuityContext =
+      lastVideo && lastVideo.role === 'claude-video'
+        ? `(Context: This is video #${prevClaudeVideos.length + 1} in the same chat after "${lastVideo.artifact.title}".)`
+        : undefined;
+
     setCreatingVideoId('direct');
-    scrollToBottom();
-
     try {
-      const prevClaudeVideos = messages.filter((m) => m.role === 'claude-video');
-      const lastVideo = prevClaudeVideos[prevClaudeVideos.length - 1];
-      const continuityPrompt =
-        lastVideo && lastVideo.role === 'claude-video'
-          ? `${prompt}\n(Context: This is video #${prevClaudeVideos.length + 1} in the same chat after "${lastVideo.artifact.title}".)`
-          : prompt;
-
-      setStatusStep('1/3 · Duo AI is writing script & directing scenes...');
-      const gptOut = await api.planClaudeMotionWithGPT({
-        prompt: continuityPrompt,
+      const { job } = await api.startMotionVideoJob({
+        sessionId: targetSessionId,
+        prompt,
         aspectRatio,
-        style: 'auto',
-        modelId: selectedModelId,
-      });
-      const directorPlan: ClaudeMotionDirectorPlan = gptOut.plan;
-      const finalScript = directorPlan.voiceoverScript;
-
-      setStatusStep('2/3 · Generating emotional voiceover...');
-      let audioUrl: string | undefined;
-      let waveformPeaks: number[] | undefined;
-      let durationInSeconds = Math.max(8, Math.round(finalScript.split(/\s+/).length / 2.2));
-
-      try {
-        const voiceRes = await generateVoice(finalScript, 'Kore');
-        audioUrl = voiceRes.audioUrl;
-        waveformPeaks = voiceRes.waveformPeaks;
-        durationInSeconds = voiceRes.durationInSeconds;
-      } catch (voiceErr) {
-        try {
-          const retryRes = await generateVoice(finalScript.slice(0, 900), 'Kore');
-          audioUrl = retryRes.audioUrl;
-          waveformPeaks = retryRes.waveformPeaks;
-          durationInSeconds = retryRes.durationInSeconds;
-        } catch {
-          setErrorMsg(
-            `Voiceover warning: ${
-              voiceErr instanceof Error ? voiceErr.message : 'TTS failed'
-            }. Click "Add Voice" on the video card to retry.`
-          );
-        }
-      }
-
-      setStatusStep('3/3 · Duo AI is rendering custom motion video...');
-      const claudeOut = await api.generateClaudeMotionArtifact({
-        script: finalScript,
-        durationInSeconds,
-        aspectRatio,
-        style: 'auto',
-        directorPlan,
-        modelId: selectedModelId,
+        storyModelId: selectedStoryModelId,
+        animationModelId: selectedAnimationModelId,
+        continuityContext,
       });
 
+      const userMsgId = `u-job-${job.id}`;
       updateSessionMessages(targetSessionId, (prev) => [
         ...prev,
+        { id: userMsgId, role: 'user', text: prompt },
         {
-          id: `cvid-${Date.now()}`,
-          role: 'claude-video',
-          artifact: {
-            ...claudeOut.artifact,
-            gptModelUsed: gptOut.gptModelUsed,
-            claudeModelUsed: claudeOut.claudeModelUsed,
-          },
-          audioUrl,
-          waveformPeaks,
+          id: `job-${job.id}`,
+          role: 'job',
+          jobId: job.id,
+          prompt,
+          aspectRatio,
+          status: job.status === 'completed' ? 'verifying' : job.status,
+          progressPct: job.progressPct,
+          stageMessage: job.stageMessage,
+          createdAt: Date.now(),
         },
       ]);
+
+      setInputText('');
       scrollToBottom();
+      // Immediately notify global background sync hook so it tracks progress even if user switches chats or leaves
+      window.dispatchEvent(new CustomEvent(MOTION_JOB_STARTED_EVENT));
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to create video.');
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to start autonomous video job.');
     } finally {
-      setStatusStep(null);
       setCreatingVideoId(null);
     }
   };
 
   return (
     <div className="h-full min-h-0 flex flex-col bg-white dark:bg-[#171717] text-[#0D0D0D] dark:text-neutral-100">
+      <input
+        ref={footageInputRef}
+        type="file"
+        accept="video/mp4,video/webm,video/quicktime"
+        className="hidden"
+        onChange={handleSelectRawFootage}
+      />
+
       {/* Centered Single-Screen Chat Stream */}
       <main className="flex-1 overflow-y-auto px-4 py-6">
         <div className="max-w-3xl mx-auto space-y-5">
           {messages.length === 0 && (
-            <div className="py-12 text-center space-y-5">
+            <div className="py-10 text-center space-y-5">
               <div className="w-12 h-12 rounded-2xl bg-[#FAFAFA] dark:bg-[#212121] border border-[#E5E5E5] dark:border-[#2e2e2e] mx-auto flex items-center justify-center">
                 <Sparkles className="w-5 h-5 text-amber-500" />
               </div>
               <div className="space-y-1.5">
-                <h2 className="text-lg font-semibold">Voice to 2D Cartoon &amp; Motion Video</h2>
+                <h2 className="text-lg font-semibold">
+                  Duo AI Motion Video &amp; Head Talk Studio
+                </h2>
                 <p className="text-xs text-[#6B6B6B] dark:text-neutral-400 max-w-md mx-auto leading-relaxed">
-                  Type a topic or dialogue in Bengali or English. Your selected AI model writes the
-                  voiceover, generates expressive human-like voice, and directs a multi-scene
-                  Remotion cartoon &amp; motion video with sound effects.
+                  Type a story idea for Duo AI animation, or upload your own raw footage to create
+                  a Head Talk Clip with kinetic captions, dynamic zooms, and MP4 export.
                 </p>
               </div>
-              <div className="grid grid-cols-1 gap-2 max-w-xl mx-auto pt-2">
+              <div className="grid grid-cols-1 gap-2 max-w-xl mx-auto pt-1">
                 {EXAMPLE_PROMPTS.map((ex, i) => (
                   <button
                     key={i}
@@ -532,6 +694,106 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               );
             }
 
+            if (item.role === 'job') {
+              const isFailed = item.status === 'failed';
+              const isCanceled = item.status === 'canceled';
+              const isStopped = isFailed || isCanceled;
+              return (
+                <div key={item.id} className="max-w-xl">
+                  <div
+                    data-testid="motion-autonomous-job-card"
+                    className={`rounded-2xl border p-4 space-y-3 ${
+                      isFailed
+                        ? 'bg-rose-500/5 border-rose-500/30'
+                        : isCanceled
+                        ? 'bg-[#FAFAFA] dark:bg-[#212121] border-[#E5E5E5] dark:border-[#2e2e2e]'
+                        : 'bg-[#FAFAFA] dark:bg-[#212121] border-[#E5E5E5] dark:border-[#2e2e2e]'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {isFailed ? (
+                          <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+                        ) : isCanceled ? (
+                          <Square className="w-3.5 h-3.5 text-[#6B6B6B] dark:text-neutral-400 shrink-0" />
+                        ) : (
+                          <Loader2 className="w-4 h-4 animate-spin text-amber-500 shrink-0" />
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-[#0D0D0D] dark:text-white truncate">
+                            {isFailed
+                              ? 'Autonomous Video Paused'
+                              : isCanceled
+                              ? 'Video Generation Stopped'
+                              : 'Autonomous Duo AI Agent Rendering'}
+                          </p>
+                          <p className="text-[11px] text-[#6B6B6B] dark:text-neutral-400 mt-0.5">
+                            {item.stageMessage || 'Working on your motion video...'}
+                          </p>
+                        </div>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-semibold shrink-0 ${
+                          isFailed
+                            ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                            : isCanceled
+                            ? 'bg-black/5 dark:bg-white/10 text-[#5C5C5C] dark:text-neutral-300'
+                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        }`}
+                      >
+                        {isFailed
+                          ? 'Failed'
+                          : isCanceled
+                          ? 'Stopped'
+                          : `${Math.max(5, Math.min(99, item.progressPct))}%`}
+                      </span>
+                    </div>
+
+                    {!isStopped && (
+                      <>
+                        <div className="w-full h-1.5 rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-amber-500 transition-all duration-500"
+                            style={{ width: `${Math.max(6, Math.min(99, item.progressPct))}%` }}
+                          />
+                        </div>
+                        <div className="flex items-center gap-1.5 text-[11px] text-[#6B6B6B] dark:text-neutral-400">
+                          <Cloud className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          <span>
+                            Running on server — safe to switch chats, close tab, or turn off your phone. Your video will finish automatically right here.
+                          </span>
+                        </div>
+                      </>
+                    )}
+
+                    {isStopped && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <p
+                          className={`text-[11px] ${
+                            isFailed
+                              ? 'text-rose-600 dark:text-rose-300'
+                              : 'text-[#6B6B6B] dark:text-neutral-400'
+                          }`}
+                        >
+                          {isFailed
+                            ? item.errorMessage || 'An upstream AI error occurred.'
+                            : 'Stopped by user. You can restart anytime.'}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => void handleRetryMotionJob(item.jobId)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-neutral-950 text-[11px] font-semibold transition"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>{isCanceled ? 'Resume / Retry' : 'Retry Video'}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            }
+
             if (item.role === 'voice') {
               return (
                 <div key={item.id} className="max-w-xl">
@@ -539,14 +801,44 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     script={item.script}
                     audioUrl={item.audioUrl || ''}
                     durationInSeconds={item.durationInSeconds}
-                    voicePreset={item.voicePreset}
-                    engineLabel={item.engineLabel}
-                    resolvedEmotion={item.resolvedEmotion}
                     waveformPeaks={item.waveformPeaks}
-                    isRegenerating={regeneratingVoiceId === item.id}
                     isAnimating={creatingVideoId === item.id}
-                    onSelectVoicePreset={(preset) => void handleRegenerateVoicePreset(item.id, preset)}
                     onAnimateWithVoice={() => void handleAnimateFromVoice(item.id)}
+                  />
+                </div>
+              );
+            }
+
+            if (item.role === 'raw-facetalk') {
+              return (
+                <div key={item.id} className="max-w-xl">
+                  <RawFootageFaceTalkCard
+                    plan={item.plan}
+                    footageUrl={item.footageUrl}
+                    footageName={item.footageName}
+                    onUpdatePlan={(updatedPlan) =>
+                      setMessages((prev) =>
+                        prev.map((m) =>
+                          m.id === item.id && m.role === 'raw-facetalk'
+                            ? { ...m, plan: updatedPlan }
+                            : m
+                        )
+                      )
+                    }
+                    onReattachFootage={(url, name, durationSec) =>
+                      setMessages((prev) =>
+                        prev.map((m) =>
+                          m.id === item.id && m.role === 'raw-facetalk'
+                            ? {
+                                ...m,
+                                footageUrl: url,
+                                footageName: name,
+                                plan: { ...m.plan, durationInSeconds: durationSec },
+                              }
+                            : m
+                        )
+                      )
+                    }
                   />
                 </div>
               );
@@ -558,7 +850,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   <ClaudeMotionPlayer
                     artifact={item.artifact}
                     audioUrl={item.audioUrl}
-                    selectedModelId={selectedModelId}
+                    selectedModelId={selectedAnimationModelId}
                     onUpdateArtifact={(updatedArtifact) =>
                       setMessages((prev) =>
                         prev.map((m) =>
@@ -589,7 +881,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   audioUrl={item.audioUrl}
                   waveformPeaks={item.waveformPeaks}
                   modelUsed={item.modelUsed}
-                  selectedModelId={selectedModelId}
+                  selectedModelId={selectedAnimationModelId}
                   onUpdatePlan={(updatedPlan) =>
                     setMessages((prev) =>
                       prev.map((m) =>
@@ -628,9 +920,37 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </div>
       </main>
 
-      {/* Minimalist Bottom Input Dock */}
+      {/* Bottom Input Dock with Duo Switch & Raw Footage Face Talk */}
       <footer className="shrink-0 px-4 pb-4 pt-2 bg-white dark:bg-[#171717]">
         <div className="max-w-3xl mx-auto rounded-2xl bg-[#FAFAFA] dark:bg-[#212121] border border-[#E5E5E5] dark:border-[#2e2e2e] focus-within:border-amber-500/60 p-3 space-y-2.5 shadow-sm transition">
+          {/* Attached Raw Footage Chip */}
+          {attachedFootage && (
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <Clapperboard className="w-4 h-4 text-amber-500 shrink-0" />
+                <div className="min-w-0">
+                  <p className="font-semibold text-[#0D0D0D] dark:text-neutral-100 truncate">
+                    Raw Footage: {attachedFootage.name}
+                  </p>
+                  <p className="text-[11px] text-[#6B6B6B] dark:text-neutral-400">
+                    {Math.round(attachedFootage.durationSec)}s · Head Talk Mode (Captions + Zoom + MP4)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  URL.revokeObjectURL(attachedFootage.url);
+                  setAttachedFootage(null);
+                }}
+                className="p-1 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 text-[#6B6B6B] dark:text-neutral-300"
+                aria-label="Remove raw footage"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           <textarea
             rows={2}
             value={inputText}
@@ -638,58 +958,108 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
-                void handleGenerateVoice();
+                if (attachedFootage) {
+                  void handleCreateRawFootageFaceTalk();
+                } else {
+                  void handleDirectCreateVideo();
+                }
               }
             }}
-            placeholder="Write a topic, story idea, or dialogue in Bengali or English..."
+            placeholder={
+              attachedFootage
+                ? 'Write what you speak in this clip or caption instructions (Bengali or English)...'
+                : 'Write a topic, story idea, or dialogue in Bengali or English...'
+            }
             className="w-full bg-transparent text-sm text-[#0D0D0D] dark:text-neutral-100 placeholder:text-[#8E8E93] dark:placeholder:text-neutral-500 outline-none resize-none"
           />
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#E5E5E5] dark:border-[#2e2e2e]">
-            {/* Admin-Selected Model Name Only + Aspect Ratio */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[#E5E5E5] dark:border-[#2e2e2e]">
+            {/* Left Controls: Duo AI Switcher + Aspect Ratio + Raw Footage Upload */}
             <div className="flex flex-wrap items-center gap-1.5 relative" ref={pickerRef}>
-              {resolvedAdminModels.length > 1 ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setModelPickerOpen((o) => !o)}
-                    className="inline-flex items-center gap-1.5 max-w-[215px] rounded-lg bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] px-2.5 py-1.5 text-[11px] font-medium text-[#0D0D0D] dark:text-neutral-200 hover:border-amber-500/50 transition"
-                  >
-                    <Cpu className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                    <span className="truncate">{activeModelLabel}</span>
-                    <ChevronDown className="w-3 h-3 text-[#8E8E93] shrink-0" />
-                  </button>
+              <button
+                type="button"
+                data-testid="motion-duo-switch-btn"
+                onClick={() => setDuoPickerOpen((o) => !o)}
+                aria-expanded={duoPickerOpen}
+                className="inline-flex items-center gap-1.5 max-w-[240px] rounded-lg bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] px-2.5 py-1.5 text-[11px] font-medium text-[#0D0D0D] dark:text-neutral-200 hover:border-amber-500/50 transition"
+                title="Switch Duo AI Models (Auto or Story GPT + Animation Claude)"
+              >
+                <Cpu className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                <span className="truncate">
+                  {selectedStoryModelId === 'auto' && selectedAnimationModelId === 'auto'
+                    ? 'Duo · Auto'
+                    : `Duo · ${activeStoryModel?.name} + ${activeAnimationModel?.name}`}
+                </span>
+                <ChevronDown className="w-3 h-3 text-[#8E8E93] shrink-0" />
+              </button>
 
-                  {modelPickerOpen && (
-                    <div className="absolute bottom-10 left-0 z-50 w-56 rounded-2xl bg-white dark:bg-[#212121] border border-[#E5E5E5] dark:border-[#2e2e2e] shadow-2xl overflow-hidden p-1.5 space-y-0.5">
-                      {resolvedAdminModels.map((m) => (
+              {duoPickerOpen && (
+                <div className="absolute bottom-11 left-0 z-50 w-72 sm:w-80 rounded-2xl bg-white dark:bg-[#212121] border border-[#E5E5E5] dark:border-[#2e2e2e] shadow-2xl overflow-hidden p-3 space-y-3">
+                  <div className="flex items-center justify-between pb-2 border-b border-[#E5E5E5] dark:border-[#2e2e2e]">
+                    <span className="text-xs font-semibold text-[#0D0D0D] dark:text-white">
+                      Duo AI Switch
+                    </span>
+                    <span className="text-[10px] text-[#6B6B6B] dark:text-neutral-400">
+                      Story (GPT) + Motion (Claude)
+                    </span>
+                  </div>
+
+                  {/* Story AI (GPT) */}
+                  <div className="space-y-1">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-amber-600 dark:text-amber-400 px-1">
+                      1. Story &amp; Script (GPT)
+                    </p>
+                    <div className="max-h-32 overflow-y-auto space-y-0.5">
+                      {resolvedStoryModels.map((m) => (
                         <button
                           key={m.id}
                           type="button"
-                          onClick={() => {
-                            setSelectedModelId(m.id);
-                            setModelPickerOpen(false);
-                          }}
-                          className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-left transition ${
-                            selectedModelId === m.id
+                          onClick={() => setSelectedStoryModelId(m.id)}
+                          className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-left transition ${
+                            selectedStoryModelId === m.id
                               ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 font-semibold'
                               : 'hover:bg-[#F3F3F3] dark:hover:bg-[#2a2a2a] text-[#0D0D0D] dark:text-neutral-200'
                           }`}
                         >
                           <span className="truncate">{m.name}</span>
-                          {selectedModelId === m.id && <Check className="w-3.5 h-3.5 shrink-0" />}
+                          {selectedStoryModelId === m.id && <Check className="w-3.5 h-3.5 shrink-0" />}
                         </button>
                       ))}
                     </div>
-                  )}
-                </>
-              ) : (
-                <div className="inline-flex items-center gap-1.5 max-w-[215px] rounded-lg bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] px-2.5 py-1.5 text-[11px] font-medium text-[#0D0D0D] dark:text-neutral-200">
-                  <Cpu className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                  <span className="truncate">{activeModelLabel}</span>
+                  </div>
+
+                  {/* Animation AI (Claude) */}
+                  <div className="space-y-1 pt-2 border-t border-[#E5E5E5] dark:border-[#2e2e2e]">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-amber-600 dark:text-amber-400 px-1">
+                      2. Animation &amp; Motion (Claude)
+                    </p>
+                    <div className="max-h-32 overflow-y-auto space-y-0.5">
+                      {resolvedAnimationModels.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedAnimationModelId(m.id);
+                            setDuoPickerOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-left transition ${
+                            selectedAnimationModelId === m.id
+                              ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 font-semibold'
+                              : 'hover:bg-[#F3F3F3] dark:hover:bg-[#2a2a2a] text-[#0D0D0D] dark:text-neutral-200'
+                          }`}
+                        >
+                          <span className="truncate">{m.name}</span>
+                          {selectedAnimationModelId === m.id && (
+                            <Check className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </div>
               )}
 
+              {/* Aspect Ratio */}
               <div className="inline-flex items-center rounded-lg bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] p-0.5">
                 {RATIOS.map((r) => (
                   <button
@@ -706,37 +1076,87 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   </button>
                 ))}
               </div>
+
+              {/* Raw Footage Head Talk Upload Button */}
+              <button
+                type="button"
+                data-testid="motion-head-talk-btn"
+                onClick={() => footageInputRef.current?.click()}
+                disabled={Boolean(creatingVideoId) || Boolean(statusStep) || Boolean(activeSessionJob)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition disabled:opacity-45 ${
+                  attachedFootage
+                    ? 'bg-amber-500/15 border-amber-500/50 text-amber-700 dark:text-amber-300'
+                    : 'bg-white dark:bg-[#171717] border-[#E5E5E5] dark:border-[#2e2e2e] text-[#0D0D0D] dark:text-neutral-200 hover:border-amber-500/50'
+                }`}
+                title="Upload your raw footage to make a Head Talk Clip with kinetic captions & zooms"
+              >
+                <Clapperboard className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                <span>Head Talk Clip</span>
+              </button>
             </div>
 
-            {/* Two Simple Action Buttons */}
+            {/* Right Action Buttons */}
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void handleGenerateVoice()}
-                disabled={!inputText.trim() || voiceLoading || Boolean(creatingVideoId) || Boolean(statusStep)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-[#171717] hover:bg-[#F3F3F3] dark:hover:bg-[#2a2a2a] border border-[#E5E5E5] dark:border-[#2e2e2e] text-xs font-medium text-[#0D0D0D] dark:text-neutral-200 disabled:opacity-45 transition"
-              >
-                {voiceLoading && !creatingVideoId ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500" />
-                ) : (
-                  <Mic className="w-3.5 h-3.5 text-amber-500" />
-                )}
-                <span>Generate Voice</span>
-              </button>
+              {!attachedFootage && voiceoverEnabled && !activeSessionJob && (
+                <button
+                  type="button"
+                  onClick={() => void handleGenerateVoice()}
+                  disabled={
+                    !inputText.trim() ||
+                    voiceLoading ||
+                    Boolean(creatingVideoId) ||
+                    Boolean(statusStep)
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-[#171717] hover:bg-[#F3F3F3] dark:hover:bg-[#2a2a2a] border border-[#E5E5E5] dark:border-[#2e2e2e] text-xs font-medium text-[#0D0D0D] dark:text-neutral-200 disabled:opacity-45 transition"
+                >
+                  {voiceLoading && !creatingVideoId ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500" />
+                  ) : (
+                    <Mic className="w-3.5 h-3.5 text-amber-500" />
+                  )}
+                  <span>Generate Voice</span>
+                </button>
+              )}
 
-              <button
-                type="button"
-                onClick={() => void handleDirectCreateVideo()}
-                disabled={!inputText.trim() || voiceLoading || Boolean(creatingVideoId) || Boolean(statusStep)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-semibold disabled:opacity-45 transition"
-              >
-                {creatingVideoId === 'direct' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Video className="w-3.5 h-3.5" />
-                )}
-                <span>Create Video</span>
-              </button>
+              {activeSessionJob ? (
+                <button
+                  type="button"
+                  data-testid="motion-stop-video-btn"
+                  onClick={() => void handleStopActiveVideo()}
+                  disabled={Boolean(stoppingJobId)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold disabled:opacity-55 transition"
+                  title="Stop & cancel video generation"
+                >
+                  {stoppingJobId ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Square className="w-3 h-3 fill-current" />
+                  )}
+                  <span>{stoppingJobId ? 'Stopping...' : 'Stop'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="motion-create-video-btn"
+                  onClick={() => void handleDirectCreateVideo()}
+                  disabled={
+                    (!attachedFootage && !inputText.trim()) ||
+                    voiceLoading ||
+                    Boolean(creatingVideoId) ||
+                    Boolean(statusStep)
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-semibold disabled:opacity-45 transition"
+                >
+                  {creatingVideoId === 'direct' || creatingVideoId === 'raw-facetalk' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : attachedFootage ? (
+                    <Film className="w-3.5 h-3.5" />
+                  ) : (
+                    <Video className="w-3.5 h-3.5" />
+                  )}
+                  <span>{attachedFootage ? 'Create Head Talk' : 'Create Video'}</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

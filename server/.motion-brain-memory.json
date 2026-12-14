@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-14T06:17:42.634Z",
+  "updatedAt": "2026-12-14T12:34:45.141Z",
   "totalVideosDirected": 8,
   "preferredVideoTypes": {
     "auto": 5,
@@ -7,7 +7,8 @@
     "motion-promo": 1
   },
   "learnedUserPreferences": [
-    "ai video ta to tech related tech er moto kore video ta banau"
+    "ai video ta to tech related tech er moto kore video ta banau",
+    "Modify Scene 1 (\"Intro Reveal\", from 0s to 2.5s) and apply requested background/design edits: Change background to ocean blue and make text "
   ],
   "trendingFormats": [
     "3-Second Pattern-Interrupt Hook + Immediate Visual Action",

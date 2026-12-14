@@ -47,6 +47,7 @@ import {
   renameMotionSession,
   type MotionChatSession,
 } from '../lib/motionSessions';
+import { useMotionJobSync } from '../hooks/useMotionJobSync';
 import type { MotionNavigationRequest } from './motion-studio/ChatWorkspace';
 import type {
   AIModelRecord,
@@ -394,6 +395,7 @@ export function UserWorkspace({
       window.removeEventListener('storage', syncMotion);
     };
   }, []);
+  const { activeSessionIds: activeMotionJobSessionIds } = useMotionJobSync(Boolean(user));
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [projectsOpen, setProjectsOpen] = useState(true);
@@ -1665,7 +1667,11 @@ export function UserWorkspace({
                                 }}
                                 className="flex-1 min-w-0 flex items-center gap-2.5 text-left py-0.5"
                               >
-                                <Clapperboard className="w-3.5 h-3.5 text-[#3B3B5E] shrink-0" />
+                                {activeMotionJobSessionIds.includes(ms.id) ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500 shrink-0" />
+                                ) : (
+                                  <Clapperboard className="w-3.5 h-3.5 text-[#3B3B5E] shrink-0" />
+                                )}
                                 <span className="truncate flex-1">{ms.title}</span>
                               </button>
                               <div

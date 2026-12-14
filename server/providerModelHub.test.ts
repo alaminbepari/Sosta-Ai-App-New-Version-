@@ -164,7 +164,8 @@ test('probeProviderLiveConnection for FreeModel uses max_tokens >= 16 and falls 
     assert.equal(res.isConfigured, true);
     assert.equal(calls.length, 2);
     assert.equal(calls[0].max_tokens, 16);
-    assert.equal(calls[1].model, 'gemini-4-hydrogen');
+    assert.equal(calls[0].model, 'claude-haiku-5.5');
+    assert.equal(calls[1].model, 'gpt-6.2-astra');
   } finally {
     globalThis.fetch = prevFetch;
     if (prevKey === undefined) delete process.env.FREEMODEL_API_KEY;

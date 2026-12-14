@@ -1543,23 +1543,29 @@ async function synthesizeClipWithElevenLabsTts(params: {
 }): Promise<{ audioDataUrl: string; audioDurationSec: number }> {
   const apiKey = resolveProviderApiKey('ELEVENLABS_API_KEY');
   if (!apiKey) throw new Error('ELEVENLABS_API_KEY not configured');
-  const voiceId =
+  const rawVoiceId =
     resolveProviderApiKey('ELEVENLABS_VOICE_ID') ||
-    (process.env.ELEVENLABS_VOICE_ID || '').trim() ||
-    mapMotionVoiceToElevenLabsId(params.voiceName);
-  const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`, {
-    method: 'POST',
-    headers: {
-      'xi-api-key': apiKey,
-      'Content-Type': 'application/json',
-      Accept: 'audio/mpeg',
-    },
-    body: JSON.stringify({
-      text: params.text,
-      model_id: 'eleven_multilingual_v2',
-    }),
-    signal: params.signal,
-  });
+    (process.env.ELEVENLABS_VOICE_ID || '').trim();
+  const voiceId =
+    rawVoiceId && /^[a-zA-Z0-9_-]{4,80}$/.test(rawVoiceId)
+      ? rawVoiceId
+      : mapMotionVoiceToElevenLabsId(params.voiceName);
+  const res = await fetch(
+    `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`,
+    {
+      method: 'POST',
+      headers: {
+        'xi-api-key': apiKey,
+        'Content-Type': 'application/json',
+        Accept: 'audio/mpeg',
+      },
+      body: JSON.stringify({
+        text: params.text,
+        model_id: 'eleven_multilingual_v2',
+      }),
+      signal: params.signal,
+    }
+  );
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
     throw new Error(`ElevenLabs TTS HTTP ${res.status}: ${errText.slice(0, 120)}`);
@@ -1699,6 +1705,30 @@ async function synthesizeClipWithFreeEdgeTts(params: {
     }
   }
 
+  const synthGoogleTranslateSegment = async (segText: string): Promise<Buffer> => {
+    const tl = hasBangla ? 'bn' : 'en';
+    const url = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${tl}&q=${encodeURIComponent(
+      segText.slice(0, 180)
+    )}`;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 10_000);
+    try {
+      const res = await fetch(url, {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+        },
+        signal: ctrl.signal,
+      });
+      if (!res.ok) throw new Error(`Google TTS HTTP ${res.status}`);
+      const arr = Buffer.from(await res.arrayBuffer());
+      if (arr.length < 256) throw new Error('Google TTS returned empty audio');
+      return arr;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
   const synthSegment = async (segText: string, useProsody: boolean): Promise<Buffer> => {
     const tts = new MsEdgeTTS();
     await tts.setMetadata(edgeVoice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
@@ -1709,15 +1739,23 @@ async function synthesizeClipWithFreeEdgeTts(params: {
     const chunks: Buffer[] = [];
     try {
       await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          reject(new Error('Edge TTS segment timed out'));
+        }, 12_000);
+        const done = (err?: Error) => {
+          clearTimeout(timer);
+          if (err) reject(err);
+          else resolve();
+        };
         audioStream.on('data', (chunk: Buffer | Uint8Array) => {
           chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
         });
-        audioStream.on('end', () => resolve());
-        audioStream.on('error', (err: Error) => reject(err));
+        audioStream.on('end', () => done());
+        audioStream.on('error', (err: Error) => done(err));
       });
     } catch (streamErr) {
       const partial = Buffer.concat(chunks);
-      if (partial.length >= 2048) {
+      if (partial.length >= 1600) {
         return partial;
       }
       throw streamErr;
@@ -1725,17 +1763,39 @@ async function synthesizeClipWithFreeEdgeTts(params: {
     return Buffer.concat(chunks);
   };
 
-  const allBuffers: Buffer[] = [];
-  for (const seg of chunksToSynth) {
-    let segBuf: Buffer;
+  const synthReliableSegment = async (segText: string): Promise<Buffer> => {
+    // Bangla neural voices frequently reject SSML prosody over WebSocket; use clean plain text first.
+    const primaryProsody = !hasBangla;
     try {
-      segBuf = await synthSegment(seg, true);
+      const first = await synthSegment(segText, primaryProsody);
+      if (first.length >= 256) return first;
     } catch {
-      segBuf = await synthSegment(seg, false);
+      // Retry once without prosody
     }
-    if (segBuf.length > 0) allBuffers.push(segBuf);
+    try {
+      const second = await synthSegment(segText, false);
+      if (second.length >= 256) return second;
+    } catch {
+      // Fall back to Google Translate TTS MP3 for this segment so one WS drop never kills voiceover
+    }
+    try {
+      return await synthGoogleTranslateSegment(segText);
+    } catch {
+      return Buffer.alloc(0);
+    }
+  };
+
+  // Process chunks in ordered batches of 2 so full scripts finish in ~4-8s reliably
+  const orderedBuffers: Buffer[] = new Array(chunksToSynth.length);
+  for (let i = 0; i < chunksToSynth.length; i += 2) {
+    const batch = chunksToSynth.slice(i, i + 2);
+    const results = await Promise.all(batch.map((seg) => synthReliableSegment(seg)));
+    results.forEach((b, offset) => {
+      orderedBuffers[i + offset] = b;
+    });
   }
 
+  const allBuffers = orderedBuffers.filter((b) => b && b.length > 0);
   const buf = Buffer.concat(allBuffers);
   if (buf.length < 256) {
     throw new Error('Free Edge TTS returned empty audio');
@@ -1756,10 +1816,13 @@ async function synthesizeClipWithCartesiaTts(params: {
   if (!apiKey) {
     throw new Error('CARTESIA_API_KEY not configured');
   }
-  const voiceId =
+  const rawVoiceId =
     resolveProviderApiKey('CARTESIA_VOICE_ID') ||
-    (process.env.CARTESIA_VOICE_ID || '').trim() ||
-    'a0e99841-438c-4a64-b679-ae501e7d6091';
+    (process.env.CARTESIA_VOICE_ID || '').trim();
+  const voiceId =
+    rawVoiceId && /^[a-zA-Z0-9_-]{4,80}$/.test(rawVoiceId)
+      ? rawVoiceId
+      : 'a0e99841-438c-4a64-b679-ae501e7d6091';
   const hasBangla = /[\u0980-\u09FF]/.test(params.text);
 
   const callCartesia = async (apiVersion: string, modelId: string) =>
@@ -1767,6 +1830,7 @@ async function synthesizeClipWithCartesiaTts(params: {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${apiKey}`,
+        'X-API-Key': apiKey,
         'Cartesia-Version': apiVersion,
         'Content-Type': 'application/json',
       },
@@ -1791,6 +1855,9 @@ async function synthesizeClipWithCartesiaTts(params: {
   if (res.status === 400 || res.status === 404 || res.status === 422) {
     res = await callCartesia('2025-04-16', 'sonic-2');
   }
+  if (res.status === 400 || res.status === 404 || res.status === 422) {
+    res = await callCartesia('2024-11-13', 'sonic-multilingual');
+  }
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
     throw new Error(`Cartesia TTS HTTP ${res.status}: ${errText.slice(0, 120)}`);
@@ -1801,6 +1868,24 @@ async function synthesizeClipWithCartesiaTts(params: {
   return {
     audioDataUrl: `data:audio/wav;base64,${wavBase64}`,
     audioDurationSec: durationSec,
+  };
+}
+
+export interface VoiceProviderReadiness {
+  cartesia: boolean;
+  elevenlabs: boolean;
+  gemini: boolean;
+  openai: boolean;
+  neural: boolean;
+}
+
+export function getVoiceProviderReadiness(): VoiceProviderReadiness {
+  return {
+    cartesia: isProviderEnvConfigured('CARTESIA_API_KEY'),
+    elevenlabs: isProviderEnvConfigured('ELEVENLABS_API_KEY'),
+    gemini: isProviderEnvConfigured('GEMINI_API_KEY'),
+    openai: isProviderEnvConfigured('OPENAI_API_KEY'),
+    neural: true,
   };
 }
 
@@ -1823,81 +1908,111 @@ export async function synthesizeMotionTtsClip(params: {
   if (!clean) {
     throw new Error('Voiceover text is empty.');
   }
+  const adminCfg = getMotionVideoConfig();
   const safeVoice: MotionVoiceName =
-    params.voiceName && VALID_MOTION_VOICES.has(params.voiceName) ? params.voiceName : 'Kore';
+    params.voiceName && VALID_MOTION_VOICES.has(params.voiceName)
+      ? params.voiceName
+      : adminCfg.defaultVoiceName || 'Kore';
   const resolvedEmotion: Exclude<MotionVoiceEmotion, 'auto'> =
     params.emotion && params.emotion !== 'auto'
       ? params.emotion
       : detectVoiceEmotionFromText(clean);
 
-  if (isProviderEnvConfigured('CARTESIA_API_KEY')) {
-    try {
-      const cartesia = await synthesizeClipWithCartesiaTts({
-        text: clean,
-        signal: params.signal,
-      });
-      return {
-        ...cartesia,
-        engineLabel: `Cartesia Sonic (${safeVoice})`,
-        resolvedEmotion,
-      };
-    } catch (err) {
-      console.warn(
-        '[MotionVideo] Cartesia TTS failed, falling back:',
-        err instanceof Error ? err.message : String(err)
-      );
-    }
-  }
+  const preferredProvider = adminCfg.voiceProvider || 'auto';
+  const defaultOrder = ['cartesia', 'elevenlabs', 'gemini', 'openai', 'neural'] as const;
+  const providerOrder =
+    preferredProvider === 'auto'
+      ? [...defaultOrder]
+      : [preferredProvider, ...defaultOrder.filter((p) => p !== preferredProvider)];
 
-  if (isProviderEnvConfigured('ELEVENLABS_API_KEY')) {
-    try {
-      const eleven = await synthesizeClipWithElevenLabsTts({
+  for (const provider of providerOrder) {
+    if (provider === 'cartesia' && isProviderEnvConfigured('CARTESIA_API_KEY')) {
+      try {
+        const cartesia = await synthesizeClipWithCartesiaTts({
+          text: clean,
+          signal: params.signal,
+        });
+        return {
+          ...cartesia,
+          engineLabel: `Cartesia Sonic (${safeVoice})`,
+          resolvedEmotion,
+        };
+      } catch (err) {
+        console.warn(
+          '[MotionVideo] Cartesia TTS failed, falling back:',
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+    }
+
+    if (provider === 'elevenlabs' && isProviderEnvConfigured('ELEVENLABS_API_KEY')) {
+      try {
+        const eleven = await synthesizeClipWithElevenLabsTts({
+          text: clean,
+          voiceName: safeVoice,
+          signal: params.signal,
+        });
+        return {
+          ...eleven,
+          engineLabel: `ElevenLabs Voice (${safeVoice})`,
+          resolvedEmotion,
+        };
+      } catch (err) {
+        console.warn(
+          '[MotionVideo] ElevenLabs TTS failed, falling back:',
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+    }
+
+    if (provider === 'gemini' && isProviderEnvConfigured('GEMINI_API_KEY')) {
+      try {
+        const tts = await synthesizeSpeechWithGemini({ text: clean, voiceName: safeVoice });
+        const { wavBase64, durationSec } = ensureWavBufferAndDuration(tts.audioBase64);
+        return {
+          audioDataUrl: `data:audio/wav;base64,${wavBase64}`,
+          audioDurationSec: durationSec,
+          engineLabel: `Gemini Voice (${safeVoice})`,
+          resolvedEmotion,
+        };
+      } catch (err) {
+        console.warn(
+          '[MotionVideo] Gemini TTS failed, falling back:',
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+    }
+
+    if (provider === 'openai' && isProviderEnvConfigured('OPENAI_API_KEY')) {
+      try {
+        const openaiOut = await synthesizeClipWithOpenAiTts({
+          text: clean,
+          voiceName: safeVoice,
+          signal: params.signal ?? new AbortController().signal,
+        });
+        return {
+          ...openaiOut,
+          engineLabel: `OpenAI Voice (${safeVoice})`,
+          resolvedEmotion,
+        };
+      } catch (err) {
+        console.warn(
+          '[MotionVideo] OpenAI TTS failed, falling back:',
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+    }
+
+    if (provider === 'neural') {
+      const freeOut = await synthesizeClipWithFreeEdgeTts({
         text: clean,
         voiceName: safeVoice,
-        signal: params.signal,
+        emotion: params.emotion,
       });
       return {
-        ...eleven,
-        engineLabel: `ElevenLabs Voice (${safeVoice})`,
-        resolvedEmotion,
+        ...freeOut,
+        engineLabel: `Human Neural Voice (${safeVoice} · ${freeOut.resolvedEmotion})`,
       };
-    } catch (err) {
-      console.warn(
-        '[MotionVideo] ElevenLabs TTS failed, falling back:',
-        err instanceof Error ? err.message : String(err)
-      );
-    }
-  }
-
-  if (isProviderEnvConfigured('GEMINI_API_KEY')) {
-    try {
-      const tts = await synthesizeSpeechWithGemini({ text: clean, voiceName: safeVoice });
-      const { wavBase64, durationSec } = ensureWavBufferAndDuration(tts.audioBase64);
-      return {
-        audioDataUrl: `data:audio/wav;base64,${wavBase64}`,
-        audioDurationSec: durationSec,
-        engineLabel: `Gemini Voice (${safeVoice})`,
-        resolvedEmotion,
-      };
-    } catch {
-      // Fallback to OpenAI or free neural TTS
-    }
-  }
-
-  if (isProviderEnvConfigured('OPENAI_API_KEY') && params.signal) {
-    try {
-      const openaiOut = await synthesizeClipWithOpenAiTts({
-        text: clean,
-        voiceName: safeVoice,
-        signal: params.signal,
-      });
-      return {
-        ...openaiOut,
-        engineLabel: `OpenAI Voice (${safeVoice})`,
-        resolvedEmotion,
-      };
-    } catch {
-      // Fallback to free neural TTS
     }
   }
 

@@ -354,6 +354,28 @@ export function initDatabase(): void {
     );
     CREATE INDEX IF NOT EXISTS idx_mcp_servers_scope ON mcp_servers(scope, is_enabled);
     CREATE INDEX IF NOT EXISTS idx_mcp_servers_owner ON mcp_servers(owner_user_id);
+
+    CREATE TABLE IF NOT EXISTS motion_video_jobs (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      session_id TEXT NOT NULL,
+      job_type TEXT NOT NULL DEFAULT 'motion-video',
+      prompt TEXT NOT NULL,
+      aspect_ratio TEXT NOT NULL DEFAULT '9:16',
+      story_model_id TEXT NOT NULL DEFAULT 'auto',
+      animation_model_id TEXT NOT NULL DEFAULT 'auto',
+      continuity_context TEXT,
+      status TEXT NOT NULL CHECK(status IN ('queued', 'planning', 'voicing', 'animating', 'verifying', 'completed', 'failed', 'canceled')) DEFAULT 'queued',
+      progress_pct INTEGER NOT NULL DEFAULT 5,
+      stage_message TEXT NOT NULL DEFAULT 'Queued for autonomous Duo AI...',
+      result_json TEXT,
+      error_message TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      completed_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_motion_jobs_user ON motion_video_jobs(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_motion_jobs_status ON motion_video_jobs(status, updated_at DESC);
   `);
 
   // Safe migrations for pre-existing databases
@@ -385,6 +407,43 @@ export function initDatabase(): void {
   }
   if (!userColNames.has('has_password')) {
     db.exec('ALTER TABLE users ADD COLUMN has_password INTEGER NOT NULL DEFAULT 1;');
+  }
+
+  // Upgrade motion_video_jobs CHECK constraint on existing DBs to allow 'canceled'
+  const motionJobsTableSql = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'motion_video_jobs'")
+    .get() as { sql?: string } | undefined;
+  if (motionJobsTableSql?.sql && !motionJobsTableSql.sql.includes("'canceled'")) {
+    db.exec(`
+      PRAGMA foreign_keys = OFF;
+      BEGIN TRANSACTION;
+      CREATE TABLE motion_video_jobs_v2 (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        session_id TEXT NOT NULL,
+        job_type TEXT NOT NULL DEFAULT 'motion-video',
+        prompt TEXT NOT NULL,
+        aspect_ratio TEXT NOT NULL DEFAULT '9:16',
+        story_model_id TEXT NOT NULL DEFAULT 'auto',
+        animation_model_id TEXT NOT NULL DEFAULT 'auto',
+        continuity_context TEXT,
+        status TEXT NOT NULL CHECK(status IN ('queued', 'planning', 'voicing', 'animating', 'verifying', 'completed', 'failed', 'canceled')) DEFAULT 'queued',
+        progress_pct INTEGER NOT NULL DEFAULT 5,
+        stage_message TEXT NOT NULL DEFAULT 'Queued for autonomous Duo AI...',
+        result_json TEXT,
+        error_message TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        completed_at TEXT
+      );
+      INSERT INTO motion_video_jobs_v2 SELECT * FROM motion_video_jobs;
+      DROP TABLE motion_video_jobs;
+      ALTER TABLE motion_video_jobs_v2 RENAME TO motion_video_jobs;
+      CREATE INDEX IF NOT EXISTS idx_motion_jobs_user ON motion_video_jobs(user_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_motion_jobs_status ON motion_video_jobs(status, updated_at DESC);
+      COMMIT;
+      PRAGMA foreign_keys = ON;
+    `);
   }
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone) WHERE phone IS NOT NULL;');
 
