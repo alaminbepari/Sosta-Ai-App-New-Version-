@@ -1,0 +1,27 @@
+{
+  "updatedAt": "2026-12-14T05:13:33.017Z",
+  "totalVideosDirected": 6,
+  "preferredVideoTypes": {
+    "auto": 3,
+    "infographic": 2,
+    "motion-promo": 1
+  },
+  "learnedUserPreferences": [
+    "ai video ta to tech related tech er moto kore video ta banau"
+  ],
+  "trendingFormats": [
+    "3-Second Pattern-Interrupt Hook + Immediate Visual Action",
+    "Fast 2.5s–3.8s Scene Cuts with Bold 2–5 Word Punchy Captions",
+    "2D Full-Body Storytelling with Relatable Local Vehicles/Props (Rickshaw, Van, Bike, Shop)",
+    "Emotional Voice Pacing + Story-Matched Harmonic BGM + Transition SFX",
+    "3D Studio Pedestal Hero Object + Clean Glassmorphic Metric Callout"
+  ],
+  "referenceInsights": [
+    {
+      "url": "https://www.youtube.com/watch?v=IBLp6gmF_jc",
+      "title": "3D Motion Graphics┃ElevenLabs Flow Introduction",
+      "styleNote": "Reference URL: https://www.youtube.com/watch?v=IBLp6gmF_jc | Reference Title: \"3D Motion Graphics┃ElevenLabs Flow Introduction\" | Creator: Kram.Visuals",
+      "savedAt": "2026-12-14T04:55:47.882Z"
+    }
+  ]
+}

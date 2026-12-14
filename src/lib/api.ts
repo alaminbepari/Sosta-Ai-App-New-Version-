@@ -1410,6 +1410,95 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  generateMotionSceneTts: (payload: {
+    text: string;
+    voiceName?: MotionVoiceName;
+    emotion?: string;
+  }) =>
+    requestJson<{
+      audioDataUrl: string;
+      audioDurationSec: number;
+      engineLabel: string;
+      resolvedEmotion?: string;
+    }>('/api/motion-video/tts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  generateSceneGraph: (payload: { prompt: string; stylePreset?: string }) =>
+    requestJson<{ sceneGraph: import('../../shared/sceneGraph').SceneGraph; usedFallback: boolean }>(
+      '/api/motion-video/scene-graph/generate',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  editSceneGraph: (payload: {
+    sceneGraph: import('../../shared/sceneGraph').SceneGraph;
+    instruction: string;
+    activeSceneId?: string;
+  }) =>
+    requestJson<{ sceneGraph: import('../../shared/sceneGraph').SceneGraph; usedFallback: boolean }>(
+      '/api/motion-video/scene-graph/edit',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  writeMotionVoiceoverScript: (payload: {
+    prompt: string;
+    modelId?: string;
+    referenceUrl?: string;
+    videoType?: import('../../shared/facetalk').FacetalkVideoType;
+  }) =>
+    requestJson<{
+      voiceoverScript: string;
+      modelDisplayName: string;
+      usedFallback: boolean;
+    }>('/api/motion-video/write-script', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  generateFacetalkAnimation: (payload: {
+    script: string;
+    durationInSeconds: number;
+    aspectRatio: import('../../shared/facetalk').FacetalkAspectRatio;
+    modelId?: string;
+    referenceUrl?: string;
+    videoType?: import('../../shared/facetalk').FacetalkVideoType;
+  }) =>
+    requestJson<{
+      plan: import('../../shared/facetalk').FacetalkAnimationPlan;
+      usedFallback: boolean;
+      modelDisplayName?: string;
+    }>('/api/motion-video/generate-animation', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  analyzeMotionReference: (referenceUrl: string) =>
+    requestJson<{ referenceSummary: string }>('/api/motion-video/analyze-reference', {
+      method: 'POST',
+      body: JSON.stringify({ referenceUrl }),
+    }),
+
+  editFacetalkAnimation: (payload: {
+    currentPlan: import('../../shared/facetalk').FacetalkAnimationPlan;
+    editInstruction: string;
+    modelId?: string;
+  }) =>
+    requestJson<{
+      plan: import('../../shared/facetalk').FacetalkAnimationPlan;
+      usedFallback: boolean;
+      modelDisplayName?: string;
+    }>('/api/motion-video/edit-animation', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   adminGetMotionVideo: () =>
     requestJson<{
       config: MotionVideoAdminConfig;

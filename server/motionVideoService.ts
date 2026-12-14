@@ -21,6 +21,7 @@ import {
   type MotionStoryboardScene,
   type MotionTransitionStyle,
   type MotionVisualStyle,
+  type MotionVoiceEmotion,
   type MotionVoiceName,
   type MotionVoiceoverScene,
   type MotionVoiceoverScript,
@@ -1567,6 +1568,306 @@ async function synthesizeClipWithElevenLabsTts(params: {
   };
 }
 
+export function detectVoiceEmotionFromText(text: string): Exclude<MotionVoiceEmotion, 'auto'> {
+  const raw = (text || '').trim();
+  const lower = raw.toLowerCase();
+
+  // Confused / Curious (questions, doubt)
+  if (
+    raw.includes('?') ||
+    /কেন|কিভাবে|কোথায়|কীভাবে|বুঝলাম না|কী হলো|সত্যি|হয়তো|\b(why|how|what|confused|really|maybe|wonder|strange)\b/i.test(
+      lower
+    )
+  ) {
+    return 'confused';
+  }
+
+  // Angry / Intense / Warning
+  if (
+    /রাগ|বিরক্ত|ভুল|নষ্ট|সাবধান|বিপদ|ধ্বংস|সমস্যা|অসম্ভব|ক্ষতি|বন্ধ কর|\b(stop|angry|danger|warning|never|worst|broken|hate|urgent|error)\b/i.test(
+      lower
+    )
+  ) {
+    return 'angry';
+  }
+
+  // Sad / Empathetic
+  if (
+    /দুঃখ|কষ্ট|কান্না|হারিয়ে|একাকী|অভাব|মন খারাপ|\b(sad|sorry|lost|pain|miss|alone|cry|unfortunately)\b/i.test(
+      lower
+    )
+  ) {
+    return 'sad';
+  }
+
+  // Happy / Excited / Promo
+  if (
+    raw.includes('!') ||
+    /বাহ|দারুণ|দারুন|অসাধারণ|সুপার|অফার|ফ্রি|বিস্ময়কর|খুশি|মজা|ধামাকা|পারফেক্ট|জিতে|\b(amazing|awesome|great|congrats|offer|wow|love|happy|best|fast|free)\b/i.test(
+      lower
+    )
+  ) {
+    return 'happy';
+  }
+
+  return 'calm';
+}
+
+function humanizeSpeechText(text: string): string {
+  return (text || '')
+    .replace(/[<>&"']/g, ' ')
+    .replace(/[—–|]+/g, ', ')
+    .replace(/\.\.\.+/g, ', ')
+    .replace(/;/g, ', ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function synthesizeClipWithFreeEdgeTts(params: {
+  text: string;
+  voiceName: MotionVoiceName;
+  emotion?: MotionVoiceEmotion;
+}): Promise<{ audioDataUrl: string; audioDurationSec: number; resolvedEmotion: Exclude<MotionVoiceEmotion, 'auto'> }> {
+  const { MsEdgeTTS, OUTPUT_FORMAT, ProsodyOptions } = await import('msedge-tts');
+  const resolvedEmotion: Exclude<MotionVoiceEmotion, 'auto'> =
+    params.emotion && params.emotion !== 'auto'
+      ? params.emotion
+      : detectVoiceEmotionFromText(params.text);
+
+  const hasBangla = /[\u0980-\u09FF]/.test(params.text);
+  const edgeVoice = hasBangla
+    ? params.voiceName === 'Charon' || params.voiceName === 'Fenrir'
+      ? 'bn-BD-PradeepNeural'
+      : 'bn-BD-NabanitaNeural'
+    : params.voiceName === 'Puck'
+    ? 'en-US-GuyNeural'
+    : params.voiceName === 'Charon'
+    ? 'en-US-ChristopherNeural'
+    : params.voiceName === 'Fenrir'
+    ? 'en-US-EricNeural'
+    : params.voiceName === 'Zephyr'
+    ? 'en-US-JennyNeural'
+    : 'en-US-AriaNeural';
+
+  const prosody = new ProsodyOptions();
+  if (resolvedEmotion === 'happy') {
+    prosody.rate = '+10%';
+    prosody.pitch = '+9Hz';
+  } else if (resolvedEmotion === 'angry') {
+    prosody.rate = '+13%';
+    prosody.pitch = '-6Hz';
+    prosody.volume = 100;
+  } else if (resolvedEmotion === 'confused') {
+    prosody.rate = '-5%';
+    prosody.pitch = '+13Hz';
+  } else if (resolvedEmotion === 'sad') {
+    prosody.rate = '-11%';
+    prosody.pitch = '-9Hz';
+  } else {
+    // Natural human storyteller cadence
+    prosody.rate = '+2%';
+    prosody.pitch = '+2Hz';
+  }
+
+  const spokenText = humanizeSpeechText(params.text);
+  // Split long scripts into <=140-char sentences so msedge-tts WebSocket never drops mid-stream
+  const rawSentences = spokenText
+    .split(/(?<=[।.!?])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const chunksToSynth: string[] = [];
+  for (const sent of rawSentences.length > 0 ? rawSentences : [spokenText]) {
+    if (sent.length <= 140) {
+      chunksToSynth.push(sent);
+    } else {
+      const subWords = sent.split(/\s+/);
+      let cur = '';
+      for (const w of subWords) {
+        if ((cur + ' ' + w).trim().length > 140 && cur) {
+          chunksToSynth.push(cur.trim());
+          cur = w;
+        } else {
+          cur = (cur + ' ' + w).trim();
+        }
+      }
+      if (cur) chunksToSynth.push(cur.trim());
+    }
+  }
+
+  const synthSegment = async (segText: string, useProsody: boolean): Promise<Buffer> => {
+    const tts = new MsEdgeTTS();
+    await tts.setMetadata(edgeVoice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+    const { audioStream } = useProsody
+      ? tts.toStream(segText, prosody)
+      : tts.toStream(segText);
+
+    const chunks: Buffer[] = [];
+    try {
+      await new Promise<void>((resolve, reject) => {
+        audioStream.on('data', (chunk: Buffer | Uint8Array) => {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        });
+        audioStream.on('end', () => resolve());
+        audioStream.on('error', (err: Error) => reject(err));
+      });
+    } catch (streamErr) {
+      const partial = Buffer.concat(chunks);
+      if (partial.length >= 2048) {
+        return partial;
+      }
+      throw streamErr;
+    }
+    return Buffer.concat(chunks);
+  };
+
+  const allBuffers: Buffer[] = [];
+  for (const seg of chunksToSynth) {
+    let segBuf: Buffer;
+    try {
+      segBuf = await synthSegment(seg, true);
+    } catch {
+      segBuf = await synthSegment(seg, false);
+    }
+    if (segBuf.length > 0) allBuffers.push(segBuf);
+  }
+
+  const buf = Buffer.concat(allBuffers);
+  if (buf.length < 256) {
+    throw new Error('Free Edge TTS returned empty audio');
+  }
+  const durationSec = Math.max(1.5, Number((buf.length / 6000).toFixed(2)));
+  return {
+    audioDataUrl: `data:audio/mpeg;base64,${buf.toString('base64')}`,
+    audioDurationSec: durationSec,
+    resolvedEmotion,
+  };
+}
+
+async function synthesizeClipWithCartesiaTts(params: {
+  text: string;
+  signal?: AbortSignal;
+}): Promise<{ audioDataUrl: string; audioDurationSec: number }> {
+  const apiKey = (process.env.CARTESIA_API_KEY || '').trim();
+  if (!apiKey) {
+    throw new Error('CARTESIA_API_KEY not configured');
+  }
+  const voiceId =
+    (process.env.CARTESIA_VOICE_ID || '').trim() || 'a0e99841-438c-4a64-b679-ae501e7d6091';
+  const hasBangla = /[\u0980-\u09FF]/.test(params.text);
+
+  const callCartesia = async (apiVersion: string) =>
+    fetch('https://api.cartesia.ai/tts/bytes', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Cartesia-Version': apiVersion,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model_id: 'sonic-latest',
+        transcript: params.text,
+        voice: {
+          mode: 'id',
+          id: voiceId,
+        },
+        ...(hasBangla ? {} : { language: 'en' }),
+        output_format: {
+          container: 'wav',
+          encoding: 'pcm_s16le',
+          sample_rate: 24000,
+        },
+      }),
+      signal: params.signal,
+    });
+
+  let res = await callCartesia('2026-08-14');
+  if (res.status === 400) {
+    res = await callCartesia('2025-04-16');
+  }
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Cartesia TTS HTTP ${res.status}: ${errText.slice(0, 120)}`);
+  }
+
+  const arr = Buffer.from(await res.arrayBuffer());
+  const { wavBase64, durationSec } = ensureWavBufferAndDuration(arr.toString('base64'));
+  return {
+    audioDataUrl: `data:audio/wav;base64,${wavBase64}`,
+    audioDurationSec: durationSec,
+  };
+}
+
+export async function synthesizeMotionTtsClip(params: {
+  text: string;
+  voiceName?: MotionVoiceName;
+  emotion?: MotionVoiceEmotion;
+  signal?: AbortSignal;
+}): Promise<{
+  audioDataUrl: string;
+  audioDurationSec: number;
+  engineLabel: string;
+  resolvedEmotion: Exclude<MotionVoiceEmotion, 'auto'>;
+}> {
+  const clean = (params.text || '')
+    .replace(/[*_`#[\]()]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 5000);
+  if (!clean) {
+    throw new Error('Voiceover text is empty.');
+  }
+  const safeVoice: MotionVoiceName =
+    params.voiceName && VALID_MOTION_VOICES.has(params.voiceName) ? params.voiceName : 'Kore';
+  const resolvedEmotion: Exclude<MotionVoiceEmotion, 'auto'> =
+    params.emotion && params.emotion !== 'auto'
+      ? params.emotion
+      : detectVoiceEmotionFromText(clean);
+
+  if ((process.env.CARTESIA_API_KEY || '').trim()) {
+    try {
+      const cartesia = await synthesizeClipWithCartesiaTts({
+        text: clean,
+        signal: params.signal,
+      });
+      return {
+        ...cartesia,
+        engineLabel: `Cartesia Sonic (${safeVoice})`,
+        resolvedEmotion,
+      };
+    } catch (err) {
+      console.warn(
+        '[MotionVideo] Cartesia TTS failed, falling back:',
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+  }
+
+  if (isProviderEnvConfigured('GEMINI_API_KEY')) {
+    try {
+      const tts = await synthesizeSpeechWithGemini({ text: clean, voiceName: safeVoice });
+      const { wavBase64, durationSec } = ensureWavBufferAndDuration(tts.audioBase64);
+      return {
+        audioDataUrl: `data:audio/wav;base64,${wavBase64}`,
+        audioDurationSec: durationSec,
+        engineLabel: `Gemini Voice (${safeVoice})`,
+        resolvedEmotion,
+      };
+    } catch {
+      // Fallback to free neural TTS
+    }
+  }
+
+  const freeOut = await synthesizeClipWithFreeEdgeTts({
+    text: clean,
+    voiceName: safeVoice,
+    emotion: params.emotion,
+  });
+  return {
+    ...freeOut,
+    engineLabel: `Human Neural Voice (${safeVoice} · ${freeOut.resolvedEmotion})`,
+  };
+}
+
 async function synthesizeSceneVoiceoversMultiProvider(params: {
   scenes: MotionVoiceoverScene[];
   voiceName: MotionVoiceName;
@@ -1593,13 +1894,6 @@ async function synthesizeSceneVoiceoversMultiProvider(params: {
   const hasGemini = isProviderEnvConfigured('GEMINI_API_KEY');
   const hasOpenAi = isProviderEnvConfigured('OPENAI_API_KEY');
   const hasElevenLabs = isProviderEnvConfigured('ELEVENLABS_API_KEY');
-
-  if (!hasGemini && !hasOpenAi && !hasElevenLabs) {
-    return {
-      clips,
-      engineLabel: 'Browser Voice Ready',
-    };
-  }
 
   const safeVoice: MotionVoiceName = VALID_MOTION_VOICES.has(params.voiceName)
     ? params.voiceName
@@ -1678,14 +1972,23 @@ async function synthesizeSceneVoiceoversMultiProvider(params: {
         }
 
         if (hasElevenLabs) {
-          await tryProvider('ElevenLabs Voice', () =>
+          const ok = await tryProvider('ElevenLabs Voice', () =>
             synthesizeClipWithElevenLabsTts({
               text: snippet,
               voiceName: safeVoice,
               signal: params.signal,
             })
           );
+          if (ok) return;
         }
+
+        // Zero-cost Neural TTS fallback (Bangla + English, no API key required)
+        await tryProvider('Free Neural Voice', () =>
+          synthesizeClipWithFreeEdgeTts({
+            text: snippet,
+            voiceName: safeVoice,
+          })
+        );
       })
     );
   }

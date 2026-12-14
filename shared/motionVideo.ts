@@ -6,7 +6,7 @@ export type MotionVisualStyle =
   | 'Infographic'
   | 'Dark Neon';
 
-export type MotionAspectRatio = '16:9' | '9:16' | '1:1';
+export type MotionAspectRatio = '16:9' | '9:16' | '4:5' | '1:1';
 
 export type MotionDurationSec = 15 | 30 | 45 | 60 | 90 | 120;
 
@@ -24,6 +24,17 @@ export type MotionCameraStyle =
 
 export type MotionTransitionStyle = 'fade' | 'slide' | 'zoom-blur' | 'flip-3d' | 'wipe';
 
+export type MotionSfxStyle = 'none' | 'whoosh' | 'pop' | 'impact' | 'chime';
+
+export type MotionVisualEffect =
+  | 'none'
+  | 'spotlight'
+  | 'particles'
+  | 'light-sweep'
+  | 'grid-pulse'
+  | 'glitch-rgb'
+  | 'confetti';
+
 export interface MotionChartPoint {
   label: string;
   value: number;
@@ -34,7 +45,19 @@ export type MotionSceneLayout =
   | 'split-stat'
   | 'timeline-flow'
   | 'feature-grid'
-  | 'callout-finale';
+  | 'callout-finale'
+  | 'cartoon-story';
+
+export type MotionVoiceEmotion = 'auto' | 'happy' | 'angry' | 'confused' | 'sad' | 'calm';
+
+export type MotionCartoonCharacter = 'none' | 'boy' | 'girl' | 'founder' | 'robot';
+
+export type MotionCartoonAction =
+  | 'talking'
+  | 'pointing'
+  | 'thinking'
+  | 'celebrating'
+  | 'walking';
 
 export const MOTION_CAMERA_OPTIONS: ReadonlyArray<{
   id: MotionCameraStyle;
@@ -68,6 +91,7 @@ export const MOTION_LAYOUT_OPTIONS: ReadonlyArray<{
   { id: 'feature-grid', label: '2.5D Feature Cards' },
   { id: 'timeline-flow', label: 'Timeline Steps' },
   { id: 'callout-finale', label: 'Finale Callout' },
+  { id: 'cartoon-story', label: '2D Cartoon Story' },
 ];
 
 export const VALID_MOTION_CAMERAS: ReadonlySet<MotionCameraStyle> = new Set([
@@ -153,6 +177,12 @@ export interface MotionStoryboardScene {
   cameraMotion?: MotionCameraStyle;
   transitionStyle?: MotionTransitionStyle;
   depthIntensity?: number;
+  fontScale?: number;
+  sfxStyle?: MotionSfxStyle;
+  visualEffect?: MotionVisualEffect;
+  voiceEmotion?: MotionVoiceEmotion;
+  cartoonCharacter?: MotionCartoonCharacter;
+  cartoonAction?: MotionCartoonAction;
   voiceoverText?: string;
   audioDataUrl?: string;
   audioDurationSec?: number;
@@ -172,6 +202,11 @@ export interface MotionStoryboard {
   includeVoiceover?: boolean;
   hasVideoFootage?: boolean;
   footageDurationSec?: number;
+  brandLogoUrl?: string;
+  brandLogoPosition?: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+  bgMusicDataUrl?: string;
+  bgMusicName?: string;
+  bgMusicVolume?: number;
   colorTheme: MotionColorTheme;
   scenes: MotionStoryboardScene[];
 }
@@ -436,6 +471,7 @@ export const MOTION_ASPECT_RATIOS: ReadonlyArray<{
 }> = [
   { id: '16:9', label: '16:9 Landscape', width: 1280, height: 720 },
   { id: '9:16', label: '9:16 Vertical', width: 720, height: 1280 },
+  { id: '4:5', label: '4:5 Social Feed', width: 1080, height: 1350 },
   { id: '1:1', label: '1:1 Square', width: 1080, height: 1080 },
 ];
 

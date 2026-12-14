@@ -364,6 +364,33 @@ export function UserWorkspace({
     user?.defaultModelId || 'mdl-or-gpt6-luna'
   );
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [motionSessions, setMotionSessions] = useState<
+    Array<{ id: string; title: string; updatedAt: number; messages: unknown[] }>
+  >(() => {
+    try {
+      const raw = localStorage.getItem('sosta_motion_studio_sessions_v1');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((s) => Array.isArray(s.messages) && s.messages.length > 0) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    const syncMotion = () => {
+      try {
+        const raw = localStorage.getItem('sosta_motion_studio_sessions_v1');
+        const parsed = raw ? JSON.parse(raw) : [];
+        setMotionSessions(
+          Array.isArray(parsed) ? parsed.filter((s) => Array.isArray(s.messages) && s.messages.length > 0) : []
+        );
+      } catch {
+        // Ignore
+      }
+    };
+    window.addEventListener('motion-sessions-updated', syncMotion);
+    return () => window.removeEventListener('motion-sessions-updated', syncMotion);
+  }, []);
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [projectsOpen, setProjectsOpen] = useState(true);
@@ -1562,6 +1589,32 @@ export function UserWorkspace({
               >
                 <X className="w-3.5 h-3.5" />
               </button>
+            </div>
+          )}
+
+          {motionSessions.length > 0 && (
+            <div className="space-y-0.5 mb-2">
+              {motionSessions.map((ms) => (
+                <button
+                  key={ms.id}
+                  type="button"
+                  onClick={() => {
+                    setSection('motion-video');
+                    setTimeout(() => {
+                      window.dispatchEvent(
+                        new CustomEvent('open-motion-session', { detail: { sessionId: ms.id } })
+                      );
+                    }, 50);
+                    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                      setSidebarOpen(false);
+                    }
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-left text-xs text-[#262626] dark:text-[#E4E4E7] hover:bg-[#EFEFEF] dark:hover:bg-[#242424] transition"
+                >
+                  <Clapperboard className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  <span className="truncate flex-1">{ms.title}</span>
+                </button>
+              ))}
             </div>
           )}
 

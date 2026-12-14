@@ -117,7 +117,16 @@ import {
   reviseMotionStoryboard,
   reviseStoryboardAndAnimation,
   reviseVoiceoverScript,
+  synthesizeMotionTtsClip,
 } from '../motionVideoService';
+import {
+  editSceneGraphWithClaude,
+  editFacetalkAnimationPlan,
+  fetchReferenceVideoContext,
+  generateFacetalkAnimationPlan,
+  generateSceneGraphWithClaude,
+  writeVoiceoverFromPrompt,
+} from '../claudeMotionDirector';
 import {
   detectLanguageMetadata,
   normalizeAudioMimeType,
@@ -5349,6 +5358,242 @@ workspaceRouter.post('/motion-video/render-code', requireAuth, aiRateLimit, asyn
     res.status(500).json({ error: parseFriendlyProviderError(msg, 'chat') });
   } finally {
     clearTimeout(timeout);
+  }
+});
+
+workspaceRouter.post('/motion-video/tts', requireAuth, aiRateLimit, async (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+  const voiceName = typeof req.body?.voiceName === 'string' ? req.body.voiceName : 'Kore';
+  const emotion = typeof req.body?.emotion === 'string' ? req.body.emotion : 'auto';
+  if (!text) {
+    res.status(400).json({ error: 'Voiceover text is required.' });
+    return;
+  }
+  try {
+    const result = await synthesizeMotionTtsClip({
+      text,
+      voiceName: voiceName as any,
+      emotion: emotion as any,
+    });
+    res.json(result);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to generate voiceover audio.';
+    res.status(500).json({ error: msg });
+  }
+});
+
+workspaceRouter.post('/motion-video/scene-graph/generate', requireAuth, aiRateLimit, async (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+  const stylePreset =
+    typeof req.body?.stylePreset === 'string' ? req.body.stylePreset : 'Storybook Editorial';
+  if (!prompt) {
+    res.status(400).json({ error: 'Prompt is required.' });
+    return;
+  }
+  try {
+    const out = await generateSceneGraphWithClaude({
+      prompt,
+      stylePreset: stylePreset as any,
+    });
+    res.json(out);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to generate SceneGraph.',
+    });
+  }
+});
+
+workspaceRouter.post('/motion-video/scene-graph/edit', requireAuth, aiRateLimit, async (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  const sceneGraph = req.body?.sceneGraph;
+  const instruction = typeof req.body?.instruction === 'string' ? req.body.instruction.trim() : '';
+  const activeSceneId =
+    typeof req.body?.activeSceneId === 'string' ? req.body.activeSceneId : undefined;
+  if (!sceneGraph || !instruction) {
+    res.status(400).json({ error: 'sceneGraph and instruction are required.' });
+    return;
+  }
+  try {
+    const out = await editSceneGraphWithClaude({
+      sceneGraph,
+      instruction,
+      activeSceneId,
+    });
+    res.json(out);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to edit SceneGraph.',
+    });
+  }
+});
+
+function logMotionStudioUsage(params: {
+  userId: string;
+  modelId: string;
+  providerSlug: string;
+  inputTokens: number;
+  outputTokens: number;
+  latencyMs: number;
+  status: 'success' | 'fallback';
+}) {
+  try {
+    db.prepare(`
+      INSERT OR IGNORE INTO usage_logs (
+        id, user_id, conversation_id, model_id, provider_slug, mode,
+        input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
+        status, error_message, idempotency_key,
+        smart_brain_mode, smart_brain_reason, smart_brain_switched, smart_brain_cache_hit, smart_brain_saved_usd,
+        quota_weight, is_trio, created_at
+      ) VALUES (?, ?, NULL, ?, ?, 'motion-video', ?, ?, 0, 0, ?, ?, NULL, ?, 'off', 'motion_studio', 0, 0, 0, 1, 0, ?)
+    `).run(
+      'usg-' + crypto.randomUUID(),
+      params.userId,
+      params.modelId,
+      params.providerSlug,
+      params.inputTokens,
+      params.outputTokens,
+      params.latencyMs,
+      params.status === 'success' ? 'success' : 'success',
+      'motion-' + crypto.randomUUID(),
+      new Date().toISOString()
+    );
+  } catch (err) {
+    console.warn('[MotionVideo] Failed to log usage:', err instanceof Error ? err.message : String(err));
+  }
+}
+
+workspaceRouter.post('/motion-video/write-script', requireAuth, aiRateLimit, async (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+  const modelId = typeof req.body?.modelId === 'string' ? req.body.modelId : 'auto';
+  const referenceUrl =
+    typeof req.body?.referenceUrl === 'string' ? req.body.referenceUrl.trim() : undefined;
+  const videoType =
+    typeof req.body?.videoType === 'string' ? req.body.videoType : 'auto';
+  if (!prompt) {
+    res.status(400).json({ error: 'Prompt is required.' });
+    return;
+  }
+  const t0 = Date.now();
+  try {
+    const out = await writeVoiceoverFromPrompt({
+      prompt,
+      modelId,
+      referenceUrl,
+      videoType: videoType as any,
+    });
+    logMotionStudioUsage({
+      userId: req.authUser!.id,
+      modelId: out.modelId,
+      providerSlug: out.providerSlug,
+      inputTokens: out.inputTokens,
+      outputTokens: out.outputTokens,
+      latencyMs: Date.now() - t0,
+      status: out.usedFallback ? 'fallback' : 'success',
+    });
+    res.json(out);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to write voiceover script.',
+    });
+  }
+});
+
+workspaceRouter.post('/motion-video/generate-animation', requireAuth, aiRateLimit, async (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  const script = typeof req.body?.script === 'string' ? req.body.script.trim() : '';
+  const durationInSeconds = Math.max(3, Math.min(1800, Number(req.body?.durationInSeconds) || 8));
+  const aspectRatio =
+    req.body?.aspectRatio === '16:9' || req.body?.aspectRatio === '1:1'
+      ? req.body.aspectRatio
+      : '9:16';
+  const modelId = typeof req.body?.modelId === 'string' ? req.body.modelId : 'auto';
+  const referenceUrl =
+    typeof req.body?.referenceUrl === 'string' ? req.body.referenceUrl.trim() : undefined;
+  const videoType =
+    typeof req.body?.videoType === 'string' ? req.body.videoType : 'auto';
+  if (!script) {
+    res.status(400).json({ error: 'Script is required.' });
+    return;
+  }
+  const t0 = Date.now();
+  try {
+    const out = await generateFacetalkAnimationPlan({
+      script,
+      durationInSeconds,
+      aspectRatio,
+      modelId,
+      referenceUrl,
+      videoType: videoType as any,
+    });
+    logMotionStudioUsage({
+      userId: req.authUser!.id,
+      modelId: out.modelId,
+      providerSlug: out.providerSlug,
+      inputTokens: out.inputTokens,
+      outputTokens: out.outputTokens,
+      latencyMs: Date.now() - t0,
+      status: out.usedFallback ? 'fallback' : 'success',
+    });
+    res.json(out);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to generate animation plan.',
+    });
+  }
+});
+
+workspaceRouter.post('/motion-video/analyze-reference', requireAuth, aiRateLimit, async (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  const referenceUrl =
+    typeof req.body?.referenceUrl === 'string' ? req.body.referenceUrl.trim() : '';
+  if (!referenceUrl) {
+    res.json({ referenceSummary: '' });
+    return;
+  }
+  try {
+    const referenceSummary = await fetchReferenceVideoContext(referenceUrl);
+    res.json({ referenceSummary });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to analyze reference video.',
+    });
+  }
+});
+
+workspaceRouter.post('/motion-video/edit-animation', requireAuth, aiRateLimit, async (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  const currentPlan = req.body?.currentPlan;
+  const editInstruction =
+    typeof req.body?.editInstruction === 'string' ? req.body.editInstruction.trim() : '';
+  const modelId = typeof req.body?.modelId === 'string' ? req.body.modelId : 'auto';
+  if (!currentPlan || !Array.isArray(currentPlan.scenes) || !editInstruction) {
+    res.status(400).json({ error: 'Current plan and edit instruction are required.' });
+    return;
+  }
+  const t0 = Date.now();
+  try {
+    const out = await editFacetalkAnimationPlan({
+      currentPlan,
+      editInstruction,
+      modelId,
+    });
+    logMotionStudioUsage({
+      userId: req.authUser!.id,
+      modelId: out.modelId,
+      providerSlug: out.providerSlug,
+      inputTokens: out.inputTokens,
+      outputTokens: out.outputTokens,
+      latencyMs: Date.now() - t0,
+      status: out.usedFallback ? 'fallback' : 'success',
+    });
+    res.json(out);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to edit and re-render animation.',
+    });
   }
 });
 

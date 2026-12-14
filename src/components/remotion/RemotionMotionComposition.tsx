@@ -12,12 +12,17 @@ import {
 import {
   computeMotionTimelineFrames,
   type MotionCameraStyle,
+  type MotionCartoonAction,
+  type MotionCartoonCharacter,
   type MotionChartPoint,
   type MotionColorTheme,
   type MotionStoryboard,
   type MotionStoryboardScene,
   type MotionTransitionStyle,
+  type MotionVisualEffect,
+  type MotionVoiceEmotion,
 } from '../../../shared/motionVideo';
+import { generateSynthSfxDataUrl } from '../../lib/motionPresets';
 
 export interface RemotionMotionCompositionProps {
   storyboard: MotionStoryboard;
@@ -517,6 +522,7 @@ const MotionSceneCard: React.FC<SceneLayerProps> = ({
   const orbY = 34 + 22 * Math.cos(progress * Math.PI * 1.1 + sceneIndex * 0.9);
   const gridScroll = (localFrame * 1.4) % 56;
 
+  const fontScale = Math.max(0.65, Math.min(1.5, Number(scene.fontScale) || 1));
   const titleFontSize = Math.round(
     (scene.layoutStyle === 'callout-finale'
       ? isPortrait
@@ -526,9 +532,11 @@ const MotionSceneCard: React.FC<SceneLayerProps> = ({
       ? 44
       : isSquare
       ? 52
-      : 58) * scale
+      : 58) *
+      scale *
+      fontScale
   );
-  const subFontSize = Math.round((isPortrait ? 21 : 23) * scale);
+  const subFontSize = Math.round((isPortrait ? 21 : 23) * scale * fontScale);
 
   return (
     <AbsoluteFill
@@ -602,6 +610,16 @@ const MotionSceneCard: React.FC<SceneLayerProps> = ({
         }}
       />
 
+      {/* Layer 0.5: Dynamic Visual Effects (Spotlight / Particles / Light Sweep / HUD / Glitch / Confetti) */}
+      <SceneVisualEffectLayer
+        effect={scene.visualEffect || (sceneIndex === 0 ? 'spotlight' : 'particles')}
+        progress={progress}
+        localFrame={localFrame}
+        primary={primary}
+        accent={accent}
+        scale={scale}
+      />
+
       {/* Layer 1: Camera & 2.5D Perspective Stage */}
       <AbsoluteFill
         style={{
@@ -660,7 +678,80 @@ const MotionSceneCard: React.FC<SceneLayerProps> = ({
         </div>
 
         {/* Main Scene Body by Layout Style */}
-        {scene.layoutStyle === 'callout-finale' ? (
+        {scene.layoutStyle === 'cartoon-story' ? (
+          <div
+            style={{
+              flex: 1,
+              display: 'flex',
+              flexDirection: isPortrait ? 'column' : 'row',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: (isPortrait ? 18 : 34) * scale,
+              position: 'relative',
+            }}
+          >
+            <div style={{ flexShrink: 0, transform: `scale(${enterSpring})` }}>
+              <CartoonCharacterRig
+                character={
+                  scene.cartoonCharacter && scene.cartoonCharacter !== 'none'
+                    ? scene.cartoonCharacter
+                    : 'boy'
+                }
+                emotion={scene.voiceEmotion || 'happy'}
+                action={scene.cartoonAction || 'talking'}
+                localFrame={localFrame}
+                accent={accent}
+                primary={primary}
+                scale={scale * (isPortrait ? 0.95 : 1.05)}
+                isSpeaking={Boolean(scene.voiceoverText?.trim())}
+              />
+            </div>
+
+            <div
+              style={{
+                maxWidth: (isPortrait ? 600 : 540) * scale,
+                textAlign: isPortrait ? 'center' : 'left',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: isPortrait ? 'center' : 'flex-start',
+                gap: 12 * scale,
+              }}
+            >
+              <div
+                style={{
+                  padding: `${16 * scale}px ${22 * scale}px`,
+                  borderRadius: 22 * scale,
+                  backgroundColor: surface,
+                  border: `2px solid ${hexToRgba(accent, 0.55)}`,
+                  boxShadow: `0 ${14 * scale}px ${34 * scale}px rgba(0,0,0,0.38)`,
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: Math.round(titleFontSize * 0.85),
+                    fontWeight: 800,
+                    color: textColor,
+                    lineHeight: 1.2,
+                  }}
+                >
+                  {scene.title}
+                </div>
+                {scene.subtitle && (
+                  <div
+                    style={{
+                      marginTop: 8 * scale,
+                      fontSize: Math.round(subFontSize * 0.95),
+                      color: mutedText,
+                      lineHeight: 1.45,
+                    }}
+                  >
+                    {scene.subtitle}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : scene.layoutStyle === 'callout-finale' ? (
           <div
             style={{
               flex: 1,
@@ -1403,6 +1494,383 @@ const BottomProgressRail: React.FC<BottomProgressRailProps> = ({
   </div>
 );
 
+const CartoonCharacterRig: React.FC<{
+  character: MotionCartoonCharacter;
+  emotion: MotionVoiceEmotion;
+  action: MotionCartoonAction;
+  localFrame: number;
+  accent: string;
+  primary: string;
+  scale: number;
+  isSpeaking: boolean;
+}> = ({ character, emotion, action, localFrame, accent, primary, scale, isSpeaking }) => {
+  const effectiveEmotion = emotion === 'auto' ? 'happy' : emotion;
+  const bob =
+    action === 'celebrating'
+      ? Math.abs(Math.sin(localFrame * 0.22)) * -14
+      : action === 'walking'
+      ? Math.abs(Math.sin(localFrame * 0.25)) * -8
+      : Math.sin(localFrame * 0.1) * 4;
+  const walkX = action === 'walking' ? Math.sin(localFrame * 0.08) * 18 : 0;
+  const headTilt =
+    effectiveEmotion === 'confused'
+      ? 9 + Math.sin(localFrame * 0.08) * 3
+      : effectiveEmotion === 'angry'
+      ? Math.sin(localFrame * 0.9) * 1.5
+      : Math.sin(localFrame * 0.07) * 2;
+  const blink = localFrame % 72 >= 68;
+  const mouthOpen = isSpeaking ? 3 + Math.abs(Math.sin(localFrame * 0.45)) * 9 : 2;
+
+  const skin =
+    character === 'robot'
+      ? '#CBD5E1'
+      : character === 'girl'
+      ? '#FDE0C8'
+      : character === 'founder'
+      ? '#F3C6A5'
+      : '#F5CBA7';
+  const shirt =
+    character === 'robot'
+      ? '#334155'
+      : character === 'girl'
+      ? '#EC4899'
+      : character === 'founder'
+      ? '#1E293B'
+      : primary;
+  const hair =
+    character === 'robot'
+      ? accent
+      : character === 'girl'
+      ? '#1E1B4B'
+      : '#0F172A';
+
+  const size = Math.round(230 * scale);
+  const leftArmRot =
+    action === 'celebrating'
+      ? -135 + Math.sin(localFrame * 0.3) * 12
+      : action === 'thinking'
+      ? -95
+      : Math.sin(localFrame * 0.15) * 10;
+  const rightArmRot =
+    action === 'celebrating'
+      ? 135 - Math.sin(localFrame * 0.3) * 12
+      : action === 'pointing'
+      ? -75 + Math.sin(localFrame * 0.2) * 6
+      : -Math.sin(localFrame * 0.15) * 10;
+
+  return (
+    <div
+      style={{
+        width: size,
+        height: size,
+        transform: `translate(${walkX * scale}px, ${bob * scale}px)`,
+        position: 'relative',
+      }}
+    >
+      {/* Floating emotion badge */}
+      {effectiveEmotion === 'confused' && (
+        <div
+          style={{
+            position: 'absolute',
+            top: 4 * scale,
+            right: 18 * scale,
+            fontSize: 28 * scale,
+            fontWeight: 900,
+            color: '#FBBF24',
+            transform: `rotate(${Math.sin(localFrame * 0.15) * 10}deg)`,
+          }}
+        >
+          ?
+        </div>
+      )}
+      {effectiveEmotion === 'angry' && (
+        <div
+          style={{
+            position: 'absolute',
+            top: 6 * scale,
+            right: 20 * scale,
+            fontSize: 24 * scale,
+            fontWeight: 900,
+            color: '#F43F5E',
+          }}
+        >
+          💢
+        </div>
+      )}
+
+      <svg viewBox="0 0 200 220" width="100%" height="100%">
+        {/* Shadow */}
+        <ellipse cx="100" cy="206" rx="48" ry="10" fill="rgba(0,0,0,0.35)" />
+
+        {/* Torso */}
+        <rect x="64" y="122" width="72" height="72" rx="22" fill={shirt} />
+
+        {/* Left Arm */}
+        <g transform={`translate(64, 134) rotate(${leftArmRot})`}>
+          <rect x="-14" y="0" width="16" height="52" rx="8" fill={shirt} />
+          <circle cx="-6" cy="54" r="9" fill={skin} />
+        </g>
+
+        {/* Right Arm */}
+        <g transform={`translate(136, 134) rotate(${rightArmRot})`}>
+          <rect x="-2" y="0" width="16" height="52" rx="8" fill={shirt} />
+          <circle cx="6" cy="54" r="9" fill={skin} />
+        </g>
+
+        {/* Head */}
+        <g transform={`translate(100, 76) rotate(${headTilt})`}>
+          {/* Hair / Antenna */}
+          {character === 'robot' ? (
+            <>
+              <line x1="0" y1="-44" x2="0" y2="-62" stroke={accent} strokeWidth="5" />
+              <circle cx="0" cy="-65" r="7" fill={accent} />
+            </>
+          ) : (
+            <path
+              d={
+                character === 'girl'
+                  ? 'M -46 -6 C -48 -54, 48 -54, 46 -6 L 48 26 L -48 26 Z'
+                  : 'M -42 -12 C -42 -52, 42 -52, 42 -12 C 32 -28, -32 -28, -42 -12 Z'
+              }
+              fill={hair}
+            />
+          )}
+
+          {/* Face */}
+          <rect x="-40" y="-36" width="80" height="76" rx="34" fill={skin} />
+
+          {/* Eyebrows */}
+          {effectiveEmotion === 'angry' ? (
+            <>
+              <line x1="-26" y1="-16" x2="-8" y2="-8" stroke="#1E293B" strokeWidth="4.5" strokeLinecap="round" />
+              <line x1="26" y1="-16" x2="8" y2="-8" stroke="#1E293B" strokeWidth="4.5" strokeLinecap="round" />
+            </>
+          ) : effectiveEmotion === 'confused' ? (
+            <>
+              <path d="M -26 -14 Q -16 -24 -6 -14" fill="none" stroke="#1E293B" strokeWidth="4" strokeLinecap="round" />
+              <line x1="8" y1="-12" x2="26" y2="-12" stroke="#1E293B" strokeWidth="4" strokeLinecap="round" />
+            </>
+          ) : effectiveEmotion === 'sad' ? (
+            <>
+              <line x1="-26" y1="-10" x2="-8" y2="-16" stroke="#1E293B" strokeWidth="4" strokeLinecap="round" />
+              <line x1="26" y1="-10" x2="8" y2="-16" stroke="#1E293B" strokeWidth="4" strokeLinecap="round" />
+            </>
+          ) : (
+            <>
+              <path d="M -26 -14 Q -17 -20 -8 -14" fill="none" stroke="#1E293B" strokeWidth="3.5" strokeLinecap="round" />
+              <path d="M 8 -14 Q 17 -20 26 -14" fill="none" stroke="#1E293B" strokeWidth="3.5" strokeLinecap="round" />
+            </>
+          )}
+
+          {/* Eyes */}
+          {blink ? (
+            <>
+              <line x1="-22" y1="-2" x2="-10" y2="-2" stroke="#0F172A" strokeWidth="3.5" strokeLinecap="round" />
+              <line x1="10" y1="-2" x2="22" y2="-2" stroke="#0F172A" strokeWidth="3.5" strokeLinecap="round" />
+            </>
+          ) : (
+            <>
+              <circle cx="-16" cy="-2" r="6" fill="#0F172A" />
+              <circle cx="-14" cy="-4" r="2" fill="#FFFFFF" />
+              <circle cx="16" cy="-2" r="6" fill="#0F172A" />
+              <circle cx="18" cy="-4" r="2" fill="#FFFFFF" />
+            </>
+          )}
+
+          {/* Mouth (lip-sync + emotion) */}
+          {effectiveEmotion === 'angry' || effectiveEmotion === 'sad' ? (
+            <path
+              d={`M -14 22 Q 0 ${14 - mouthOpen * 0.4} 14 22`}
+              fill="none"
+              stroke="#0F172A"
+              strokeWidth="4"
+              strokeLinecap="round"
+            />
+          ) : effectiveEmotion === 'confused' ? (
+            <ellipse cx="4" cy="20" rx="6" ry={Math.max(3, mouthOpen * 0.55)} fill="#0F172A" />
+          ) : (
+            <path
+              d={`M -15 16 Q 0 ${22 + mouthOpen} 15 16 Z`}
+              fill="#7F1D1D"
+              stroke="#0F172A"
+              strokeWidth="2.5"
+            />
+          )}
+        </g>
+      </svg>
+    </div>
+  );
+};
+
+const SceneVisualEffectLayer: React.FC<{
+  effect: MotionVisualEffect;
+  progress: number;
+  localFrame: number;
+  primary: string;
+  accent: string;
+  scale: number;
+}> = ({ effect, progress, localFrame, primary, accent, scale }) => {
+  if (!effect || effect === 'none') return null;
+
+  if (effect === 'spotlight') {
+    const sway = Math.sin(progress * Math.PI * 2) * 4;
+    return (
+      <AbsoluteFill style={{ pointerEvents: 'none', overflow: 'hidden' }}>
+        <div
+          style={{
+            position: 'absolute',
+            top: '-10%',
+            left: '50%',
+            width: '78%',
+            height: '115%',
+            transform: `translateX(-50%) skewX(${sway}deg)`,
+            background: `linear-gradient(180deg, ${hexToRgba(primary, 0.28)} 0%, ${hexToRgba(
+              accent,
+              0.08
+            )} 55%, transparent 92%)`,
+            clipPath: 'polygon(36% 0%, 64% 0%, 100% 100%, 0% 100%)',
+            filter: `blur(${16 * scale}px)`,
+          }}
+        />
+      </AbsoluteFill>
+    );
+  }
+
+  if (effect === 'light-sweep') {
+    const sweepX = -45 + progress * 190;
+    return (
+      <AbsoluteFill style={{ pointerEvents: 'none', overflow: 'hidden' }}>
+        <div
+          style={{
+            position: 'absolute',
+            top: '-25%',
+            left: `${sweepX}%`,
+            width: '28%',
+            height: '150%',
+            transform: 'rotate(22deg)',
+            background: `linear-gradient(90deg, transparent 0%, ${hexToRgba(
+              '#FFFFFF',
+              0.16
+            )} 50%, transparent 100%)`,
+            filter: `blur(${10 * scale}px)`,
+          }}
+        />
+      </AbsoluteFill>
+    );
+  }
+
+  if (effect === 'grid-pulse') {
+    const pulseRadius = 120 + ((localFrame * 5) % 420);
+    const pulseOpacity = Math.max(0, 1 - pulseRadius / 540) * 0.4;
+    return (
+      <AbsoluteFill
+        style={{
+          pointerEvents: 'none',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <div
+          style={{
+            width: pulseRadius * scale,
+            height: pulseRadius * scale,
+            borderRadius: '50%',
+            border: `2px solid ${hexToRgba(accent, pulseOpacity)}`,
+            boxShadow: `0 0 ${18 * scale}px ${hexToRgba(primary, pulseOpacity * 0.7)}`,
+          }}
+        />
+      </AbsoluteFill>
+    );
+  }
+
+  if (effect === 'glitch-rgb') {
+    const burst = localFrame % 28 < 4;
+    if (!burst) return null;
+    const offset = ((localFrame % 3) - 1) * 8 * scale;
+    return (
+      <AbsoluteFill style={{ pointerEvents: 'none' }}>
+        <div
+          style={{
+            position: 'absolute',
+            top: `${22 + (localFrame * 13) % 55}%`,
+            left: 0,
+            right: 0,
+            height: 6 * scale,
+            backgroundColor: hexToRgba(accent, 0.35),
+            transform: `translateX(${offset}px)`,
+          }}
+        />
+        <div
+          style={{
+            position: 'absolute',
+            top: `${48 + (localFrame * 7) % 35}%`,
+            left: 0,
+            right: 0,
+            height: 3 * scale,
+            backgroundColor: hexToRgba(primary, 0.4),
+            transform: `translateX(${-offset}px)`,
+          }}
+        />
+      </AbsoluteFill>
+    );
+  }
+
+  if (effect === 'confetti') {
+    return (
+      <AbsoluteFill style={{ pointerEvents: 'none', overflow: 'hidden' }}>
+        {Array.from({ length: 14 }).map((_, idx) => {
+          const x = (idx * 7.3 + 5) % 94;
+          const y = ((idx * 17 + localFrame * (1.2 + (idx % 3) * 0.5)) % 110) - 10;
+          const rot = localFrame * (idx % 2 === 0 ? 4 : -4) + idx * 25;
+          const color = idx % 2 === 0 ? accent : primary;
+          return (
+            <div
+              key={idx}
+              style={{
+                position: 'absolute',
+                left: `${x}%`,
+                top: `${y}%`,
+                width: (idx % 3 === 0 ? 10 : 7) * scale,
+                height: (idx % 2 === 0 ? 10 : 5) * scale,
+                borderRadius: idx % 3 === 0 ? '50%' : 2,
+                backgroundColor: hexToRgba(color, 0.65),
+                transform: `rotate(${rot}deg)`,
+              }}
+            />
+          );
+        })}
+      </AbsoluteFill>
+    );
+  }
+
+  // Default: 'particles'
+  return (
+    <AbsoluteFill style={{ pointerEvents: 'none', overflow: 'hidden' }}>
+      {Array.from({ length: 12 }).map((_, idx) => {
+        const x = (idx * 8.7 + Math.sin(progress * Math.PI + idx) * 4) % 96;
+        const y = (idx * 13.1 - progress * 22 + 100) % 96;
+        const size = (4 + (idx % 4) * 3) * scale;
+        return (
+          <div
+            key={idx}
+            style={{
+              position: 'absolute',
+              left: `${x}%`,
+              top: `${y}%`,
+              width: size,
+              height: size,
+              borderRadius: '50%',
+              backgroundColor: hexToRgba(idx % 2 === 0 ? primary : accent, 0.42),
+              boxShadow: `0 0 ${size * 1.6}px ${hexToRgba(primary, 0.35)}`,
+            }}
+          />
+        );
+      })}
+    </AbsoluteFill>
+  );
+};
+
 export const RemotionMotionComposition: React.FC<RemotionMotionCompositionProps> = ({
   storyboard,
   referenceImages = [],
@@ -1460,9 +1928,62 @@ export const RemotionMotionComposition: React.FC<RemotionMotionCompositionProps>
               seg.scene.audioDataUrl.startsWith('data:audio/') && (
                 <Audio src={seg.scene.audioDataUrl} />
               )}
+            {!muted &&
+              (() => {
+                const sfx = seg.scene.sfxStyle ?? (seg.index === 0 ? 'impact' : 'whoosh');
+                const sfxUrl = generateSynthSfxDataUrl(sfx);
+                return sfxUrl ? <Audio src={sfxUrl} volume={0.4} /> : null;
+              })()}
           </Sequence>
         );
       })}
+      {/* Global Background Music */}
+      {!muted &&
+        typeof storyboard.bgMusicDataUrl === 'string' &&
+        storyboard.bgMusicDataUrl.startsWith('data:audio/') && (
+          <Audio
+            src={storyboard.bgMusicDataUrl}
+            loop
+            volume={Math.max(0, Math.min(1, Number(storyboard.bgMusicVolume ?? 0.22)))}
+          />
+        )}
+
+      {/* Global Brand Logo Watermark */}
+      {typeof storyboard.brandLogoUrl === 'string' && storyboard.brandLogoUrl.trim() && (
+        <div
+          style={{
+            position: 'absolute',
+            zIndex: 40,
+            ...(storyboard.brandLogoPosition === 'top-right'
+              ? { top: 28, right: 32 }
+              : storyboard.brandLogoPosition === 'bottom-left'
+              ? { bottom: 28, left: 32 }
+              : storyboard.brandLogoPosition === 'bottom-right'
+              ? { bottom: 28, right: 32 }
+              : { top: 28, left: 32 }),
+            pointerEvents: 'none',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '6px 10px',
+            borderRadius: 12,
+            backgroundColor: 'rgba(0,0,0,0.28)',
+            backdropFilter: 'blur(8px)',
+            border: '1px solid rgba(255,255,255,0.14)',
+          }}
+        >
+          <img
+            src={storyboard.brandLogoUrl}
+            alt="Brand logo"
+            style={{
+              maxHeight: 36,
+              maxWidth: 120,
+              objectFit: 'contain',
+              borderRadius: 6,
+            }}
+          />
+        </div>
+      )}
     </AbsoluteFill>
   );
 };
