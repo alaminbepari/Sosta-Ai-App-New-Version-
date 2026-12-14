@@ -237,7 +237,7 @@ export const RemotionVideoCard: React.FC<RemotionVideoCardProps> = ({
           {modelUsed && (
             <>
               <span>·</span>
-              <span className="text-[#0D0D0D] dark:text-neutral-300">{modelUsed}</span>
+              <span className="text-[#0D0D0D] dark:text-neutral-300 font-medium">Duo AI</span>
             </>
           )}
         </div>

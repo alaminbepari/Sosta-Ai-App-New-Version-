@@ -1791,7 +1791,7 @@ export function UserWorkspace({
   );
 
   // Clean unified header for secondary views (Images, Videos, Library, Explore, Plans, Settings)
-  const secondaryHeader = (title: string) => (
+  const secondaryHeader = (title: string, onNewAction?: () => void) => (
     <div className="shrink-0 h-[54px] sm:h-[56px] px-3 sm:px-5 border-b border-[#EBEBEB] dark:border-[#2E2E2E] bg-white dark:bg-[#212121] flex items-center justify-between gap-3">
       <div className="flex items-center gap-2.5 min-w-0">
         <button
@@ -1847,7 +1847,7 @@ export function UserWorkspace({
       ) : (
         <button
           type="button"
-          onClick={() => handleNewChat('chat')}
+          onClick={() => (onNewAction ? onNewAction() : handleNewChat('chat'))}
           aria-label="New chat"
           title="New chat"
           className="w-9 h-9 rounded-full bg-white dark:bg-[#2B2B2B] border border-black/[0.06] dark:border-white/[0.08] shadow-[0_1px_6px_rgba(0,0,0,0.08)] inline-flex items-center justify-center text-[#0D0D0D] dark:text-[#ECECEC] hover:bg-[#F7F7F7] dark:hover:bg-[#353535] active:scale-95 transition-all shrink-0"
@@ -2019,7 +2019,9 @@ export function UserWorkspace({
               activePane={activePane}
               shouldAnimateInitial={hasSwitchedPane}
             >
-              {secondaryHeader('AI Motion Video Studio')}
+              {secondaryHeader('AI Motion Video Studio', () =>
+                window.dispatchEvent(new CustomEvent('new-motion-chat'))
+              )}
               <div className="flex-1 min-h-0">
                 <Suspense fallback={LazyViewFallback}>
                   <MotionVideoStudio

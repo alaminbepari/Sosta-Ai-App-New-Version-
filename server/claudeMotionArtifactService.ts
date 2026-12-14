@@ -220,9 +220,13 @@ function extractHtmlDocument(raw: string): string | null {
   const htmlIdx = text.search(/<html[\s>]/i);
   const startIdx = docIdx !== -1 ? docIdx : htmlIdx;
   if (startIdx === -1) return null;
-  const endIdx = text.lastIndexOf('</html>');
-  const extracted = endIdx !== -1 ? text.slice(startIdx, endIdx + 7) : text.slice(startIdx);
-  if (extracted.length < 250) return null;
+  const endIdx = text.search(/<\/html\s*>/i);
+  if (endIdx === -1) return null;
+  const extracted = text.slice(startIdx, endIdx + 7);
+  if (extracted.length < 250 || !/<\/body\s*>/i.test(extracted)) return null;
+  const openScripts = (extracted.match(/<script\b/gi) || []).length;
+  const closeScripts = (extracted.match(/<\/script\s*>/gi) || []).length;
+  if (openScripts !== closeScripts) return null;
   return extracted;
 }
 

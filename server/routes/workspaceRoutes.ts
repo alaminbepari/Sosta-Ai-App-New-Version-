@@ -4945,29 +4945,79 @@ function checkMotionVideoAccess(
   return true;
 }
 
+function stripProviderLabelFromModelName(name: string): string {
+  return (name || '')
+    .replace(/\s*\([^)]*(?:freemodel|openrouter|openai|anthropic|google|gemini|deepseek|xai|groq|mistral|together)[^)]*\)\s*$/i, '')
+    .replace(/^(?:openrouter|freemodel|openai|anthropic|google|deepseek|xai|groq|mistral|together)\s*[·:|/-]\s*/i, '')
+    .trim();
+}
+
 workspaceRouter.get('/motion-video/config', requireAuth, (req, res) => {
   const cfg = getMotionVideoConfig();
   const isAdmin = req.authUser?.role === 'admin';
   const planSlug = resolveUserPlanSlug(req.authUser!.id).toLowerCase();
   const planAllowed = isPlanAllowedForMotionVideo(planSlug, cfg.allowedPlanSlugs, isAdmin);
-  let scriptModelName = 'Auto (GPT)';
-  let storyboardModelName = 'Auto (Claude)';
-  let renderCodeModelName = 'Auto (Claude)';
+  let scriptModelName = 'Duo AI';
+  let storyboardModelName = 'Duo AI';
+  let renderCodeModelName = 'Duo AI';
+  const adminModels: Array<{ id: string; name: string }> = [];
+  const seenAdminModelIds = new Set<string>();
+  const seenAdminModelNames = new Set<string>();
+
+  const pushAdminModel = (id: string, rawName: string) => {
+    const cleanName = stripProviderLabelFromModelName(rawName);
+    if (!cleanName) return;
+    const normName = cleanName.toLowerCase();
+    if (seenAdminModelIds.has(id) || seenAdminModelNames.has(normName)) return;
+    seenAdminModelIds.add(id);
+    seenAdminModelNames.add(normName);
+    adminModels.push({ id, name: cleanName });
+  };
+
+  // First honor explicit Admin Panel model selections (storyboard / renderCode / script)
+  const explicitIds = [cfg.storyboardModelId, cfg.renderCodeModelId, cfg.scriptModelId].filter(
+    (id): id is string => Boolean(id && id !== 'auto')
+  );
+  if (explicitIds.length > 0) {
+    for (const modelId of explicitIds) {
+      const row = db
+        .prepare('SELECT id, display_name, model_key FROM ai_models WHERE id = ? LIMIT 1')
+        .get(modelId) as { id: string; display_name: string; model_key: string } | undefined;
+      if (row) {
+        pushAdminModel(row.id, row.display_name || row.model_key);
+      }
+    }
+  }
+
   try {
-    scriptModelName = resolveMotionModelForStage('script').displayName;
+    const resolvedScript = resolveMotionModelForStage('script');
+    scriptModelName = stripProviderLabelFromModelName(resolvedScript.displayName) || 'Duo AI';
+    if (adminModels.length === 0) {
+      pushAdminModel(resolvedScript.id, resolvedScript.displayName);
+    }
   } catch {
     // Keep default label
   }
   try {
-    storyboardModelName = resolveMotionModelForStage('storyboard').displayName;
+    const resolvedStoryboard = resolveMotionModelForStage('storyboard');
+    storyboardModelName = stripProviderLabelFromModelName(resolvedStoryboard.displayName) || 'Duo AI';
+    if (explicitIds.length === 0) {
+      pushAdminModel(resolvedStoryboard.id, resolvedStoryboard.displayName);
+    }
   } catch {
     // Keep default label
   }
   try {
-    renderCodeModelName = resolveMotionModelForStage('renderCode').displayName;
+    const resolvedRender = resolveMotionModelForStage('renderCode');
+    renderCodeModelName = stripProviderLabelFromModelName(resolvedRender.displayName) || 'Duo AI';
   } catch {
     // Keep default label
   }
+
+  if (adminModels.length === 0) {
+    adminModels.push({ id: 'auto', name: 'Duo AI' });
+  }
+
   res.json({
     enabled: isAdmin ? true : cfg.enabled,
     planAllowed,
@@ -4985,6 +5035,7 @@ workspaceRouter.get('/motion-video/config', requireAuth, (req, res) => {
     defaultVoiceName: cfg.defaultVoiceName,
     storyboardModelName,
     renderCodeModelName,
+    adminModels,
   });
 });
 

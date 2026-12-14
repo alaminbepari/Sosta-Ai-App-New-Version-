@@ -262,16 +262,10 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px] text-[#6B6B6B] dark:text-neutral-400">
-            {artifact.gptModelUsed && (
-              <span className="px-1.5 py-0.5 rounded bg-[#F3F3F3] dark:bg-[#2a2a2a]">
-                Script: {artifact.gptModelUsed}
-              </span>
-            )}
-            {artifact.claudeModelUsed && (
-              <span className="px-1.5 py-0.5 rounded bg-[#F3F3F3] dark:bg-[#2a2a2a]">
-                Motion: {artifact.claudeModelUsed}
-              </span>
-            )}
+            <span className="px-1.5 py-0.5 rounded bg-[#F3F3F3] dark:bg-[#2a2a2a] font-medium text-[#0D0D0D] dark:text-neutral-200">
+              Duo AI
+            </span>
+            <span>·</span>
             <span>{Math.round(duration)}s</span>
           </div>
         </div>

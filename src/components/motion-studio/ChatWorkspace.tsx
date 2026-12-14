@@ -1,40 +1,36 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft,
   Check,
   ChevronDown,
-  Clapperboard,
   Cpu,
-  History,
-  Link2,
   Loader2,
   Mic,
-  Plus,
   Sparkles,
-  Trash2,
   Video,
-  X,
 } from 'lucide-react';
 import type {
   ClaudeMotionArtifact,
   ClaudeMotionDirectorPlan,
-  ClaudeMotionStyle,
 } from '../../../shared/claudeMotionArtifact';
 import type {
   FacetalkAnimationPlan,
   FacetalkAspectRatio,
-  FacetalkVideoType,
 } from '../../../shared/facetalk';
 import type { MotionVoiceName } from '../../../shared/motionVideo';
-import type { AIModelRecord } from '../../../shared/types';
 import { useAppVoiceEngine } from '../../hooks/useAppVoiceEngine';
 import { api } from '../../lib/api';
 import { ClaudeMotionPlayer } from './ClaudeMotionPlayer';
 import { RemotionVideoCard } from './RemotionVideoCard';
 import { VoiceCard } from './VoiceCard';
 
+export interface AdminMotionModelOption {
+  id: string;
+  name: string;
+}
+
 export interface ChatWorkspaceProps {
   onBack?: () => void;
+  adminModels?: AdminMotionModelOption[];
 }
 
 type ChatItem =
@@ -83,31 +79,21 @@ const EXAMPLE_PROMPTS = [
   'Create an energetic 2D cartoon promo explaining how smart automation saves 10 hours a week',
 ];
 
-function getProviderLabel(model: AIModelRecord): string {
-  if (model.providerName?.trim()) return model.providerName.trim();
-  const slug = (model.providerSlug || 'other').toLowerCase();
-  if (slug === 'anthropic') return 'Anthropic';
-  if (slug === 'google' || slug === 'gemini') return 'Google';
-  if (slug === 'openai') return 'OpenAI';
-  if (slug === 'openrouter') return 'OpenRouter';
-  if (slug === 'freemodel') return 'FreeModel';
-  return slug.charAt(0).toUpperCase() + slug.slice(1);
-}
-
-export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ onBack }) => {
+export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ adminModels }) => {
   const { generateVoice, isGenerating: voiceLoading } = useAppVoiceEngine();
   const [inputText, setInputText] = useState('');
 
-  // 2-Tier Provider (top) + Model (below) synced from /api/models
-  const [appModels, setAppModels] = useState<AIModelRecord[]>([]);
-  const [selectedModelId, setSelectedModelId] = useState<string>('auto');
-  const [selectedProvider, setSelectedProvider] = useState<string>('All');
+  // Admin-configured Motion Video model(s) only (clean model name, no provider prefix)
+  const resolvedAdminModels = useMemo<AdminMotionModelOption[]>(
+    () => (adminModels && adminModels.length > 0 ? adminModels : [{ id: 'auto', name: 'Duo AI' }]),
+    [adminModels]
+  );
+  const [selectedModelId, setSelectedModelId] = useState<string>(
+    () => resolvedAdminModels[0]?.id || 'auto'
+  );
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
 
   const [aspectRatio, setAspectRatio] = useState<FacetalkAspectRatio>('9:16');
-  const [videoType, setVideoType] = useState<FacetalkVideoType>('auto');
-  const [referenceUrl, setReferenceUrl] = useState('');
-  const [showRefInput, setShowRefInput] = useState(false);
 
   const [sessions, setSessions] = useState<MotionChatSession[]>(() => {
     try {
@@ -217,67 +203,45 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ onBack }) => {
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
 
+  // Keep selectedModelId locked to Admin Panel configured model(s)
   useEffect(() => {
-    let cancelled = false;
-    api
-      .getModels()
-      .then((res) => {
-        if (cancelled) return;
-        const enabled = (res.models || []).filter(
-          (m) => !Array.isArray(m.capabilities) || m.capabilities.includes('chat')
-        );
-        setAppModels(enabled);
-        const preferred =
-          enabled.find((m) => m.providerConfigured && /claude/i.test(m.displayName || m.modelKey)) ||
-          enabled.find((m) => m.providerConfigured && /gemini/i.test(m.displayName || m.modelKey)) ||
-          enabled.find((m) => m.providerConfigured);
-        if (preferred) {
-          setSelectedModelId(preferred.id);
-          setSelectedProvider(getProviderLabel(preferred));
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const providers = useMemo(() => {
-    const set = new Set<string>();
-    for (const m of appModels) set.add(getProviderLabel(m));
-    return ['All', ...Array.from(set)];
-  }, [appModels]);
-
-  const filteredModels = useMemo(() => {
-    if (selectedProvider === 'All') return appModels;
-    return appModels.filter((m) => getProviderLabel(m) === selectedProvider);
-  }, [appModels, selectedProvider]);
+    if (!resolvedAdminModels.some((m) => m.id === selectedModelId)) {
+      setSelectedModelId(resolvedAdminModels[0]?.id || 'auto');
+    }
+  }, [resolvedAdminModels, selectedModelId]);
 
   const activeModelLabel = useMemo(() => {
-    if (selectedModelId === 'auto') return 'Auto (Admin Config)';
-    const found = appModels.find((m) => m.id === selectedModelId);
-    if (!found) return 'Auto (Admin Config)';
-    return `${getProviderLabel(found)} · ${found.displayName || found.modelKey}`;
-  }, [appModels, selectedModelId]);
+    const found =
+      resolvedAdminModels.find((m) => m.id === selectedModelId) || resolvedAdminModels[0];
+    return found?.name || 'Duo AI';
+  }, [resolvedAdminModels, selectedModelId]);
+
+  // Listen for main top bar "New chat" action when in AI Motion Video Studio
+  useEffect(() => {
+    const onNewMotionChat = () => {
+      setSessions((prev) => {
+        const active = prev.find((s) => s.id === activeSessionId) || prev[0];
+        if (!active || active.messages.length === 0) return prev;
+        const newSess: MotionChatSession = {
+          id: `sess-${Date.now()}`,
+          title: 'New Motion Chat',
+          updatedAt: Date.now(),
+          messages: [],
+        };
+        setActiveSessionId(newSess.id);
+        return [newSess, ...prev.filter((s) => s.messages.length > 0)];
+      });
+      setErrorMsg(null);
+      setStatusStep(null);
+    };
+    window.addEventListener('new-motion-chat', onNewMotionChat);
+    return () => window.removeEventListener('new-motion-chat', onNewMotionChat);
+  }, [activeSessionId]);
 
   const scrollToBottom = () => {
     setTimeout(() => {
       bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
     }, 60);
-  };
-
-  const handleNewChat = () => {
-    if (messages.length === 0) return;
-    const newSess: MotionChatSession = {
-      id: `sess-${Date.now()}`,
-      title: 'New Motion Chat',
-      updatedAt: Date.now(),
-      messages: [],
-    };
-    setSessions((prev) => [newSess, ...prev.filter((s) => s.messages.length > 0)]);
-    setActiveSessionId(newSess.id);
-    setErrorMsg(null);
-    setStatusStep(null);
   };
 
   const handleGenerateVoice = async () => {
@@ -291,21 +255,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ onBack }) => {
     scrollToBottom();
 
     try {
-      const refUrl = referenceUrl.trim() || undefined;
-      if (refUrl) {
-        setStatusStep('1/3 · Checking reference video & trending style...');
-        await api.analyzeMotionReference(refUrl).catch(() => null);
-      }
-
-      setStatusStep(refUrl ? '2/3 · Writing voiceover script with AI...' : 'Writing voiceover script with AI...');
+      setStatusStep('Writing voiceover script with Duo AI...');
       const scriptRes = await api.writeMotionVoiceoverScript({
         prompt,
         modelId: selectedModelId,
-        referenceUrl: refUrl,
-        videoType,
+        videoType: 'auto',
       });
 
-      setStatusStep(refUrl ? '3/3 · Synthesizing human-like voice...' : 'Synthesizing human-like voice...');
+      setStatusStep('Synthesizing human-like voice...');
       const voiceRes = await generateVoice(scriptRes.voiceoverScript, 'Kore');
 
       const voiceMsg: ChatItem = {
@@ -363,21 +320,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ onBack }) => {
     setCreatingVideoId(voiceCardId);
     setErrorMsg(null);
     try {
-      setStatusStep('Claude is coding custom SVG & motion graphics...');
-      const styleMap: Record<FacetalkVideoType, ClaudeMotionStyle> = {
-        auto: 'auto',
-        '3d-motion': '3d-motion',
-        cartoon: '2d-cartoon',
-        infographic: 'infographic',
-        'motion-promo': 'kinetic-explainer',
-      };
+      setStatusStep('Duo AI is creating custom motion graphics...');
       const res = await api.generateClaudeMotionArtifact({
         script: card.script,
         durationInSeconds: card.durationInSeconds,
         aspectRatio,
-        style: styleMap[videoType] || 'auto',
+        style: 'auto',
         modelId: selectedModelId,
-        referenceUrl: referenceUrl.trim() || undefined,
       });
       setMessages((prev) => [
         ...prev,
@@ -391,7 +340,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ onBack }) => {
       ]);
       scrollToBottom();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to create Claude motion video.');
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to create motion video.');
     } finally {
       setStatusStep(null);
       setCreatingVideoId(null);
@@ -417,22 +366,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ onBack }) => {
           ? `${prompt}\n(Context: This is video #${prevClaudeVideos.length + 1} in the same chat after "${lastVideo.artifact.title}".)`
           : prompt;
 
-      const styleMap: Record<FacetalkVideoType, ClaudeMotionStyle> = {
-        auto: 'auto',
-        '3d-motion': '3d-motion',
-        cartoon: '2d-cartoon',
-        infographic: 'infographic',
-        'motion-promo': 'kinetic-explainer',
-      };
-      const claudeStyle = styleMap[videoType] || 'auto';
-      const refUrl = referenceUrl.trim() || undefined;
-
-      setStatusStep('1/3 · GPT is writing script & directing scenes...');
+      setStatusStep('1/3 · Duo AI is writing script & directing scenes...');
       const gptOut = await api.planClaudeMotionWithGPT({
         prompt: continuityPrompt,
         aspectRatio,
-        style: claudeStyle,
-        referenceUrl: refUrl,
+        style: 'auto',
         modelId: selectedModelId,
       });
       const directorPlan: ClaudeMotionDirectorPlan = gptOut.plan;
@@ -463,14 +401,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ onBack }) => {
         }
       }
 
-      setStatusStep('3/3 · Claude is coding custom SVG & motion video...');
+      setStatusStep('3/3 · Duo AI is rendering custom motion video...');
       const claudeOut = await api.generateClaudeMotionArtifact({
         script: finalScript,
         durationInSeconds,
         aspectRatio,
-        style: claudeStyle,
+        style: 'auto',
         directorPlan,
-        referenceUrl: refUrl,
         modelId: selectedModelId,
       });
 
@@ -499,40 +436,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ onBack }) => {
 
   return (
     <div className="h-full min-h-0 flex flex-col bg-white dark:bg-[#171717] text-[#0D0D0D] dark:text-neutral-100">
-      {/* Minimal Top Header */}
-      <header className="shrink-0 border-b border-[#E5E5E5] dark:border-[#2e2e2e] bg-white/95 dark:bg-[#171717]/95 backdrop-blur px-4 py-3">
-        <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            {onBack && (
-              <button
-                type="button"
-                onClick={onBack}
-                className="p-1.5 rounded-lg hover:bg-[#F3F3F3] dark:hover:bg-[#212121] text-[#5C5C5C] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-white transition"
-                title="Back"
-              >
-                <ArrowLeft className="w-4 h-4" />
-              </button>
-            )}
-            <div className="flex items-center gap-2">
-              <Clapperboard className="w-4 h-4 text-amber-500" />
-              <h1 className="text-sm font-semibold tracking-tight">AI Motion Studio</h1>
-            </div>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#FAFAFA] dark:bg-[#212121] border border-[#E5E5E5] dark:border-[#2e2e2e] text-[#6B6B6B] dark:text-neutral-400">
-              Claude + GPT Engine
-            </span>
-          </div>
-
-          <button
-            type="button"
-            onClick={handleNewChat}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-neutral-950 text-[11px] font-semibold transition"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>New Chat</span>
-          </button>
-        </div>
-      </header>
-
       {/* Centered Single-Screen Chat Stream */}
       <main className="flex-1 overflow-y-auto px-4 py-6">
         <div className="max-w-3xl mx-auto space-y-5">
@@ -688,103 +591,48 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ onBack }) => {
             className="w-full bg-transparent text-sm text-[#0D0D0D] dark:text-neutral-100 placeholder:text-[#8E8E93] dark:placeholder:text-neutral-500 outline-none resize-none"
           />
 
-          {showRefInput && (
-            <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e]">
-              <Link2 className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-              <input
-                type="url"
-                value={referenceUrl}
-                onChange={(e) => setReferenceUrl(e.target.value)}
-                placeholder="Paste reference video link (YouTube, web, etc.)..."
-                className="flex-1 bg-transparent text-xs text-[#0D0D0D] dark:text-neutral-100 placeholder:text-[#8E8E93] outline-none"
-              />
-              {referenceUrl && (
-                <button
-                  type="button"
-                  onClick={() => setReferenceUrl('')}
-                  className="text-[#8E8E93] hover:text-rose-500"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-          )}
-
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#E5E5E5] dark:border-[#2e2e2e]">
-            {/* 2-Tier Chat-Style Provider (Top) + Model (Below) Switcher & Aspect Ratio */}
+            {/* Admin-Selected Model Name Only + Aspect Ratio */}
             <div className="flex flex-wrap items-center gap-1.5 relative" ref={pickerRef}>
-              <button
-                type="button"
-                onClick={() => setModelPickerOpen((o) => !o)}
-                className="inline-flex items-center gap-1.5 max-w-[215px] rounded-lg bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] px-2.5 py-1.5 text-[11px] font-medium text-[#0D0D0D] dark:text-neutral-200 hover:border-amber-500/50 transition"
-              >
-                <Cpu className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                <span className="truncate">{activeModelLabel}</span>
-                <ChevronDown className="w-3 h-3 text-[#8E8E93] shrink-0" />
-              </button>
+              {resolvedAdminModels.length > 1 ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setModelPickerOpen((o) => !o)}
+                    className="inline-flex items-center gap-1.5 max-w-[215px] rounded-lg bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] px-2.5 py-1.5 text-[11px] font-medium text-[#0D0D0D] dark:text-neutral-200 hover:border-amber-500/50 transition"
+                  >
+                    <Cpu className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span className="truncate">{activeModelLabel}</span>
+                    <ChevronDown className="w-3 h-3 text-[#8E8E93] shrink-0" />
+                  </button>
 
-              {modelPickerOpen && (
-                <div className="absolute bottom-10 left-0 z-50 w-72 sm:w-80 rounded-2xl bg-white dark:bg-[#212121] border border-[#E5E5E5] dark:border-[#2e2e2e] shadow-2xl overflow-hidden">
-                  {/* Top Row: Providers */}
-                  <div className="p-2 border-b border-[#E5E5E5] dark:border-[#2e2e2e] bg-[#FAFAFA] dark:bg-[#171717] flex gap-1 overflow-x-auto">
-                    {providers.map((prov) => (
-                      <button
-                        key={prov}
-                        type="button"
-                        onClick={() => setSelectedProvider(prov)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap transition ${
-                          selectedProvider === prov
-                            ? 'bg-amber-500 text-neutral-950 font-semibold'
-                            : 'text-[#5C5C5C] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-white'
-                        }`}
-                      >
-                        {prov}
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* Below: Models List */}
-                  <div className="max-h-56 overflow-y-auto p-1.5 space-y-0.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedModelId('auto');
-                        setModelPickerOpen(false);
-                      }}
-                      className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-left transition ${
-                        selectedModelId === 'auto'
-                          ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 font-semibold'
-                          : 'hover:bg-[#F3F3F3] dark:hover:bg-[#2a2a2a] text-[#0D0D0D] dark:text-neutral-200'
-                      }`}
-                    >
-                      <span>Auto (Admin Motion Config)</span>
-                      {selectedModelId === 'auto' && <Check className="w-3.5 h-3.5" />}
-                    </button>
-
-                    {filteredModels.map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => {
-                          setSelectedModelId(m.id);
-                          setModelPickerOpen(false);
-                        }}
-                        className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-left transition ${
-                          selectedModelId === m.id
-                            ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 font-semibold'
-                            : 'hover:bg-[#F3F3F3] dark:hover:bg-[#2a2a2a] text-[#0D0D0D] dark:text-neutral-200'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate">{m.displayName || m.modelKey}</div>
-                          <div className="text-[10px] text-[#8E8E93] dark:text-neutral-500 truncate">
-                            {getProviderLabel(m)}
-                          </div>
-                        </div>
-                        {selectedModelId === m.id && <Check className="w-3.5 h-3.5 shrink-0" />}
-                      </button>
-                    ))}
-                  </div>
+                  {modelPickerOpen && (
+                    <div className="absolute bottom-10 left-0 z-50 w-56 rounded-2xl bg-white dark:bg-[#212121] border border-[#E5E5E5] dark:border-[#2e2e2e] shadow-2xl overflow-hidden p-1.5 space-y-0.5">
+                      {resolvedAdminModels.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedModelId(m.id);
+                            setModelPickerOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-left transition ${
+                            selectedModelId === m.id
+                              ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 font-semibold'
+                              : 'hover:bg-[#F3F3F3] dark:hover:bg-[#2a2a2a] text-[#0D0D0D] dark:text-neutral-200'
+                          }`}
+                        >
+                          <span className="truncate">{m.name}</span>
+                          {selectedModelId === m.id && <Check className="w-3.5 h-3.5 shrink-0" />}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="inline-flex items-center gap-1.5 max-w-[215px] rounded-lg bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] px-2.5 py-1.5 text-[11px] font-medium text-[#0D0D0D] dark:text-neutral-200">
+                  <Cpu className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  <span className="truncate">{activeModelLabel}</span>
                 </div>
               )}
 
@@ -804,32 +652,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({ onBack }) => {
                   </button>
                 ))}
               </div>
-
-              <select
-                value={videoType}
-                onChange={(e) => setVideoType(e.target.value as FacetalkVideoType)}
-                aria-label="Video Style"
-                className="rounded-lg bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] px-2 py-1.5 text-[11px] font-medium text-[#0D0D0D] dark:text-neutral-200 outline-none"
-              >
-                <option value="auto">Style: Auto</option>
-                <option value="3d-motion">3D Motion (WebGL + CSS3D)</option>
-                <option value="cartoon">2D Cartoon</option>
-                <option value="infographic">Infographic</option>
-                <option value="motion-promo">Motion Promo</option>
-              </select>
-
-              <button
-                type="button"
-                onClick={() => setShowRefInput((s) => !s)}
-                className={`p-1.5 rounded-lg border transition ${
-                  showRefInput || referenceUrl
-                    ? 'bg-amber-500/15 border-amber-500/50 text-amber-600 dark:text-amber-400'
-                    : 'bg-white dark:bg-[#171717] border-[#E5E5E5] dark:border-[#2e2e2e] text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-white'
-                }`}
-                title="Add Reference Video Link"
-              >
-                <Link2 className="w-3.5 h-3.5" />
-              </button>
             </div>
 
             {/* Two Simple Action Buttons */}

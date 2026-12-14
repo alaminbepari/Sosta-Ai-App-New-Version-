@@ -17,6 +17,7 @@ export function MotionVideoStudio({
   const [configLoading, setConfigLoading] = useState(true);
   const [studioEnabled, setStudioEnabled] = useState(true);
   const [planAllowed, setPlanAllowed] = useState(initialAllowed);
+  const [adminModels, setAdminModels] = useState<Array<{ id: string; name: string }>>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -27,6 +28,9 @@ export function MotionVideoStudio({
         if (cancelled) return;
         setStudioEnabled(cfg.enabled);
         setPlanAllowed(cfg.planAllowed !== false);
+        if (Array.isArray(cfg.adminModels) && cfg.adminModels.length > 0) {
+          setAdminModels(cfg.adminModels);
+        }
       })
       .catch(() => {})
       .finally(() => {
@@ -59,7 +63,7 @@ export function MotionVideoStudio({
           <p className="text-xs text-[#6B6B6B] dark:text-neutral-400 leading-relaxed">
             {!studioEnabled
               ? 'An administrator has temporarily disabled AI Motion Studio.'
-              : 'Upgrade your workspace plan to access the AI Motion & Facetalk Studio.'}
+              : 'Upgrade your workspace plan to access AI Motion Video Studio.'}
           </p>
           <div className="flex gap-2">
             {studioEnabled && onOpenUpgrade && (
@@ -86,5 +90,5 @@ export function MotionVideoStudio({
     );
   }
 
-  return <ChatWorkspace onBack={onBack} />;
+  return <ChatWorkspace onBack={onBack} adminModels={adminModels} />;
 }

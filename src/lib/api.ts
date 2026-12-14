@@ -1286,6 +1286,7 @@ export const api = {
       defaultVoiceName: MotionVoiceName;
       storyboardModelName: string;
       renderCodeModelName: string;
+      adminModels?: Array<{ id: string; name: string }>;
     }>('/api/motion-video/config'),
 
   directProduceMotionVideo: (payload: {
