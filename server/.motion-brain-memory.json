@@ -1,5 +1,9 @@
 {
+<<<<<<< Updated upstream
   "updatedAt": "2026-12-14T12:34:45.141Z",
+=======
+  "updatedAt": "2026-12-14T06:29:45.699Z",
+>>>>>>> Stashed changes
   "totalVideosDirected": 8,
   "preferredVideoTypes": {
     "auto": 5,
