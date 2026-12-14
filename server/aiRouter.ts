@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import type { AgentToolName } from '../shared/agentPipeline';
 import type { AgentToolDefinition } from './agentTools';
@@ -57,6 +58,26 @@ const PROVIDER_ENV_ALIASES: Record<string, string[]> = {
     'OPENROUTER_KEY',
     'OPENROUTER',
   ],
+  FREEMODEL_TWO_API_KEY: [
+    'FREEMODEL_TWO_API_KEY',
+    'FREEMODEL_TWO',
+    'FREEMODEL_TWO_KEY',
+    'FREEMODEL_TWO_TOKEN',
+    'FREEMODEL_TWO_API',
+    'FREEMODEL_TWO_IN_API_KEY',
+    'FREEMODEL2_API_KEY',
+    'FREEMODEL2_KEY',
+    'FREEMODEL2',
+    'FREEMODEL_2_API_KEY',
+    'FREEMODEL_2_KEY',
+    'FREEMODEL_2',
+    'FREE_MODEL_TWO_API_KEY',
+    'FREE_MODEL_TWO_KEY',
+    'FREE_MODEL_TWO',
+    'FREE_MODEL_2_API_KEY',
+    'FREE_MODEL_2_KEY',
+    'FREE_MODEL_2',
+  ],
   FREEMODEL_API_KEY: [
     'FREEMODEL_API_KEY',
     'FREE_MODEL_API_KEY',
@@ -101,6 +122,31 @@ const PROVIDER_ENV_ALIASES: Record<string, string[]> = {
   GROQ_API_KEY: ['GROQ_API_KEY', 'GROQ_KEY'],
   TOGETHER_API_KEY: ['TOGETHER_API_KEY', 'TOGETHER_KEY'],
   PERPLEXITY_API_KEY: ['PERPLEXITY_API_KEY', 'PPLX_API_KEY'],
+  ELEVENLABS_API_KEY: [
+    'ELEVENLABS_API_KEY',
+    'ELEVEN_LABS_API_KEY',
+    'ELEVENLABS_KEY',
+    'ELEVEN_LABS_KEY',
+    'ELEVENLABS_API',
+    'ELEVENLABS_TOKEN',
+    'ELEVENLABS',
+    'ELEVEN_LABS',
+  ],
+  ELEVENLABS_VOICE_ID: [
+    'ELEVENLABS_VOICE_ID',
+    'ELEVEN_LABS_VOICE_ID',
+  ],
+  CARTESIA_API_KEY: [
+    'CARTESIA_API_KEY',
+    'CARTESIA_KEY',
+    'CARTESIA_API',
+    'CARTESIA_TOKEN',
+    'CARTESIA',
+  ],
+  CARTESIA_VOICE_ID: [
+    'CARTESIA_VOICE_ID',
+    'CARTESIA_VOICE',
+  ],
 };
 
 export const FREEMODEL_BASE_URL = 'https://freemodel.in/v1';
@@ -283,27 +329,131 @@ function cleanApiKeyValue(raw: string | undefined): string | undefined {
   return cleaned;
 }
 
+const FREEMODEL_TWO_KEY_NAME_REGEX =
+  /^free_?model_?(?:two|2)(?:_(?:in|api|key|token))?(?:_key)?$/;
+const FREEMODEL_BILLING_OR_AUTH_REGEX =
+  /credit|quota|balance|insufficient|afford|exhausted|billing|spending limit|monthly limit|payment required|fund|invalid.*key|incorrect api key|unauthorized|expired|revoked/i;
+const FREEMODEL_KEY_EXHAUSTION_COOLDOWN_MS = 5 * 60_000;
+const exhaustedFreeModelKeys = new Map<string, number>();
+
+function hashFreeModelKey(apiKey: string): string {
+  return createHash('sha256').update(apiKey).digest('hex');
+}
+
+export function clearExhaustedFreeModelKeyCache(): void {
+  exhaustedFreeModelKeys.clear();
+}
+
+export function markFreeModelKeyExhausted(
+  apiKey: string,
+  cooldownMs = FREEMODEL_KEY_EXHAUSTION_COOLDOWN_MS
+): void {
+  if (!apiKey) return;
+  exhaustedFreeModelKeys.set(hashFreeModelKey(apiKey), Date.now() + cooldownMs);
+}
+
+export function shouldFailoverFreeModelKey(err: unknown): boolean {
+  if (err instanceof ProviderHttpError) {
+    if (err.status === 401 || err.status === 402 || err.status === 403 || err.status === 429) {
+      return true;
+    }
+    const combined = `${err.message}\n${err.rawBody}`;
+    return FREEMODEL_BILLING_OR_AUTH_REGEX.test(combined);
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    FREEMODEL_BILLING_OR_AUTH_REGEX.test(msg) ||
+    msg.includes('service interruption') ||
+    msg.includes('high demand')
+  );
+}
+
+function collectProviderAliasValues(
+  envKeyName: string,
+  envSource: Record<string, string | undefined>
+): string[] {
+  const candidates = PROVIDER_ENV_ALIASES[envKeyName] ?? [envKeyName];
+  const matchedValues: string[] = [];
+  const pushUnique = (val: string | undefined) => {
+    if (val && !matchedValues.includes(val)) {
+      matchedValues.push(val);
+    }
+  };
+
+  for (const name of candidates) {
+    pushUnique(cleanApiKeyValue(envSource[name]));
+  }
+
+  const normalizedCandidates = new Set(
+    candidates.map((c) => c.trim().toLowerCase().replace(/[\s-]+/g, '_'))
+  );
+  for (const [k, rawVal] of Object.entries(envSource)) {
+    const normalizedKey = k.trim().toLowerCase().replace(/[\s-]+/g, '_');
+    const isMatch =
+      normalizedCandidates.has(normalizedKey) ||
+      (envKeyName === 'FREEMODEL_TWO_API_KEY' && FREEMODEL_TWO_KEY_NAME_REGEX.test(normalizedKey));
+    if (isMatch) {
+      pushUnique(cleanApiKeyValue(rawVal));
+    }
+  }
+
+  return matchedValues;
+}
+
+/**
+ * Returns FreeModel API keys in strict spend priority order:
+ * 1) `freemodel two` (`FREEMODEL_TWO_API_KEY` and variants) — spent first
+ * 2) Primary `freemodel` (`FREEMODEL_API_KEY` and variants) — used once `freemodel two` is exhausted
+ */
+export function resolveFreeModelApiKeyChain(
+  envSource: Record<string, string | undefined> = process.env
+): string[] {
+  const sortFmFirst = (keys: string[]) => [
+    ...keys.filter((v) => v.startsWith('fm_')),
+    ...keys.filter((v) => !v.startsWith('fm_')),
+  ];
+
+  const tierOneKeys = sortFmFirst(collectProviderAliasValues('FREEMODEL_TWO_API_KEY', envSource));
+  const tierTwoKeys = sortFmFirst(collectProviderAliasValues('FREEMODEL_API_KEY', envSource));
+
+  const chain: string[] = [];
+  for (const key of [...tierOneKeys, ...tierTwoKeys]) {
+    if (!chain.includes(key)) {
+      chain.push(key);
+    }
+  }
+  return chain;
+}
+
+export function getActiveFreeModelApiKeyChain(
+  envSource: Record<string, string | undefined> = process.env
+): string[] {
+  const chain = resolveFreeModelApiKeyChain(envSource);
+  if (chain.length <= 1) return chain;
+  const now = Date.now();
+  for (const [hash, expiresAt] of exhaustedFreeModelKeys.entries()) {
+    if (expiresAt <= now) exhaustedFreeModelKeys.delete(hash);
+  }
+  const active = chain.filter((key) => {
+    const expiresAt = exhaustedFreeModelKeys.get(hashFreeModelKey(key));
+    return !expiresAt || expiresAt <= now;
+  });
+  return active.length > 0 ? active : chain;
+}
+
 export function resolveProviderApiKey(
   envKeyName: string,
   envSource: Record<string, string | undefined> = process.env
 ): string | undefined {
-  const candidates = PROVIDER_ENV_ALIASES[envKeyName] ?? [envKeyName];
-  const matchedValues: string[] = [];
-
-  for (const name of candidates) {
-    const val = cleanApiKeyValue(envSource[name]);
-    if (val) matchedValues.push(val);
-  }
-  const lowerCandidates = new Set(candidates.map((c) => c.toLowerCase()));
-  for (const [k, rawVal] of Object.entries(envSource)) {
-    if (lowerCandidates.has(k.toLowerCase())) {
-      const val = cleanApiKeyValue(rawVal);
-      if (val && !matchedValues.includes(val)) {
-        matchedValues.push(val);
-      }
-    }
+  if (envKeyName === 'FREEMODEL_API_KEY') {
+    const chain =
+      envSource === process.env
+        ? getActiveFreeModelApiKeyChain(envSource)
+        : resolveFreeModelApiKeyChain(envSource);
+    return chain[0];
   }
 
+  const matchedValues = collectProviderAliasValues(envKeyName, envSource);
   if (matchedValues.length === 0) return undefined;
 
   // For OpenRouter, always prioritize a genuine sk-or- key if multiple aliases exist
@@ -312,8 +462,8 @@ export function resolveProviderApiKey(
     if (openRouterKey) return openRouterKey;
   }
 
-  // For FreeModel (freemodel.in), prioritize a genuine fm_ key if multiple aliases exist
-  if (envKeyName === 'FREEMODEL_API_KEY') {
+  // For FreeModel Two, prioritize a genuine fm_ key if multiple aliases exist
+  if (envKeyName === 'FREEMODEL_TWO_API_KEY') {
     const freeModelKey = matchedValues.find((v) => v.startsWith('fm_'));
     if (freeModelKey) return freeModelKey;
   }
@@ -322,6 +472,9 @@ export function resolveProviderApiKey(
 }
 
 export function isProviderEnvConfigured(envKeyName: string): boolean {
+  if (envKeyName === 'FREEMODEL_API_KEY') {
+    return resolveFreeModelApiKeyChain(process.env).length > 0;
+  }
   return Boolean(resolveProviderApiKey(envKeyName));
 }
 
@@ -969,7 +1122,9 @@ async function streamOpenAICompatible(
       response.status === 422 ||
       (params.providerSlug === 'freemodel' &&
         response.status !== 401 &&
-        response.status !== 403))
+        response.status !== 402 &&
+        response.status !== 403 &&
+        response.status !== 429))
   ) {
     const errText = await response.text().catch(() => '');
     if (reasoningOpt && /reasoning/i.test(errText)) {
@@ -996,10 +1151,19 @@ async function streamOpenAICompatible(
     } else if (!omitMaxTokens && /max_tokens|max_completion_tokens|token/i.test(errText)) {
       omitMaxTokens = true;
       response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
-    } else if (params.providerSlug === 'freemodel') {
+    } else if (
+      params.providerSlug === 'freemodel' &&
+      !FREEMODEL_BILLING_OR_AUTH_REGEX.test(errText)
+    ) {
       overrideModelKey = 'gpt-6-luna';
       response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
-      if (!response.ok && response.status !== 401 && response.status !== 403) {
+      if (
+        !response.ok &&
+        response.status !== 401 &&
+        response.status !== 402 &&
+        response.status !== 403 &&
+        response.status !== 429
+      ) {
         overrideModelKey = 'claude-haiku-5.5';
         omitMaxTokens = true;
         response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
@@ -1235,27 +1399,77 @@ async function streamAnthropic(
   };
 }
 
+async function streamFreeModelWithFailover(
+  params: StreamCompletionParams
+): Promise<StreamCompletionResult> {
+  const keyChain = getActiveFreeModelApiKeyChain();
+  if (keyChain.length === 0) {
+    throw new Error(
+      parseFriendlyProviderError('FREEMODEL_API_KEY is not configured on the server.', 'chat')
+    );
+  }
+
+  let lastError: unknown;
+  for (let i = 0; i < keyChain.length; i++) {
+    const candidateKey = keyChain[i];
+    let emittedVisibleChunks = false;
+    try {
+      return await streamOpenAICompatible(
+        {
+          ...params,
+          providerSlug: 'freemodel',
+          baseUrl: params.baseUrl || FREEMODEL_BASE_URL,
+          envKeyName: 'FREEMODEL_API_KEY',
+          onChunk: (delta) => {
+            emittedVisibleChunks = true;
+            params.onChunk(delta);
+          },
+        },
+        candidateKey
+      );
+    } catch (err) {
+      lastError = err;
+      if (params.signal.aborted || emittedVisibleChunks) {
+        throw err;
+      }
+      if (i < keyChain.length - 1 && shouldFailoverFreeModelKey(err)) {
+        const isTransientRateLimit =
+          err instanceof ProviderHttpError &&
+          err.status === 429 &&
+          !FREEMODEL_BILLING_OR_AUTH_REGEX.test(`${err.message}\n${err.rawBody}`);
+        markFreeModelKeyExhausted(candidateKey, isTransientRateLimit ? 60_000 : undefined);
+        console.warn(
+          '[AI Router] Primary FreeModel key exhausted or rejected; failing over to next FreeModel key.'
+        );
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('FreeModel request failed.');
+}
+
 export async function routeStreamingCompletion(
   params: StreamCompletionParams
 ): Promise<StreamCompletionResult> {
   const isOpenRouterProvider = params.providerSlug === 'openrouter';
-  const freeModelApiKey = resolveProviderApiKey('FREEMODEL_API_KEY');
+  const isFreeModelProvider = params.providerSlug === 'freemodel';
+  const freeModelChain = getActiveFreeModelApiKeyChain();
+  const hasFreeModelKey = freeModelChain.length > 0;
   const hasDirectGeminiKey = Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
 
   const apiKey = resolveProviderApiKey(params.envKeyName);
   if (!apiKey) {
-    if (isOpenRouterProvider && freeModelApiKey) {
+    if (isOpenRouterProvider && hasFreeModelKey) {
       try {
-        return await streamOpenAICompatible(
-          {
-            ...params,
-            providerSlug: 'freemodel',
-            baseUrl: FREEMODEL_BASE_URL,
-            envKeyName: 'FREEMODEL_API_KEY',
-            modelKey: mapModelKeyToFreeModel(params.modelKey),
-          },
-          freeModelApiKey
-        );
+        return await streamFreeModelWithFailover({
+          ...params,
+          providerSlug: 'freemodel',
+          baseUrl: FREEMODEL_BASE_URL,
+          envKeyName: 'FREEMODEL_API_KEY',
+          modelKey: mapModelKeyToFreeModel(params.modelKey),
+        });
       } catch (fmErr) {
         if (!hasDirectGeminiKey || params.signal.aborted) {
           throw fmErr;
@@ -1287,6 +1501,9 @@ export async function routeStreamingCompletion(
       if (params.providerSlug === 'anthropic') {
         return await streamAnthropic(params, apiKey);
       }
+      if (isFreeModelProvider) {
+        return await streamFreeModelWithFailover(params);
+      }
       return await streamOpenAICompatible(params, apiKey);
     } catch (err) {
       lastError = err;
@@ -1296,35 +1513,29 @@ export async function routeStreamingCompletion(
       const msg = err instanceof Error ? err.message : String(err);
       if (
         isOpenRouterProvider &&
-        (Boolean(freeModelApiKey) || hasDirectGeminiKey) &&
+        (hasFreeModelKey || hasDirectGeminiKey) &&
         shouldFallbackFromOpenRouter(err)
       ) {
-        if (freeModelApiKey) {
+        if (hasFreeModelKey) {
           const freeModelKey = mapModelKeyToFreeModel(params.modelKey);
           try {
-            return await streamOpenAICompatible(
-              {
-                ...params,
-                providerSlug: 'freemodel',
-                baseUrl: FREEMODEL_BASE_URL,
-                envKeyName: 'FREEMODEL_API_KEY',
-                modelKey: freeModelKey,
-              },
-              freeModelApiKey
-            );
+            return await streamFreeModelWithFailover({
+              ...params,
+              providerSlug: 'freemodel',
+              baseUrl: FREEMODEL_BASE_URL,
+              envKeyName: 'FREEMODEL_API_KEY',
+              modelKey: freeModelKey,
+            });
           } catch (fmErr) {
             if (freeModelKey !== 'claude-haiku-5.5' && !params.signal.aborted) {
               try {
-                return await streamOpenAICompatible(
-                  {
-                    ...params,
-                    providerSlug: 'freemodel',
-                    baseUrl: FREEMODEL_BASE_URL,
-                    envKeyName: 'FREEMODEL_API_KEY',
-                    modelKey: 'claude-haiku-5.5',
-                  },
-                  freeModelApiKey
-                );
+                return await streamFreeModelWithFailover({
+                  ...params,
+                  providerSlug: 'freemodel',
+                  baseUrl: FREEMODEL_BASE_URL,
+                  envKeyName: 'FREEMODEL_API_KEY',
+                  modelKey: 'claude-haiku-5.5',
+                });
               } catch {
                 // Fall through to Gemini or throw original error
               }
@@ -1968,21 +2179,34 @@ export async function enhanceVideoPromptWithOpenRouter(params: {
 
   for (const candidate of candidateAttempts) {
     try {
-      const result = await streamOpenAICompatible(
-        {
-          providerSlug: useFreeModel ? 'freemodel' : 'openrouter',
-          baseUrl: useFreeModel ? FREEMODEL_BASE_URL : 'https://openrouter.ai/api/v1',
-          envKeyName: useFreeModel ? 'FREEMODEL_API_KEY' : 'OPENROUTER_API_KEY',
-          modelKey: candidate.modelKey,
-          systemInstruction,
-          messages: [{ role: 'user', content: userPrompt }],
-          maxOutputTokens: 1200,
-          maxRetries: 0,
-          signal: AbortSignal.timeout(candidate.timeoutMs),
-          onChunk: () => {},
-        },
-        apiKey
-      );
+      const result = useFreeModel
+        ? await streamFreeModelWithFailover({
+            providerSlug: 'freemodel',
+            baseUrl: FREEMODEL_BASE_URL,
+            envKeyName: 'FREEMODEL_API_KEY',
+            modelKey: candidate.modelKey,
+            systemInstruction,
+            messages: [{ role: 'user', content: userPrompt }],
+            maxOutputTokens: 1200,
+            maxRetries: 0,
+            signal: AbortSignal.timeout(candidate.timeoutMs),
+            onChunk: () => {},
+          })
+        : await streamOpenAICompatible(
+            {
+              providerSlug: 'openrouter',
+              baseUrl: 'https://openrouter.ai/api/v1',
+              envKeyName: 'OPENROUTER_API_KEY',
+              modelKey: candidate.modelKey,
+              systemInstruction,
+              messages: [{ role: 'user', content: userPrompt }],
+              maxOutputTokens: 1200,
+              maxRetries: 0,
+              signal: AbortSignal.timeout(candidate.timeoutMs),
+              onChunk: () => {},
+            },
+            apiKey
+          );
       const cleaned = result.fullText
         .trim()
         .replace(/^["'`]+|["'`]+$/g, '')
@@ -2523,8 +2747,22 @@ async function completeOpenAiWithTools(
   let stripImagesFallback = false;
   let response = await sendReq(useNativeTools, maxTokens, stripImagesFallback);
 
-  if (!response.ok && (response.status === 400 || (params.providerSlug === 'freemodel' && response.status === 404))) {
+  if (
+    !response.ok &&
+    (response.status === 400 || (params.providerSlug === 'freemodel' && response.status === 404))
+  ) {
     const errText = await response.text().catch(() => '');
+    if (
+      params.providerSlug === 'freemodel' &&
+      FREEMODEL_BILLING_OR_AUTH_REGEX.test(errText)
+    ) {
+      console.error(`[AI Router] Agent ${params.providerSlug} HTTP ${response.status}:`, errText.slice(0, 400));
+      throw new ProviderHttpError(
+        parseFriendlyProviderError(errText || `HTTP ${response.status}`, 'chat'),
+        response.status,
+        errText
+      );
+    }
     if (!stripImagesFallback && /image|vision|multimodal|image_url|media/i.test(errText)) {
       stripImagesFallback = true;
       response = await sendReq(useNativeTools, maxTokens, true);
@@ -2914,29 +3152,74 @@ async function completeGeminiWithTools(params: ToolTurnParams): Promise<ToolTurn
   throw new Error(formatProviderError(lastErr));
 }
 
+async function completeFreeModelToolsWithFailover(
+  params: ToolTurnParams
+): Promise<ToolTurnResult> {
+  const keyChain = getActiveFreeModelApiKeyChain();
+  if (keyChain.length === 0) {
+    throw new Error(
+      parseFriendlyProviderError('FREEMODEL_API_KEY is not configured on the server.', 'chat')
+    );
+  }
+
+  let lastError: unknown;
+  for (let i = 0; i < keyChain.length; i++) {
+    const candidateKey = keyChain[i];
+    try {
+      return await completeOpenAiWithTools(
+        {
+          ...params,
+          providerSlug: 'freemodel',
+          baseUrl: params.baseUrl || FREEMODEL_BASE_URL,
+          envKeyName: 'FREEMODEL_API_KEY',
+        },
+        candidateKey
+      );
+    } catch (err) {
+      lastError = err;
+      if (params.signal.aborted) {
+        throw err;
+      }
+      if (i < keyChain.length - 1 && shouldFailoverFreeModelKey(err)) {
+        const isTransientRateLimit =
+          err instanceof ProviderHttpError &&
+          err.status === 429 &&
+          !FREEMODEL_BILLING_OR_AUTH_REGEX.test(`${err.message}\n${err.rawBody}`);
+        markFreeModelKeyExhausted(candidateKey, isTransientRateLimit ? 60_000 : undefined);
+        console.warn(
+          '[AI Router] Agent FreeModel key exhausted or rejected; failing over to next FreeModel key.'
+        );
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('FreeModel tool call failed.');
+}
+
 /**
  * Runs a single tool-capable model turn for the SostaAI Agentic Loop across OpenRouter, OpenAI,
  * Google Gemini, Anthropic, and compatible providers (with XML fallback for unsupported endpoints).
  */
 export async function completeTurnWithTools(params: ToolTurnParams): Promise<ToolTurnResult> {
   const isOpenRouterProvider = params.providerSlug === 'openrouter';
-  const freeModelApiKey = resolveProviderApiKey('FREEMODEL_API_KEY');
+  const isFreeModelProvider = params.providerSlug === 'freemodel';
+  const freeModelChain = getActiveFreeModelApiKeyChain();
+  const hasFreeModelKey = freeModelChain.length > 0;
   const hasDirectGeminiKey = Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
   const apiKey = resolveProviderApiKey(params.envKeyName);
 
   if (!apiKey) {
-    if (isOpenRouterProvider && freeModelApiKey) {
+    if (isOpenRouterProvider && hasFreeModelKey) {
       try {
-        return await completeOpenAiWithTools(
-          {
-            ...params,
-            providerSlug: 'freemodel',
-            baseUrl: FREEMODEL_BASE_URL,
-            envKeyName: 'FREEMODEL_API_KEY',
-            modelKey: mapModelKeyToFreeModel(params.modelKey),
-          },
-          freeModelApiKey
-        );
+        return await completeFreeModelToolsWithFailover({
+          ...params,
+          providerSlug: 'freemodel',
+          baseUrl: FREEMODEL_BASE_URL,
+          envKeyName: 'FREEMODEL_API_KEY',
+          modelKey: mapModelKeyToFreeModel(params.modelKey),
+        });
       } catch (fmErr) {
         if (!hasDirectGeminiKey || params.signal.aborted) {
           throw fmErr;
@@ -2962,41 +3245,38 @@ export async function completeTurnWithTools(params: ToolTurnParams): Promise<Too
   if (params.providerSlug === 'anthropic') {
     return completeAnthropicWithTools(params, apiKey);
   }
+  if (isFreeModelProvider) {
+    return completeFreeModelToolsWithFailover(params);
+  }
   try {
     return await completeOpenAiWithTools(params, apiKey);
   } catch (err) {
     if (params.signal.aborted) throw err;
     if (
       isOpenRouterProvider &&
-      (Boolean(freeModelApiKey) || hasDirectGeminiKey) &&
+      (hasFreeModelKey || hasDirectGeminiKey) &&
       shouldFallbackFromOpenRouter(err)
     ) {
-      if (freeModelApiKey) {
+      if (hasFreeModelKey) {
         const freeModelKey = mapModelKeyToFreeModel(params.modelKey);
         try {
-          return await completeOpenAiWithTools(
-            {
-              ...params,
-              providerSlug: 'freemodel',
-              baseUrl: FREEMODEL_BASE_URL,
-              envKeyName: 'FREEMODEL_API_KEY',
-              modelKey: freeModelKey,
-            },
-            freeModelApiKey
-          );
+          return await completeFreeModelToolsWithFailover({
+            ...params,
+            providerSlug: 'freemodel',
+            baseUrl: FREEMODEL_BASE_URL,
+            envKeyName: 'FREEMODEL_API_KEY',
+            modelKey: freeModelKey,
+          });
         } catch (fmErr) {
           if (freeModelKey !== 'claude-haiku-5.5' && !params.signal.aborted) {
             try {
-              return await completeOpenAiWithTools(
-                {
-                  ...params,
-                  providerSlug: 'freemodel',
-                  baseUrl: FREEMODEL_BASE_URL,
-                  envKeyName: 'FREEMODEL_API_KEY',
-                  modelKey: 'claude-haiku-5.5',
-                },
-                freeModelApiKey
-              );
+              return await completeFreeModelToolsWithFailover({
+                ...params,
+                providerSlug: 'freemodel',
+                baseUrl: FREEMODEL_BASE_URL,
+                envKeyName: 'FREEMODEL_API_KEY',
+                modelKey: 'claude-haiku-5.5',
+              });
             } catch {
               // Fall through to Gemini or throw original error
             }

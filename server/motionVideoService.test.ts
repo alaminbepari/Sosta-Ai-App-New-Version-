@@ -557,4 +557,59 @@ describe('AI Motion Video Service & Runtime', () => {
     assert.ok(exportHtml.includes('feature-grid'));
     assert.ok(exportHtml.includes('is25D'));
   });
+
+  it('recognizes Cartesia and ElevenLabs TTS configuration and falls back from Cartesia to ElevenLabs seamlessly', async () => {
+    const { isAnyServerTtsConfigured, synthesizeMotionTtsClip } = await import('./motionVideoService');
+    const keys = ['CARTESIA_API_KEY', 'ELEVENLABS_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY'];
+    const saved: Record<string, string | undefined> = {};
+    keys.forEach((k) => {
+      saved[k] = process.env[k];
+      delete process.env[k];
+    });
+    const prevFetch = globalThis.fetch;
+
+    try {
+      assert.equal(isAnyServerTtsConfigured(), false);
+      process.env.CARTESIA_API_KEY = 'sk_car_test_tts_123456';
+      assert.equal(isAnyServerTtsConfigured(), true);
+      delete process.env.CARTESIA_API_KEY;
+
+      process.env.ELEVENLABS_API_KEY = 'xi_test_tts_123456';
+      assert.equal(isAnyServerTtsConfigured(), true);
+
+      // Both configured: Cartesia fails with 402 -> automatically falls back to ElevenLabs
+      process.env.CARTESIA_API_KEY = 'sk_car_test_tts_123456';
+      const urlsCalled: string[] = [];
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        urlsCalled.push(url);
+        if (url.includes('api.cartesia.ai')) {
+          return new Response('Credits exhausted', { status: 402 });
+        }
+        if (url.includes('api.elevenlabs.io')) {
+          return new Response(Uint8Array.from([0x49, 0x44, 0x33, 0x03, 0x00]), {
+            status: 200,
+            headers: { 'Content-Type': 'audio/mpeg' },
+          });
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      }) as typeof fetch;
+
+      const out = await synthesizeMotionTtsClip({
+        text: 'Hello from Cartesia and ElevenLabs TTS test.',
+        voiceName: 'Kore',
+      });
+      assert.equal(urlsCalled.length, 2);
+      assert.ok(urlsCalled[0].includes('api.cartesia.ai/tts/bytes'));
+      assert.ok(urlsCalled[1].includes('api.elevenlabs.io/v1/text-to-speech/'));
+      assert.ok(out.audioDataUrl.startsWith('data:audio/mpeg;base64,'));
+      assert.match(out.engineLabel, /ElevenLabs Voice/i);
+    } finally {
+      globalThis.fetch = prevFetch;
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
 });

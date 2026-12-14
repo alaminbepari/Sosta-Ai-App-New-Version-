@@ -9,7 +9,11 @@ import {
   getProviderFamilyMeta,
 } from '../shared/providerFamilies';
 import type { ModelCapability } from '../shared/types';
-import { normalizeProviderBaseUrl, resolveProviderApiKey } from './aiRouter';
+import {
+  normalizeProviderBaseUrl,
+  resolveFreeModelApiKeyChain,
+  resolveProviderApiKey,
+} from './aiRouter';
 import { fetchLiveOpenRouterCatalog } from './openrouterCatalog';
 
 export interface ProviderPreset {
@@ -1213,15 +1217,10 @@ export async function probeProviderLiveConnection(provider: HubProviderRow): Pro
 
   if (slug === 'freemodel') {
     // FreeModel's /v1/models endpoint is public, so verify the API key against /chat/completions.
-    // Use max_tokens: 16 (safe minimum across GPT/Claude/Gemini upstreams; max_tokens: 1 triggers HTTP 400 on some models)
-    // and fall back across fast catalog models & parameterless payloads if one model has a non-auth upstream 400/5xx issue.
+    // Try FreeModel Two first (if configured), then primary FreeModel key on billing/auth/quota errors.
     const url = `${baseUrl}/chat/completions`;
-    const headers: Record<string, string> = {
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-      'User-Agent': 'SostaAI/1.0',
-      Authorization: `Bearer ${apiKey}`,
-    };
+    const keyChain = resolveFreeModelApiKeyChain();
+    const keysToTry = keyChain.length > 0 ? keyChain : [apiKey];
     const probePayloads: Array<Record<string, unknown>> = [
       {
         model: 'gpt-6-luna',
@@ -1252,53 +1251,75 @@ export async function probeProviderLiveConnection(provider: HubProviderRow): Pro
     let lastStatus: number | undefined;
     let lastDetail = '';
 
-    for (const payload of probePayloads) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 10_000);
-      try {
-        const response = await fetch(url, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(payload),
-          signal: controller.signal,
-        });
-        const latencyMs = Date.now() - startedAt;
-        if (response.ok) {
-          return {
-            ok: true,
-            isConfigured: true,
-            latencyMs,
-            status: response.status,
-            message: `${provider.name} connected successfully (${latencyMs} ms).`,
-          };
-        }
-        lastStatus = response.status;
-        const errText = await response.text().catch(() => '');
-        lastDetail = extractSafeProbeErrorDetail(errText);
-        // Stop immediately on auth or billing failures — retrying another model won't fix a bad/unfunded key
-        if (response.status === 401 || response.status === 402 || response.status === 403) {
+    for (let keyIdx = 0; keyIdx < keysToTry.length; keyIdx++) {
+      const candidateKey = keysToTry[keyIdx];
+      const hasNextKey = keyIdx < keysToTry.length - 1;
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'User-Agent': 'SostaAI/1.0',
+        Authorization: `Bearer ${candidateKey}`,
+      };
+
+      for (const payload of probePayloads) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 10_000);
+        try {
+          const response = await fetch(url, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(payload),
+            signal: controller.signal,
+          });
+          const latencyMs = Date.now() - startedAt;
+          if (response.ok) {
+            return {
+              ok: true,
+              isConfigured: true,
+              latencyMs,
+              status: response.status,
+              message:
+                keyIdx > 0
+                  ? `${provider.name} connected via backup key after primary key failed (${latencyMs} ms).`
+                  : `${provider.name} connected successfully (${latencyMs} ms).`,
+            };
+          }
+          lastStatus = response.status;
+          const errText = await response.text().catch(() => '');
+          lastDetail = extractSafeProbeErrorDetail(errText);
+          // Stop probing models on this key on auth/billing/rate-limit — try next key if available
+          if (
+            response.status === 401 ||
+            response.status === 402 ||
+            response.status === 403 ||
+            response.status === 429
+          ) {
+            if (hasNextKey) {
+              break;
+            }
+            return {
+              ok: false,
+              isConfigured: true,
+              latencyMs,
+              status: response.status,
+              message: lastDetail
+                ? `${provider.name} rejected the key (HTTP ${response.status}): ${lastDetail}`
+                : `${provider.name} rejected the API key (HTTP ${response.status}).`,
+            };
+          }
+        } catch (err) {
           return {
             ok: false,
             isConfigured: true,
-            latencyMs,
-            status: response.status,
-            message: lastDetail
-              ? `${provider.name} rejected the key (HTTP ${response.status}): ${lastDetail}`
-              : `${provider.name} rejected the API key (HTTP ${response.status}).`,
+            latencyMs: Date.now() - startedAt,
+            message:
+              err instanceof Error && err.name === 'AbortError'
+                ? `${provider.name} timed out after 10s.`
+                : `${provider.name} connection check failed.`,
           };
+        } finally {
+          clearTimeout(timer);
         }
-      } catch (err) {
-        return {
-          ok: false,
-          isConfigured: true,
-          latencyMs: Date.now() - startedAt,
-          message:
-            err instanceof Error && err.name === 'AbortError'
-              ? `${provider.name} timed out after 10s.`
-              : `${provider.name} connection check failed.`,
-        };
-      } finally {
-        clearTimeout(timer);
       }
     }
 

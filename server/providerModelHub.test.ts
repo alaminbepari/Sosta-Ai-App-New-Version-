@@ -206,3 +206,50 @@ test('probeProviderLiveConnection for FreeModel stops immediately on 401 and sur
     else process.env.FREEMODEL_API_KEY = prevKey;
   }
 });
+
+test('probeProviderLiveConnection tries FreeModel Two first and falls back to primary FreeModel on 402', async () => {
+  const prevPrimary = process.env.FREEMODEL_API_KEY;
+  const prevTwo = process.env.FREEMODEL_TWO_API_KEY;
+  const prevFetch = globalThis.fetch;
+  process.env.FREEMODEL_TWO_API_KEY = 'fm_two_exhausted_probe_12345';
+  process.env.FREEMODEL_API_KEY = 'fm_primary_live_probe_67890';
+  const authSeen: string[] = [];
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    const headers = (init?.headers || {}) as Record<string, string>;
+    const auth = headers.Authorization || headers.authorization || '';
+    authSeen.push(auth);
+    if (auth.includes('fm_two_exhausted_probe_12345')) {
+      return new Response(JSON.stringify({ error: { message: 'Out of credits' } }), {
+        status: 402,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ id: 'chatcmpl-backup', choices: [] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const res = await probeProviderLiveConnection({
+      id: 'prov-freemodel',
+      slug: 'freemodel',
+      name: 'FreeModel (freemodel.in)',
+      baseUrl: 'https://freemodel.in/v1',
+      envKeyName: 'FREEMODEL_API_KEY',
+      isActive: true,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.isConfigured, true);
+    assert.deepEqual(authSeen, [
+      'Bearer fm_two_exhausted_probe_12345',
+      'Bearer fm_primary_live_probe_67890',
+    ]);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevPrimary === undefined) delete process.env.FREEMODEL_API_KEY;
+    else process.env.FREEMODEL_API_KEY = prevPrimary;
+    if (prevTwo === undefined) delete process.env.FREEMODEL_TWO_API_KEY;
+    else process.env.FREEMODEL_TWO_API_KEY = prevTwo;
+  }
+});

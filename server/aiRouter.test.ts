@@ -7,8 +7,11 @@ import {
   extractTextFromChoiceContent,
   extractReasoningDelta,
   normalizeDirectGeminiTextModel,
+  clearExhaustedFreeModelKeyCache,
+  completeTurnWithTools,
   normalizeProviderBaseUrl,
   mapModelKeyToFreeModel,
+  resolveFreeModelApiKeyChain,
   shouldFallbackFromOpenRouter,
   routeStreamingCompletion,
 } from './aiRouter';
@@ -241,6 +244,191 @@ test('routeStreamingCompletion reports actualProviderSlug as freemodel when Open
     else process.env.OPENROUTER_API_KEY = prevOpenRouter;
     if (prevFreeModel === undefined) delete process.env.FREEMODEL_API_KEY;
     else process.env.FREEMODEL_API_KEY = prevFreeModel;
+  }
+});
+
+test('resolveFreeModelApiKeyChain prioritizes freemodel two before primary freemodel across all alias formats', () => {
+  const chain1 = resolveFreeModelApiKeyChain({
+    FREEMODEL_API_KEY: 'fm_primary_key_11111',
+    FREEMODEL_TWO_API_KEY: 'fm_two_key_22222',
+  });
+  assert.deepEqual(chain1, ['fm_two_key_22222', 'fm_primary_key_11111']);
+
+  const chain2 = resolveFreeModelApiKeyChain({
+    FREEMODEL: 'fm_primary_legacy_11111',
+    'freemodel two': 'fm_two_spaced_22222',
+  });
+  assert.deepEqual(chain2, ['fm_two_spaced_22222', 'fm_primary_legacy_11111']);
+
+  // Deduplicates when identical key is set in both variables
+  const deduped = resolveFreeModelApiKeyChain({
+    FREEMODEL_TWO: 'fm_same_key_123456',
+    FREEMODEL_API_KEY: 'fm_same_key_123456',
+  });
+  assert.deepEqual(deduped, ['fm_same_key_123456']);
+});
+
+test('resolveProviderApiKey resolves ELEVENLABS_API_KEY and CARTESIA_API_KEY aliases', () => {
+  assert.equal(
+    resolveProviderApiKey('ELEVENLABS_API_KEY', {
+      Eleven_Labs: '  "xi_test_elevenlabs_12345"  ',
+    }),
+    'xi_test_elevenlabs_12345'
+  );
+  assert.equal(
+    resolveProviderApiKey('CARTESIA_API_KEY', {
+      cartesia: 'Bearer sk_car_test_1234567890',
+    }),
+    'sk_car_test_1234567890'
+  );
+});
+
+test('routeStreamingCompletion spends freemodel two first and fails over to primary freemodel when exhausted', async () => {
+  const prevPrimary = process.env.FREEMODEL_API_KEY;
+  const prevTwo = process.env.FREEMODEL_TWO_API_KEY;
+  const originalFetch = globalThis.fetch;
+
+  clearExhaustedFreeModelKeyCache();
+  process.env.FREEMODEL_TWO_API_KEY = 'fm_two_budget_key_0001';
+  process.env.FREEMODEL_API_KEY = 'fm_primary_backup_key_0002';
+
+  const authHeadersSeen: string[] = [];
+  const encoder = new TextEncoder();
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const headers = (init?.headers || {}) as Record<string, string>;
+    const auth = headers.Authorization || headers.authorization || '';
+    authHeadersSeen.push(auth);
+
+    if (auth.includes('fm_two_budget_key_0001')) {
+      return new Response(
+        JSON.stringify({ error: { message: 'Insufficient credits on this key.' } }),
+        { status: 402, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    const sseBody = [
+      'data: {"choices":[{"delta":{"content":"Fallback reply from primary FreeModel"}}]}\n\n',
+      'data: {"usage":{"prompt_tokens":10,"completion_tokens":6}}\n\n',
+      'data: [DONE]\n\n',
+    ].join('');
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(sseBody));
+          controller.close();
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const chunks: string[] = [];
+    const res1 = await routeStreamingCompletion({
+      providerSlug: 'freemodel',
+      baseUrl: 'https://freemodel.in/v1',
+      envKeyName: 'FREEMODEL_API_KEY',
+      modelKey: 'gpt-6-luna',
+      messages: [{ role: 'user', content: 'Hello' }],
+      systemInstruction: 'Be helpful.',
+      maxOutputTokens: 256,
+      maxRetries: 0,
+      signal: new AbortController().signal,
+      onChunk: (d) => chunks.push(d),
+    });
+
+    assert.deepEqual(authHeadersSeen, [
+      'Bearer fm_two_budget_key_0001',
+      'Bearer fm_primary_backup_key_0002',
+    ]);
+    assert.equal(res1.fullText, 'Fallback reply from primary FreeModel');
+    assert.equal(chunks.join(''), 'Fallback reply from primary FreeModel');
+
+    // Second request while fm_two is in exhaustion cooldown should go straight to primary key
+    const res2 = await routeStreamingCompletion({
+      providerSlug: 'freemodel',
+      baseUrl: 'https://freemodel.in/v1',
+      envKeyName: 'FREEMODEL_API_KEY',
+      modelKey: 'gpt-6-luna',
+      messages: [{ role: 'user', content: 'Second turn' }],
+      systemInstruction: 'Be helpful.',
+      maxOutputTokens: 256,
+      maxRetries: 0,
+      signal: new AbortController().signal,
+      onChunk: () => {},
+    });
+    assert.equal(res2.fullText, 'Fallback reply from primary FreeModel');
+    assert.deepEqual(authHeadersSeen, [
+      'Bearer fm_two_budget_key_0001',
+      'Bearer fm_primary_backup_key_0002',
+      'Bearer fm_primary_backup_key_0002',
+    ]);
+  } finally {
+    clearExhaustedFreeModelKeyCache();
+    globalThis.fetch = originalFetch;
+    if (prevPrimary === undefined) delete process.env.FREEMODEL_API_KEY;
+    else process.env.FREEMODEL_API_KEY = prevPrimary;
+    if (prevTwo === undefined) delete process.env.FREEMODEL_TWO_API_KEY;
+    else process.env.FREEMODEL_TWO_API_KEY = prevTwo;
+  }
+});
+
+test('completeTurnWithTools tries freemodel two first and fails over to primary freemodel on 402', async () => {
+  const prevPrimary = process.env.FREEMODEL_API_KEY;
+  const prevTwo = process.env.FREEMODEL_TWO_API_KEY;
+  const originalFetch = globalThis.fetch;
+
+  clearExhaustedFreeModelKeyCache();
+  process.env.FREEMODEL_TWO_API_KEY = 'fm_two_tools_key_0001';
+  process.env.FREEMODEL_API_KEY = 'fm_primary_tools_key_0002';
+
+  const authHeadersSeen: string[] = [];
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const headers = (init?.headers || {}) as Record<string, string>;
+    const auth = headers.Authorization || headers.authorization || '';
+    authHeadersSeen.push(auth);
+    if (auth.includes('fm_two_tools_key_0001')) {
+      return new Response(JSON.stringify({ error: { message: 'Credit balance is too low.' } }), {
+        status: 402,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(
+      JSON.stringify({
+        choices: [{ message: { content: 'Tool turn succeeded on primary FreeModel' } }],
+        usage: { prompt_tokens: 15, completion_tokens: 7 },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const out = await completeTurnWithTools({
+      providerSlug: 'freemodel',
+      baseUrl: 'https://freemodel.in/v1',
+      envKeyName: 'FREEMODEL_API_KEY',
+      modelKey: 'gpt-6-luna',
+      messages: [{ role: 'user', content: 'Build page' }],
+      systemInstruction: 'Be helpful.',
+      tools: [],
+      maxOutputTokens: 256,
+      maxRetries: 0,
+      signal: new AbortController().signal,
+    });
+    assert.deepEqual(authHeadersSeen, [
+      'Bearer fm_two_tools_key_0001',
+      'Bearer fm_primary_tools_key_0002',
+    ]);
+    assert.equal(out.text, 'Tool turn succeeded on primary FreeModel');
+    assert.equal(out.actualProviderSlug, 'freemodel');
+  } finally {
+    clearExhaustedFreeModelKeyCache();
+    globalThis.fetch = originalFetch;
+    if (prevPrimary === undefined) delete process.env.FREEMODEL_API_KEY;
+    else process.env.FREEMODEL_API_KEY = prevPrimary;
+    if (prevTwo === undefined) delete process.env.FREEMODEL_TWO_API_KEY;
+    else process.env.FREEMODEL_TWO_API_KEY = prevTwo;
   }
 });
 

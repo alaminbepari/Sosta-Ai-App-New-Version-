@@ -1448,9 +1448,10 @@ Apply the requested changes cleanly and return the updated full voiceover script
 
 export function isAnyServerTtsConfigured(): boolean {
   return (
+    isProviderEnvConfigured('CARTESIA_API_KEY') ||
+    isProviderEnvConfigured('ELEVENLABS_API_KEY') ||
     isProviderEnvConfigured('GEMINI_API_KEY') ||
-    isProviderEnvConfigured('OPENAI_API_KEY') ||
-    isProviderEnvConfigured('ELEVENLABS_API_KEY')
+    isProviderEnvConfigured('OPENAI_API_KEY')
   );
 }
 
@@ -1538,11 +1539,14 @@ async function synthesizeClipWithOpenAiTts(params: {
 async function synthesizeClipWithElevenLabsTts(params: {
   text: string;
   voiceName: MotionVoiceName;
-  signal: AbortSignal;
+  signal?: AbortSignal;
 }): Promise<{ audioDataUrl: string; audioDurationSec: number }> {
   const apiKey = resolveProviderApiKey('ELEVENLABS_API_KEY');
   if (!apiKey) throw new Error('ELEVENLABS_API_KEY not configured');
-  const voiceId = mapMotionVoiceToElevenLabsId(params.voiceName);
+  const voiceId =
+    resolveProviderApiKey('ELEVENLABS_VOICE_ID') ||
+    (process.env.ELEVENLABS_VOICE_ID || '').trim() ||
+    mapMotionVoiceToElevenLabsId(params.voiceName);
   const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`, {
     method: 'POST',
     headers: {
@@ -1557,7 +1561,8 @@ async function synthesizeClipWithElevenLabsTts(params: {
     signal: params.signal,
   });
   if (!res.ok) {
-    throw new Error(`ElevenLabs TTS HTTP ${res.status}`);
+    const errText = await res.text().catch(() => '');
+    throw new Error(`ElevenLabs TTS HTTP ${res.status}: ${errText.slice(0, 120)}`);
   }
   const arr = Buffer.from(await res.arrayBuffer());
   const words = params.text.split(/\s+/).filter(Boolean).length;
@@ -1747,15 +1752,17 @@ async function synthesizeClipWithCartesiaTts(params: {
   text: string;
   signal?: AbortSignal;
 }): Promise<{ audioDataUrl: string; audioDurationSec: number }> {
-  const apiKey = (process.env.CARTESIA_API_KEY || '').trim();
+  const apiKey = resolveProviderApiKey('CARTESIA_API_KEY');
   if (!apiKey) {
     throw new Error('CARTESIA_API_KEY not configured');
   }
   const voiceId =
-    (process.env.CARTESIA_VOICE_ID || '').trim() || 'a0e99841-438c-4a64-b679-ae501e7d6091';
+    resolveProviderApiKey('CARTESIA_VOICE_ID') ||
+    (process.env.CARTESIA_VOICE_ID || '').trim() ||
+    'a0e99841-438c-4a64-b679-ae501e7d6091';
   const hasBangla = /[\u0980-\u09FF]/.test(params.text);
 
-  const callCartesia = async (apiVersion: string) =>
+  const callCartesia = async (apiVersion: string, modelId: string) =>
     fetch('https://api.cartesia.ai/tts/bytes', {
       method: 'POST',
       headers: {
@@ -1764,7 +1771,7 @@ async function synthesizeClipWithCartesiaTts(params: {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model_id: 'sonic-latest',
+        model_id: modelId,
         transcript: params.text,
         voice: {
           mode: 'id',
@@ -1780,9 +1787,9 @@ async function synthesizeClipWithCartesiaTts(params: {
       signal: params.signal,
     });
 
-  let res = await callCartesia('2026-08-14');
-  if (res.status === 400) {
-    res = await callCartesia('2025-04-16');
+  let res = await callCartesia('2026-08-14', 'sonic-latest');
+  if (res.status === 400 || res.status === 404 || res.status === 422) {
+    res = await callCartesia('2025-04-16', 'sonic-2');
   }
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
@@ -1823,7 +1830,7 @@ export async function synthesizeMotionTtsClip(params: {
       ? params.emotion
       : detectVoiceEmotionFromText(clean);
 
-  if ((process.env.CARTESIA_API_KEY || '').trim()) {
+  if (isProviderEnvConfigured('CARTESIA_API_KEY')) {
     try {
       const cartesia = await synthesizeClipWithCartesiaTts({
         text: clean,
@@ -1842,6 +1849,26 @@ export async function synthesizeMotionTtsClip(params: {
     }
   }
 
+  if (isProviderEnvConfigured('ELEVENLABS_API_KEY')) {
+    try {
+      const eleven = await synthesizeClipWithElevenLabsTts({
+        text: clean,
+        voiceName: safeVoice,
+        signal: params.signal,
+      });
+      return {
+        ...eleven,
+        engineLabel: `ElevenLabs Voice (${safeVoice})`,
+        resolvedEmotion,
+      };
+    } catch (err) {
+      console.warn(
+        '[MotionVideo] ElevenLabs TTS failed, falling back:',
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+  }
+
   if (isProviderEnvConfigured('GEMINI_API_KEY')) {
     try {
       const tts = await synthesizeSpeechWithGemini({ text: clean, voiceName: safeVoice });
@@ -1850,6 +1877,23 @@ export async function synthesizeMotionTtsClip(params: {
         audioDataUrl: `data:audio/wav;base64,${wavBase64}`,
         audioDurationSec: durationSec,
         engineLabel: `Gemini Voice (${safeVoice})`,
+        resolvedEmotion,
+      };
+    } catch {
+      // Fallback to OpenAI or free neural TTS
+    }
+  }
+
+  if (isProviderEnvConfigured('OPENAI_API_KEY') && params.signal) {
+    try {
+      const openaiOut = await synthesizeClipWithOpenAiTts({
+        text: clean,
+        voiceName: safeVoice,
+        signal: params.signal,
+      });
+      return {
+        ...openaiOut,
+        engineLabel: `OpenAI Voice (${safeVoice})`,
         resolvedEmotion,
       };
     } catch {
@@ -1891,9 +1935,10 @@ async function synthesizeSceneVoiceoversMultiProvider(params: {
     };
   }
 
+  const hasCartesia = isProviderEnvConfigured('CARTESIA_API_KEY');
+  const hasElevenLabs = isProviderEnvConfigured('ELEVENLABS_API_KEY');
   const hasGemini = isProviderEnvConfigured('GEMINI_API_KEY');
   const hasOpenAi = isProviderEnvConfigured('OPENAI_API_KEY');
-  const hasElevenLabs = isProviderEnvConfigured('ELEVENLABS_API_KEY');
 
   const safeVoice: MotionVoiceName = VALID_MOTION_VOICES.has(params.voiceName)
     ? params.voiceName
@@ -1945,6 +1990,27 @@ async function synthesizeSceneVoiceoversMultiProvider(params: {
           }
         };
 
+        if (hasCartesia) {
+          const ok = await tryProvider('Cartesia Sonic', () =>
+            synthesizeClipWithCartesiaTts({
+              text: snippet,
+              signal: params.signal,
+            })
+          );
+          if (ok) return;
+        }
+
+        if (hasElevenLabs) {
+          const ok = await tryProvider('ElevenLabs Voice', () =>
+            synthesizeClipWithElevenLabsTts({
+              text: snippet,
+              voiceName: safeVoice,
+              signal: params.signal,
+            })
+          );
+          if (ok) return;
+        }
+
         if (hasGemini) {
           const ok = await tryProvider('Gemini Voice', async () => {
             const tts = await synthesizeSpeechWithGemini({
@@ -1963,17 +2029,6 @@ async function synthesizeSceneVoiceoversMultiProvider(params: {
         if (hasOpenAi) {
           const ok = await tryProvider('OpenAI Voice', () =>
             synthesizeClipWithOpenAiTts({
-              text: snippet,
-              voiceName: safeVoice,
-              signal: params.signal,
-            })
-          );
-          if (ok) return;
-        }
-
-        if (hasElevenLabs) {
-          const ok = await tryProvider('ElevenLabs Voice', () =>
-            synthesizeClipWithElevenLabsTts({
               text: snippet,
               voiceName: safeVoice,
               signal: params.signal,

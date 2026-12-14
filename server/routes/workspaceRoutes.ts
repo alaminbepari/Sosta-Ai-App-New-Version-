@@ -112,6 +112,7 @@ import {
   generateMotionCanvasCode,
   generateMotionStoryboard,
   generateVoiceoverScript,
+  isAnyServerTtsConfigured,
   produceVoiceAndAnimation,
   resolveMotionModelForStage,
   reviseMotionStoryboard,
@@ -305,7 +306,10 @@ workspaceRouter.get('/public/catalog', (_req, res) => {
     runtimeConfig: {
       ...publicRuntimeConfig,
       voiceServerAvailable:
-        isProviderActiveBySlug('google') && isProviderEnvConfigured('GEMINI_API_KEY'),
+        (isProviderActiveBySlug('google') && isProviderEnvConfigured('GEMINI_API_KEY')) ||
+        isProviderEnvConfigured('CARTESIA_API_KEY') ||
+        isProviderEnvConfigured('ELEVENLABS_API_KEY') ||
+        isProviderEnvConfigured('OPENAI_API_KEY'),
     },
     bdtRate: getManualPaymentConfig().bdtRate,
   });
@@ -2529,24 +2533,54 @@ workspaceRouter.post('/voice/speak', optionalAuth, voiceRateLimit, async (req, r
     return;
   }
 
-  if (!resolveProviderApiKey('GEMINI_API_KEY')) {
+  const geminiVoiceReady =
+    isProviderActiveBySlug('google') && Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
+  const hasAnyTtsProvider = geminiVoiceReady || isAnyServerTtsConfigured();
+
+  if (!hasAnyTtsProvider) {
     res.status(503).json({
-      error: 'Neural speech output requires an active Google Gemini provider; using browser speech fallback.',
+      error: 'Neural speech output requires an active TTS provider; using browser speech fallback.',
     });
     return;
   }
 
   try {
-    const result = await synthesizeSpeechWithGemini({
-      text: cleanText,
-      voiceName: parsed.data.voiceName ?? 'Kore',
-    });
+    let audioBase64 = '';
+    let mimeType = 'audio/wav';
+
+    if (geminiVoiceReady) {
+      try {
+        const result = await synthesizeSpeechWithGemini({
+          text: cleanText,
+          voiceName: parsed.data.voiceName ?? 'Kore',
+        });
+        audioBase64 = result.audioBase64;
+        mimeType = result.mimeType;
+      } catch {
+        // Fall through to Cartesia / ElevenLabs / OpenAI / Neural TTS
+      }
+    }
+
+    if (!audioBase64) {
+      const tts = await synthesizeMotionTtsClip({
+        text: cleanText,
+        voiceName: parsed.data.voiceName ?? 'Kore',
+        signal: AbortSignal.timeout(20_000),
+      });
+      const match = /^data:([^;]+);base64,(.+)$/i.exec(tts.audioDataUrl);
+      if (!match) {
+        throw new Error('Speech engine returned an invalid audio format.');
+      }
+      mimeType = match[1];
+      audioBase64 = match[2];
+    }
+
     if (!req.authUser) {
       incrementGuestChatCount(getGuestVoiceKeys(req));
     }
     res.json({
-      audioBase64: result.audioBase64,
-      mimeType: result.mimeType,
+      audioBase64,
+      mimeType,
     });
   } catch (err) {
     res.status(502).json({
@@ -5025,13 +5059,7 @@ workspaceRouter.get('/motion-video/config', requireAuth, (req, res) => {
     allowedPlanSlugs: cfg.allowedPlanSlugs,
     maxDurationSec: isAdmin ? 120 : cfg.maxDurationSec,
     scriptModelName,
-    voiceoverEnabled:
-      cfg.voiceoverEnabled &&
-      Boolean(
-        resolveProviderApiKey('GEMINI_API_KEY') ||
-          resolveProviderApiKey('OPENAI_API_KEY') ||
-          resolveProviderApiKey('ELEVENLABS_API_KEY')
-      ),
+    voiceoverEnabled: cfg.voiceoverEnabled && isAnyServerTtsConfigured(),
     defaultVoiceName: cfg.defaultVoiceName,
     storyboardModelName,
     renderCodeModelName,
