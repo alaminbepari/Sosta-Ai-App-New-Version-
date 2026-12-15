@@ -1772,6 +1772,161 @@ export const api = {
       body: JSON.stringify(config),
     }),
 
+  adminTestMotionVoice: (payload: {
+    provider: 'auto' | 'cartesia' | 'elevenlabs' | 'gemini' | 'openai' | 'neural';
+    voiceName?: 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
+    text?: string;
+  }) =>
+    requestJson<{
+      ok: boolean;
+      provider: string;
+      engineLabel?: string;
+      audioDurationSec?: number;
+      error?: string;
+      voiceProvidersReady?: {
+        cartesia: boolean;
+        elevenlabs: boolean;
+        gemini: boolean;
+        openai: boolean;
+        neural: boolean;
+      };
+    }>('/api/admin/motion-video/test-voice', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getFileStudioConfig: () =>
+    requestJson<{
+      enabled: boolean;
+      allowed: boolean;
+      planSlug: string;
+      enabledFormats: string[];
+      imageMode: 'hybrid' | 'free-only' | 'design-only' | 'paid-first';
+      fileCreditCost: number;
+      imageCreditCost: number;
+      maxDailyGenerations: number;
+      usedToday: number;
+      imageProvidersReady: {
+        freeKeyless: boolean;
+        builtInDesign: boolean;
+        paidImageApi: boolean;
+        paidModelName: string | null;
+      };
+    }>('/api/file-studio/config'),
+
+  listFileStudioItems: () =>
+    requestJson<{ items: import('../../shared/fileStudio').FileStudioItemRecord[] }>(
+      '/api/file-studio/items'
+    ),
+
+  getFileStudioItem: (itemId: string) =>
+    requestJson<{ item: import('../../shared/fileStudio').FileStudioItemRecord }>(
+      `/api/file-studio/items/${encodeURIComponent(itemId)}`
+    ),
+
+  generateFileStudioItem: (payload: {
+    prompt: string;
+    format: import('../../shared/fileStudio').FileStudioFormat;
+    aspectRatio?: import('../../shared/fileStudio').FileStudioAspectRatio;
+    imageStyle?: import('../../shared/fileStudio').FileStudioImageStyle;
+  }) =>
+    requestJson<{
+      item: import('../../shared/fileStudio').FileStudioItemRecord;
+      creditsBalance?: number;
+    }>('/api/file-studio/generate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  exportFileStudioItemAs: (
+    itemId: string,
+    targetFormat: Exclude<import('../../shared/fileStudio').FileStudioFormat, 'image' | 'svg'>
+  ) =>
+    requestJson<{
+      exported: {
+        fileName: string;
+        mimeType: string;
+        binaryBase64: string;
+        sizeBytes: number;
+      };
+    }>(`/api/file-studio/items/${encodeURIComponent(itemId)}/export`, {
+      method: 'POST',
+      body: JSON.stringify({ targetFormat }),
+    }),
+
+  deleteFileStudioItem: (itemId: string) =>
+    requestJson<{ ok: boolean }>(`/api/file-studio/items/${encodeURIComponent(itemId)}`, {
+      method: 'DELETE',
+    }),
+
+  adminGetFileStudio: () =>
+    requestJson<{
+      config: import('../../shared/fileStudio').FileStudioAdminConfig;
+      models: AIModelRecord[];
+      plans: Array<{
+        id: string;
+        slug: string;
+        name: string;
+        tierLevel: number;
+        isActive: boolean;
+      }>;
+      imageProvidersReady: {
+        freeKeyless: boolean;
+        builtInDesign: boolean;
+        paidImageApi: boolean;
+        paidModelName: string | null;
+      };
+      resolvedModel: {
+        id: string;
+        displayName: string;
+        modelKey: string;
+        providerSlug: string;
+      };
+    }>('/api/admin/file-studio'),
+
+  adminUpdateFileStudio: (config: import('../../shared/fileStudio').FileStudioAdminConfig) =>
+    requestJson<{
+      ok: boolean;
+      config: import('../../shared/fileStudio').FileStudioAdminConfig;
+      imageProvidersReady: {
+        freeKeyless: boolean;
+        builtInDesign: boolean;
+        paidImageApi: boolean;
+        paidModelName: string | null;
+      };
+      resolvedModel: {
+        id: string;
+        displayName: string;
+        modelKey: string;
+        providerSlug: string;
+      };
+    }>('/api/admin/file-studio', {
+      method: 'PUT',
+      body: JSON.stringify(config),
+    }),
+
+  adminTestFileStudioImage: (payload?: {
+    prompt?: string;
+    style?: import('../../shared/fileStudio').FileStudioImageStyle;
+  }) =>
+    requestJson<{
+      ok: boolean;
+      engineLabel?: string;
+      mimeType?: string;
+      sizeBytes?: number;
+      previewKind?: string;
+      error?: string;
+      imageProvidersReady?: {
+        freeKeyless: boolean;
+        builtInDesign: boolean;
+        paidImageApi: boolean;
+        paidModelName: string | null;
+      };
+    }>('/api/admin/file-studio/test-image', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+
   updateMcpServer: (
     id: string,
     payload: {

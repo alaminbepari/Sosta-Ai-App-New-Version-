@@ -8,6 +8,7 @@ import { AdminModelHub } from './AdminModelHub';
 import { AdminTrioAgentPanel } from './AdminTrioAgentPanel';
 import { AdminMcpPanel } from './AdminMcpPanel';
 import { AdminMotionVideoPanel } from './AdminMotionVideoPanel';
+import { AdminFileStudioPanel } from './AdminFileStudioPanel';
 import { AdminLiveModelPicker, type LiveModelSuggestionItem } from './AdminLiveModelPicker';
 import {
   CREDITS_PER_USD,
@@ -49,6 +50,7 @@ import {
   CreditCard,
   DollarSign,
   Download,
+  FileStack,
   Film,
   History,
   KeyRound,
@@ -173,6 +175,7 @@ type AdminTab =
   | 'models'
   | 'trio-agent'
   | 'motion-video'
+  | 'file-studio'
   | 'mcp'
   | 'plans'
   | 'payment-gateways'
@@ -1308,6 +1311,7 @@ export function AdminDashboard({
     { id: 'models', group: 'AI Router', label: 'AI Models & Pricing', icon: Cpu },
     { id: 'trio-agent', group: 'AI Router', label: 'Trio Agent', icon: Workflow },
     { id: 'motion-video', group: 'AI Router', label: 'Motion Video', icon: Film },
+    { id: 'file-studio', group: 'AI Router', label: 'File & Image Studio', icon: FileStack },
     { id: 'mcp', group: 'AI Router', label: 'MCP Connectors', icon: Plug },
     { id: 'plans', group: 'Subscriptions', label: 'Subscription Plans', icon: Layers },
     { id: 'payment-gateways', group: 'Financials', label: 'Payment Gateway', icon: CreditCard },
@@ -2439,6 +2443,16 @@ export function AdminDashboard({
             {/* AI MOTION VIDEO STUDIO CONTROL TAB */}
             {tab === 'motion-video' && (
               <AdminMotionVideoPanel
+                onSaved={(msg) => {
+                  scheduleCloudBackupSync();
+                  flashNotice(msg);
+                }}
+              />
+            )}
+
+            {/* FILE & IMAGE STUDIO CONTROL TAB */}
+            {tab === 'file-studio' && (
+              <AdminFileStudioPanel
                 onSaved={(msg) => {
                   scheduleCloudBackupSync();
                   flashNotice(msg);

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import {
   db,
   getAutomatedGatewayConfig,
+  getFileStudioConfig,
   getManualPaymentConfig,
   getMcpGlobalConfig,
   getMotionVideoConfig,
@@ -17,6 +18,7 @@ import {
   logAdminActivity,
   mapMcpServerRow,
   saveAutomatedGatewayConfig,
+  saveFileStudioConfig,
   saveManualPaymentConfig,
   saveMcpGlobalConfig,
   saveMotionVideoConfig,
@@ -29,8 +31,19 @@ import {
 import {
   getVoiceProviderReadiness,
   resolveMotionModelForStage,
+  testMotionVoiceProvider,
   type MotionPipelineStage,
 } from '../motionVideoService';
+import {
+  generateHybridImage,
+  getHybridImageProvidersReadiness,
+  resolveFileStudioModel,
+} from '../fileStudioService';
+import {
+  FILE_STUDIO_FORMAT_IDS,
+  normalizeFileStudioConfig,
+  type FileStudioAdminConfig,
+} from '../../shared/fileStudio';
 import {
   normalizeMotionVideoConfig,
   type MotionVideoAdminConfig,
@@ -2691,6 +2704,211 @@ adminRouter.put('/motion-video', (req, res) => {
       renderCode: safeResolveMotionModelPreview('renderCode'),
     },
   });
+});
+
+const motionVoiceTestSchema = z.object({
+  provider: z
+    .enum(['auto', 'cartesia', 'elevenlabs', 'gemini', 'openai', 'neural'])
+    .optional()
+    .default('cartesia'),
+  text: z.string().trim().max(400).optional(),
+  voiceName: z.enum(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']).optional(),
+});
+
+adminRouter.post('/motion-video/test-voice', async (req, res) => {
+  const parsed = motionVoiceTestSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid test request.' });
+    return;
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 18_000);
+  try {
+    const result = await testMotionVoiceProvider({
+      provider: parsed.data.provider,
+      text: parsed.data.text,
+      voiceName: parsed.data.voiceName,
+      signal: ctrl.signal,
+    });
+    res.status(result.ok ? 200 : 502).json({
+      ...result,
+      voiceProvidersReady: getVoiceProviderReadiness(),
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+// ============================================================================
+// Hybrid File & Image Studio Admin Control Center
+// ============================================================================
+const fileStudioAdminConfigSchema = z.object({
+  enabled: z.boolean(),
+  modelId: z.string().trim().min(1).max(100).default('auto'),
+  imageMode: z.enum(['hybrid', 'free-only', 'design-only', 'paid-first']).default('hybrid'),
+  enableFreeKeylessImage: z.boolean().default(true),
+  enableBuiltInDesignEngine: z.boolean().default(true),
+  enablePaidImageApi: z.boolean().default(false),
+  enabledFormats: z
+    .array(z.enum(FILE_STUDIO_FORMAT_IDS as [string, ...string[]]))
+    .max(20)
+    .default([...FILE_STUDIO_FORMAT_IDS]),
+  fileCreditCost: z.number().int().min(0).max(100).default(1),
+  imageCreditCost: z.number().int().min(0).max(100).default(2),
+  maxDailyGenerations: z.number().int().min(0).max(10000).default(50),
+  allowedPlanSlugs: z.array(z.string().trim().min(1).max(60)).max(20).default([]),
+});
+
+adminRouter.get('/file-studio', (_req, res) => {
+  const config = getFileStudioConfig();
+  const modelRows = db
+    .prepare(
+      `SELECT m.*, p.slug as provider_slug, p.name as provider_name,
+              p.env_key_name, p.is_active as provider_active
+       FROM ai_models m
+       JOIN ai_providers p ON p.id = m.provider_id
+       ORDER BY m.is_active DESC, p.is_active DESC, m.min_plan_tier ASC, m.display_name ASC`
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  const models = modelRows.map((r) => ({
+    id: String(r.id),
+    providerId: String(r.provider_id),
+    providerSlug: String(r.provider_slug),
+    providerName: String(r.provider_name),
+    providerConfigured: isProviderEnvConfigured(String(r.env_key_name)),
+    providerActive: Boolean(r.provider_active),
+    modelKey: String(r.model_key),
+    displayName: String(r.display_name),
+    description: String(r.description ?? ''),
+    capabilities: JSON.parse(String(r.capabilities_json || '["chat"]')),
+    creditCostBase: Number(r.credit_cost_base),
+    creditCostPer1kTokens: Number(r.credit_cost_per_1k_tokens),
+    providerInputCostPer1m: Number(r.provider_input_cost_per_1m),
+    providerOutputCostPer1m: Number(r.provider_output_cost_per_1m),
+    maxInputTokens: Number(r.max_input_tokens),
+    maxOutputTokens: Number(r.max_output_tokens),
+    minPlanTier: Number(r.min_plan_tier),
+    isActive: Boolean(r.is_active),
+    assignedFamilyId: r.assigned_family_id ? String(r.assigned_family_id) : null,
+    logoUrl: r.logo_url ? String(r.logo_url) : null,
+  }));
+
+  const planRows = db
+    .prepare('SELECT id, slug, name, tier_level, is_active FROM subscription_plans ORDER BY tier_level ASC')
+    .all() as Array<Record<string, unknown>>;
+
+  const resolvedModel = resolveFileStudioModel(config.modelId);
+
+  res.json({
+    config,
+    models,
+    plans: planRows.map((p) => ({
+      id: String(p.id),
+      slug: String(p.slug),
+      name: String(p.name),
+      tierLevel: Number(p.tier_level),
+      isActive: Boolean(p.is_active),
+    })),
+    imageProvidersReady: getHybridImageProvidersReadiness(),
+    resolvedModel: {
+      id: resolvedModel.id,
+      displayName: resolvedModel.displayName,
+      modelKey: resolvedModel.modelKey,
+      providerSlug: resolvedModel.providerSlug,
+    },
+  });
+});
+
+adminRouter.put('/file-studio', (req, res) => {
+  const parsed = fileStudioAdminConfigSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Invalid File & Image Studio configuration.',
+    });
+    return;
+  }
+
+  if (parsed.data.modelId !== 'auto') {
+    const exists = db.prepare('SELECT id FROM ai_models WHERE id = ?').get(parsed.data.modelId);
+    if (!exists) {
+      res.status(400).json({ error: `Selected model (${parsed.data.modelId}) does not exist.` });
+      return;
+    }
+  }
+
+  const normalized: FileStudioAdminConfig = normalizeFileStudioConfig(parsed.data);
+  const saved = saveFileStudioConfig(normalized);
+  const resolvedModel = resolveFileStudioModel(saved.modelId);
+
+  logAdminActivity({
+    adminUserId: req.authUser!.id,
+    action: 'update_file_studio_config',
+    targetType: 'system_settings',
+    targetId: 'fileStudioConfigJson',
+    details: {
+      enabled: saved.enabled,
+      imageMode: saved.imageMode,
+      enabledFormatsCount: saved.enabledFormats.length,
+      fileCreditCost: saved.fileCreditCost,
+      imageCreditCost: saved.imageCreditCost,
+      allowedPlanSlugs: saved.allowedPlanSlugs,
+    },
+  });
+
+  res.json({
+    ok: true,
+    config: saved,
+    imageProvidersReady: getHybridImageProvidersReadiness(),
+    resolvedModel: {
+      id: resolvedModel.id,
+      displayName: resolvedModel.displayName,
+      modelKey: resolvedModel.modelKey,
+      providerSlug: resolvedModel.providerSlug,
+    },
+  });
+});
+
+adminRouter.post('/file-studio/test-image', async (req, res) => {
+  const testSchema = z.object({
+    prompt: z.string().trim().min(2).max(300).optional(),
+    style: z.enum(['auto', 'photo', 'poster', 'logo', 'infographic', 'illustration']).optional(),
+  });
+  const parsed = testSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid test image request.' });
+    return;
+  }
+  const cfg = getFileStudioConfig();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 28_000);
+  try {
+    const out = await generateHybridImage({
+      prompt:
+        parsed.data.prompt ||
+        'Minimalist modern geometric sunrise landscape poster with crisp composition',
+      aspectRatio: '1:1',
+      style: parsed.data.style || 'auto',
+      config: cfg,
+      signal: ctrl.signal,
+    });
+    res.json({
+      ok: true,
+      engineLabel: out.engineLabel,
+      mimeType: out.mimeType,
+      sizeBytes: out.sizeBytes,
+      previewKind: out.previewKind,
+      imageProvidersReady: getHybridImageProvidersReadiness(),
+    });
+  } catch (err) {
+    res.status(502).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Hybrid image test failed.',
+      imageProvidersReady: getHybridImageProvidersReadiness(),
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 });
 
 // ============================================================================

@@ -82,7 +82,7 @@ export interface Conversation {
 
 export interface GeneratedMediaItem {
   id: string;
-  kind: 'image' | 'video';
+  kind: 'image' | 'video' | 'file';
   url: string;
   prompt: string;
   revisedPrompt?: string | null;
@@ -90,6 +90,14 @@ export interface GeneratedMediaItem {
   duration?: string;
   modelId?: string;
   modelName?: string;
+  fileItemId?: string;
+  fileFormat?: import('./fileStudio').FileStudioFormat;
+  fileName?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  previewKind?: 'document' | 'spreadsheet' | 'presentation' | 'code' | 'html' | 'svg' | 'image';
+  engineLabel?: string;
+  altFormats?: Array<Exclude<import('./fileStudio').FileStudioFormat, 'image' | 'svg'>>;
 }
 
 export interface ChatMessage {

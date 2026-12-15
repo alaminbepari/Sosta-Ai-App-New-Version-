@@ -141,3 +141,67 @@ test('detectUnifiedChatIntent avoids false positives on factual questions and ho
   });
   assert.equal(followUp.kind, 'coding');
 });
+
+test('detectUnifiedChatIntent automatically detects PDF, Word, Excel, PowerPoint, and XML file requests in Bangla, Banglish, and English', () => {
+  const banglishMcq = detectUnifiedChatIntent({
+    prompt: 'amk class 3 er jonno 10ta mcq posno mala Kore dau pdf ba word file format a',
+    mode: 'chat',
+  });
+  assert.equal(banglishMcq.kind, 'file');
+  assert.equal(banglishMcq.fileFormat, 'pdf');
+  assert.deepEqual(banglishMcq.secondaryFileFormats, ['docx']);
+
+  const bnWord = detectUnifiedChatIntent({
+    prompt: 'ক্লাস ৫ এর বিজ্ঞান প্রশ্নপত্র ওয়ার্ড ফাইলে বানিয়ে দাও',
+    mode: 'chat',
+  });
+  assert.equal(bnWord.kind, 'file');
+  assert.equal(bnWord.fileFormat, 'docx');
+
+  const excel = detectUnifiedChatIntent({
+    prompt: 'Monthly household budget Excel sheet kore dau',
+    mode: 'chat',
+  });
+  assert.equal(excel.kind, 'file');
+  assert.equal(excel.fileFormat, 'xlsx');
+
+  const pptx = detectUnifiedChatIntent({
+    prompt: 'Create a 5 slide PowerPoint presentation on Renewable Energy',
+    mode: 'chat',
+  });
+  assert.equal(pptx.kind, 'file');
+  assert.equal(pptx.fileFormat, 'pptx');
+
+  const xml = detectUnifiedChatIntent({
+    prompt: 'Generate an XML product catalog for 5 laptops',
+    mode: 'chat',
+  });
+  assert.equal(xml.kind, 'file');
+  assert.equal(xml.fileFormat, 'xml');
+
+  // Factual questions about file formats stay in regular chat
+  const infoPdf = detectUnifiedChatIntent({
+    prompt: 'What is a PDF file and how does XML work?',
+    mode: 'chat',
+  });
+  assert.equal(infoPdf.kind, 'chat');
+});
+
+test('detectUnifiedChatIntent routes thumbnails, posters, and banners to image with smart aspect ratio and style', () => {
+  const ytThumb = detectUnifiedChatIntent({
+    prompt: 'YouTube video er jonno ekta gaming thumbnail banau',
+    mode: 'chat',
+  });
+  assert.equal(ytThumb.kind, 'image');
+  assert.equal(ytThumb.imageAspectRatio, '16:9');
+  assert.equal(ytThumb.imageStyle, 'poster');
+
+  const bnPoster = detectUnifiedChatIntent({
+    prompt: 'ঈদ অফার ৫০% ছাড়ের জন্য একটা পোস্টার বানিয়ে দাও',
+    mode: 'chat',
+  });
+  assert.equal(bnPoster.kind, 'image');
+  assert.equal(bnPoster.imageAspectRatio, '3:4');
+  assert.equal(bnPoster.imageStyle, 'poster');
+});
+

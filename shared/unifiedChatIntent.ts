@@ -1,13 +1,17 @@
 import type { ImageAspectRatio, WorkspaceMode } from './types';
+import type { FileStudioFormat, FileStudioImageStyle } from './fileStudio';
 
 export type UnifiedCapabilityMode = 'auto' | 'coding' | 'image' | 'video';
-export type UnifiedTurnIntentKind = 'chat' | 'coding' | 'image' | 'video';
+export type UnifiedTurnIntentKind = 'chat' | 'coding' | 'image' | 'video' | 'file';
 
 export interface UnifiedTurnIntent {
   kind: UnifiedTurnIntentKind;
   imageAspectRatio: ImageAspectRatio;
+  imageStyle?: FileStudioImageStyle;
   videoAspectRatio: '16:9' | '9:16';
   videoDuration: '5s' | '8s' | '10s' | '15s';
+  fileFormat?: FileStudioFormat;
+  secondaryFileFormats?: Array<Exclude<FileStudioFormat, 'image' | 'svg'>>;
 }
 
 const CODE_BUILD_NOUN_RE =
@@ -20,10 +24,13 @@ const VIDEO_TARGET_RE =
   /(?:\b(?:video|videos|clip|reel|animation|animated\s+video|short\s+film|motion\s+video|cinematic\s+video|text[\s-]to[\s-]video)\b|ভিডিও)/i;
 
 const IMAGE_TARGET_RE =
-  /(?:\b(?:image|images|picture|pic|photo|photograph|illustration|artwork|painting|drawing|sketch|poster|thumbnail|banner|wallpaper|avatar|portrait|logo|icon|chobi)\b|ছবি|ইমেজ|লোগো|পোস্টার)/i;
+  /(?:\b(?:image|images|picture|pic|photo|photograph|illustration|artwork|painting|drawing|sketch|poster|postar|thumbnail|thambnail|thumb|banner|banar|flyer|brochure|cover\s*(?:photo|image|art)?|infographic|wallpaper|avatar|portrait|logo|icon|chobi|chhobi)\b|ছবি|ইমেজ|লোগো|পোস্টার|থাম্বনেইল|থাম্বনেল|ব্যানার|ইনফোগ্রাফিক)/i;
 
 const MEDIA_ACTION_RE =
-  /(?:\b(?:generate|create|make|draw|paint|render|sketch|design|produce|show\s+me|turn\s+into|banau|banao|baniye|ako|kore\s*dau|kore\s*dao)\b|বানাও|বানিয়ে|বানিয়ে|আঁকো|আঁক|এঁকে|তৈরি|দাও)/i;
+  /(?:\b(?:generate|create|make|draw|paint|render|sketch|design|produce|prepare|show\s+me|turn\s+into|give\s+me|banau|banao|baniye|ako|kore\s*dau|kore\s*dao|kore\s*de|kore\s*den|toiri|tairi|chai|lagbe|dorkar|dao|dau)\b|বানাও|বানিয়ে|বানিয়ে|আঁকো|আঁক|এঁকে|তৈরি|করে\s*দাও|দাও|দিন|চাই|লাগবে|দরকার)/i;
+
+const FILE_ACTION_RE =
+  /(?:\b(?:generate|create|make|prepare|write|export|convert|build|give\s+me|download|save\s+as|banau|banao|baniye|likhe|kore\s*(?:dau|dao|de|den)|toiri|tairi|format\s*a|formate|file\s*a|chai|lagbe|dorkar|dao|dau|din)\b|বানাও|বানিয়ে|বানিয়ে|করে\s*দাও|লিখে\s*দাও|তৈরি|ফরম্যাটে|ফাইলে|দাও|দিন|চাই|লাগবে|দরকার)/i;
 
 const NON_GENERATION_QUESTION_RE =
   /^\s*(?:what\s+is|what\s+are|what\s+does|explain|how\s+does|how\s+do|how\s+to|why\s+|tell\s+me\s+about|compare|difference\s+between|search\s+|define\s+|who\s+is|when\s+did|kivabe|ki\s+vabe|কিভাবে|কীভাবে|কেন\s+)/i;
@@ -31,7 +38,7 @@ const NON_GENERATION_QUESTION_RE =
 // Detects capability / conversational questions like "Tmi ki code korte pari?", "Can you code?",
 // "তুমি কি কোড করতে পারো?", "Kya tum website bana sakte ho?" so they stay in regular chat.
 const CAPABILITY_QUESTION_RE =
-  /(?:^\s*(?:tmi|tumi|apni|tui|vai|bhai|bro|ai|sosta\s*ai)?\s*(?:ki|kya)\b.*\b(?:paro|pari|paren|parbe|parba|parben|jano|janen|sakte\s*ho|sakti\s*ho|sakta\s*hai)\b|^\s*(?:তুমি|আপনি|তুই)\s+কি(?:\s|$).*(?:পারো|পারেন|পারি|জানো|জানেন|করতে\s*পার)|^\s*(?:can|could|do|are)\s+(?:you|u)\s+(?:actually\s+|really\s+)?(?:able\s+to\s+)?(?:code|program|write\s+code|do\s+coding|build\s+(?:apps?|websites?|software|code|projects?)|make\s+(?:apps?|websites?|software|code|projects?)|create\s+(?:apps?|websites?|software|code|projects?)|generate\s+(?:images?|videos?|code)|help\s+(?:me\s+)?with\s+coding|debug|develop)\s*\??\s*$)/i;
+  /(?:^\s*(?:tmi|tumi|apni|tui|vai|bhai|bro|ai|sosta\s*ai)?\s*(?:ki|kya)\b.*\b(?:paro|pari|paren|parbe|parba|parben|jano|janen|sakte\s*ho|sakti\s*ho|sakta\s*hai)\b|^\s*(?:তুমি|আপনি|তুই)\s+কি(?:\s|$).*(?:পারো|পারেন|পারি|জানো|জানেন|করতে\s*পার)|^\s*(?:can|could|do|are)\s+(?:you|u)\s+(?:actually\s+|really\s+)?(?:able\s+to\s+)?(?:code|program|write\s+code|do\s+coding|build\s+(?:apps?|websites?|software|code|projects?)|make\s+(?:apps?|websites?|software|code|projects?|pdfs?|files?|docs?|word\s+files?|excel|images?|posters?|thumbnails?)|create\s+(?:apps?|websites?|software|code|projects?|pdfs?|files?|docs?|word\s+files?|excel|images?|posters?|thumbnails?)|generate\s+(?:images?|videos?|code|pdfs?|files?)|help\s+(?:me\s+)?with\s+coding|debug|develop)\s*\??\s*$)/i;
 
 // Heavy / complex project indicators that genuinely benefit from the 3-AI Trio pipeline.
 const HEAVY_PROJECT_NOUN_RE =
@@ -41,6 +48,62 @@ const HEAVY_PROJECT_NOUN_RE =
 const SMALL_CODING_TASK_RE =
   /(?:\b(?:function|snippet|regex|regular\s+expression|one[\s-]?liner|example\s+of|syntax\s+error|typo|console\.log|sort\s+(?:an?\s+)?array|fibonacci|palindrome|factorial|sql\s+query|css\s+(?:snippet|trick|class)|change\s+(?:the\s+)?(?:color|text|title|font|padding|margin|size)|rename\s+|fix\s+(?:this|the)\s+(?:bug|error|typo|padding|margin|alignment))\b)/i;
 
+const FILE_FORMAT_PATTERNS: Array<{ format: FileStudioFormat; regex: RegExp }> = [
+  { format: 'pdf', regex: /(?:\bpdf\b|\.\s*pdf\b|পিডিএফ)/i },
+  {
+    format: 'docx',
+    regex: /(?:\b(?:docx|ms\s*word|word\s+(?:file|doc|document|format)|doc\s+(?:file|format)|\.docx?)\b|ওয়ার্ড\s*(?:ফাইল|ডক|ফরম্যাট)|ওয়ার্ড\s*(?:ফাইল|ডক|ফরম্যাট)|ডক\s*ফাইল)/i,
+  },
+  {
+    format: 'xlsx',
+    regex: /(?:\b(?:xlsx|xls|excel(?:\s+(?:file|sheet|spreadsheet|format))?|spreadsheet\s+(?:file|format))\b|এক্সেল(?:\s*(?:ফাইল|শিট|ফরম্যাট))?)/i,
+  },
+  {
+    format: 'pptx',
+    regex: /(?:\b(?:pptx|ppt|power\s*point|powerpoint|presentation\s+(?:file|slides?|deck)|slide\s*deck)\b|পাওয়ার\s*পয়েন্ট|পাওয়ার\s*পয়েন্ট|প্রেজেন্টেশন\s*ফাইল)/i,
+  },
+  {
+    format: 'xml',
+    regex: /(?:\bxml\b|\.\s*xml\b)/i,
+  },
+  {
+    format: 'csv',
+    regex: /(?:\bcsv\s*(?:file|format|sheet|data|export)?\b|\.\s*csv\b)/i,
+  },
+  {
+    format: 'json',
+    regex: /(?:\bjson\s+(?:file|format|export|dataset)\b|\.\s*json\b)/i,
+  },
+  {
+    format: 'md',
+    regex: /(?:\b(?:markdown|\.md)\s+(?:file|document|format)\b)/i,
+  },
+  {
+    format: 'txt',
+    regex: /(?:\b(?:\.txt|text\s+file|plain\s*text\s+file|notepad\s+file)\b)/i,
+  },
+  {
+    format: 'svg',
+    regex: /(?:\bsvg\s+(?:file|vector|format|download)\b|\.\s*svg\b)/i,
+  },
+  {
+    format: 'html',
+    regex: /(?:\b(?:download|export|save)\b.*\bhtml\s+file\b|\b\.html\s+file\b)/i,
+  },
+];
+
+function detectRequestedFileFormats(prompt: string): FileStudioFormat[] {
+  const matches: Array<{ format: FileStudioFormat; index: number }> = [];
+  for (const { format, regex } of FILE_FORMAT_PATTERNS) {
+    const m = regex.exec(prompt);
+    if (m) {
+      matches.push({ format, index: m.index });
+    }
+  }
+  matches.sort((a, b) => a.index - b.index);
+  return matches.map((m) => m.format);
+}
+
 function extractVideoDuration(prompt: string): '5s' | '8s' | '10s' | '15s' {
   if (/\b15\s*(?:s|sec|secs|second|seconds)\b/i.test(prompt)) return '15s';
   if (/\b10\s*(?:s|sec|secs|second|seconds)\b/i.test(prompt)) return '10s';
@@ -49,15 +112,42 @@ function extractVideoDuration(prompt: string): '5s' | '8s' | '10s' | '15s' {
 }
 
 function extractImageAspectRatio(prompt: string): ImageAspectRatio {
-  if (/\b16\s*:\s*9\b|\bwidescreen\b|\blandscape\b|\bbanner\b|\byoutube\s+thumbnail\b/i.test(prompt)) {
+  if (
+    /\b16\s*:\s*9\b|\bwidescreen\b|\blandscape\b|\bbanner\b|\bbanar\b|\b(?:youtube\s+)?(?:thumbnail|thambnail|thumb)\b|থাম্বনেইল|থাম্বনেল|ব্যানার/i.test(
+      prompt
+    )
+  ) {
     return '16:9';
   }
   if (/\b9\s*:\s*16\b|\bvertical\b|\bstory\b|\breels?\b|\bshorts?\b|\bwallpaper\b/i.test(prompt)) {
     return '9:16';
   }
   if (/\b4\s*:\s*3\b/i.test(prompt)) return '4:3';
-  if (/\b3\s*:\s*4\b|\bportrait\b/i.test(prompt)) return '3:4';
+  if (/\b3\s*:\s*4\b|\bportrait\b|\bposter\b|\bpostar\b|\bflyer\b|পোস্টার/i.test(prompt)) {
+    return '3:4';
+  }
   return '1:1';
+}
+
+function extractImageStyle(prompt: string): FileStudioImageStyle {
+  if (/\b(?:logo|brand\s*mark|emblem|icon)\b|লোগো/i.test(prompt)) return 'logo';
+  if (/\b(?:infographic|timeline\s*graphic|comparison\s*graphic|data\s*poster)\b|ইনফোগ্রাফিক/i.test(prompt)) {
+    return 'infographic';
+  }
+  if (
+    /\b(?:thumbnail|thambnail|thumb|poster|postar|banner|banar|flyer|brochure|cover|ad\s*creative|offer)\b|পোস্টার|থাম্বনেইল|থাম্বনেল|ব্যানার/i.test(
+      prompt
+    )
+  ) {
+    return 'poster';
+  }
+  if (/\b(?:illustration|cartoon|anime|sketch|drawing|painting|vector\s*art|watercolor)\b|আঁকো|এঁকে/i.test(prompt)) {
+    return 'illustration';
+  }
+  if (/\b(?:realistic|photorealistic|photo|photograph|dslr|cinematic|portrait|real\s+life)\b/i.test(prompt)) {
+    return 'photo';
+  }
+  return 'auto';
 }
 
 export function isCapabilityOrInfoQuestion(prompt: string): boolean {
@@ -113,8 +203,9 @@ export function isHeavyProjectBuildPrompt(params: {
 
 /**
  * Classifies what a single unified Chat message is asking for (interactive coding/Canvas app,
- * inline AI image generation, inline AI video generation, or general/web chat), so users can
- * access every capability directly from the default Chat interface.
+ * background file generation [PDF/DOCX/XLSX/PPTX/XML/etc.], inline AI image/poster/thumbnail,
+ * inline AI video generation, or general/web chat), so users can access every capability directly
+ * from the default Chat interface without switching menus.
  */
 export function detectUnifiedChatIntent(params: {
   prompt: string;
@@ -124,6 +215,7 @@ export function detectUnifiedChatIntent(params: {
 }): UnifiedTurnIntent {
   const prompt = (params.prompt || '').trim();
   const imageAspectRatio = extractImageAspectRatio(prompt);
+  const imageStyle = extractImageStyle(prompt);
   const videoAspectRatio: '16:9' | '9:16' = /\b9\s*:\s*16\b|\bvertical\b|\breels?\b|\bshorts?\b|\bportrait\b/i.test(
     prompt
   )
@@ -132,17 +224,18 @@ export function detectUnifiedChatIntent(params: {
   const videoDuration = extractVideoDuration(prompt);
 
   if (params.mode === 'coding') {
-    return { kind: 'coding', imageAspectRatio, videoAspectRatio, videoDuration };
+    return { kind: 'coding', imageAspectRatio, imageStyle, videoAspectRatio, videoDuration };
   }
 
   if (params.mode !== 'chat') {
-    return { kind: 'chat', imageAspectRatio, videoAspectRatio, videoDuration };
+    return { kind: 'chat', imageAspectRatio, imageStyle, videoAspectRatio, videoDuration };
   }
 
   if (params.capabilityOverride && params.capabilityOverride !== 'auto') {
     return {
       kind: params.capabilityOverride,
       imageAspectRatio,
+      imageStyle,
       videoAspectRatio,
       videoDuration,
     };
@@ -151,7 +244,7 @@ export function detectUnifiedChatIntent(params: {
   // Capability questions ("Tmi ki code korte paro?", "Can you code?") and factual questions
   // ("What is React?", "Explain closures") ALWAYS stay in standard chat mode.
   if (CAPABILITY_QUESTION_RE.test(prompt)) {
-    return { kind: 'chat', imageAspectRatio, videoAspectRatio, videoDuration };
+    return { kind: 'chat', imageAspectRatio, imageStyle, videoAspectRatio, videoDuration };
   }
 
   const hasCodeBuildNoun = CODE_BUILD_NOUN_RE.test(prompt);
@@ -159,39 +252,82 @@ export function detectUnifiedChatIntent(params: {
   const hasVideoTarget = VIDEO_TARGET_RE.test(prompt);
   const hasImageTarget = IMAGE_TARGET_RE.test(prompt);
   const hasMediaAction = MEDIA_ACTION_RE.test(prompt);
+  const hasFileAction = FILE_ACTION_RE.test(prompt);
+  const requestedFileFormats = detectRequestedFileFormats(prompt);
   const isPureInformationalQuestion = NON_GENERATION_QUESTION_RE.test(prompt);
 
-  if (isPureInformationalQuestion && !hasCodeAction) {
-    return { kind: 'chat', imageAspectRatio, videoAspectRatio, videoDuration };
+  if (isPureInformationalQuestion && !hasCodeAction && !hasFileAction) {
+    return { kind: 'chat', imageAspectRatio, imageStyle, videoAspectRatio, videoDuration };
+  }
+
+  // Background document/file generation (PDF, Word/DOCX, Excel/XLSX, PowerPoint/PPTX, XML, CSV, etc.)
+  // Skip if user is clearly asking to build a web app/converter tool (e.g. "build a pdf converter app")
+  const isBuildingSoftwareAboutFiles =
+    /\b(?:app|web\s*app|webapp|website|tool|converter\s+app|editor\s+app|viewer\s+app|react|next\.?js|component|dashboard|software|platform)\b/i.test(
+      prompt
+    );
+  if (
+    !isPureInformationalQuestion &&
+    requestedFileFormats.length > 0 &&
+    !isBuildingSoftwareAboutFiles &&
+    (hasFileAction || /\b(?:for|er\s+jonno|জন্য)\b/i.test(prompt))
+  ) {
+    const [primaryFormat, ...restFormats] = requestedFileFormats;
+    const secondary = restFormats.filter(
+      (f): f is Exclude<FileStudioFormat, 'image' | 'svg'> => f !== 'image' && f !== 'svg'
+    );
+    return {
+      kind: 'file',
+      fileFormat: primaryFormat,
+      secondaryFileFormats: secondary.length > 0 ? secondary : undefined,
+      imageAspectRatio,
+      imageStyle,
+      videoAspectRatio,
+      videoDuration,
+    };
   }
 
   // Explicit code/app builds win if user asks to build a video player app / image gallery website
   if (
     hasCodeBuildNoun &&
     hasCodeAction &&
-    !/\b(logo|poster|photo|picture|portrait|thumbnail|video\s+of|clip\s+of)\b/i.test(prompt)
+    !/\b(logo|poster|postar|photo|picture|portrait|thumbnail|thambnail|banner|banar|flyer|infographic|video\s+of|clip\s+of)\b|পোস্টার|থাম্বনেইল|থাম্বনেল|ব্যানার|লোগো/i.test(
+      prompt
+    )
   ) {
-    return { kind: 'coding', imageAspectRatio, videoAspectRatio, videoDuration };
+    return { kind: 'coding', imageAspectRatio, imageStyle, videoAspectRatio, videoDuration };
   }
 
-  if (!isPureInformationalQuestion && hasVideoTarget && hasMediaAction) {
-    return { kind: 'video', imageAspectRatio, videoAspectRatio, videoDuration };
+  // Note: "video er jonno thumbnail banau" mentions "video" as context for a thumbnail!
+  // Let thumbnail/poster/banner image intent win over video when both appear.
+  const isThumbnailOrPosterForVideo =
+    /\b(?:thumbnail|thambnail|thumb|poster|postar|banner|banar|cover)\b|থাম্বনেইল|থাম্বনেল|পোস্টার|ব্যানার/i.test(
+      prompt
+    );
+
+  if (!isPureInformationalQuestion && hasVideoTarget && hasMediaAction && !isThumbnailOrPosterForVideo) {
+    return { kind: 'video', imageAspectRatio, imageStyle, videoAspectRatio, videoDuration };
   }
 
-  if (!isPureInformationalQuestion && hasImageTarget && hasMediaAction && !hasCodeBuildNoun) {
-    return { kind: 'image', imageAspectRatio, videoAspectRatio, videoDuration };
+  if (
+    !isPureInformationalQuestion &&
+    hasImageTarget &&
+    hasMediaAction &&
+    (!hasCodeBuildNoun || isThumbnailOrPosterForVideo)
+  ) {
+    return { kind: 'image', imageAspectRatio, imageStyle, videoAspectRatio, videoDuration };
   }
 
   // Follow-ups in an active coding conversation (e.g. "make the button green" / "fix this error") stay in coding
-  if (params.hasExistingCodingArtifacts && !hasImageTarget && !hasVideoTarget) {
+  if (params.hasExistingCodingArtifacts && !hasImageTarget && !hasVideoTarget && requestedFileFormats.length === 0) {
     if (
       hasCodeBuildNoun ||
       hasCodeAction ||
       /\b(color|dark\s*mode|mobile|responsive|footer|header|error|bug|preview)\b/i.test(prompt)
     ) {
-      return { kind: 'coding', imageAspectRatio, videoAspectRatio, videoDuration };
+      return { kind: 'coding', imageAspectRatio, imageStyle, videoAspectRatio, videoDuration };
     }
   }
 
-  return { kind: 'chat', imageAspectRatio, videoAspectRatio, videoDuration };
+  return { kind: 'chat', imageAspectRatio, imageStyle, videoAspectRatio, videoDuration };
 }

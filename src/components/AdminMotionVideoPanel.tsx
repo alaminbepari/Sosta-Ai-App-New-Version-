@@ -435,6 +435,11 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
   const [modelSearch, setModelSearch] = useState('');
   const [modelFilter, setModelFilter] = useState<'all' | 'enabled' | 'story' | 'animation'>('all');
   const [selectedPlanScope, setSelectedPlanScope] = useState<string>('global');
+  const [testingVoice, setTestingVoice] = useState(false);
+  const [voiceTestResult, setVoiceTestResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -630,6 +635,41 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
       setError(err instanceof Error ? err.message : 'Failed to save Motion Video settings.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleTestVoice = async () => {
+    setTestingVoice(true);
+    setVoiceTestResult(null);
+    try {
+      const targetProvider = config.voiceProvider || 'auto';
+      const res = await api.adminTestMotionVoice({
+        provider: targetProvider,
+        voiceName: config.defaultVoiceName,
+      });
+      if (res.voiceProvidersReady) {
+        setVoiceProvidersReady(res.voiceProvidersReady);
+      }
+      if (res.ok) {
+        setVoiceTestResult({
+          ok: true,
+          message: `Connected: ${res.engineLabel || targetProvider}${
+            res.audioDurationSec ? ` (${res.audioDurationSec}s sample ready)` : ''
+          }`,
+        });
+      } else {
+        setVoiceTestResult({
+          ok: false,
+          message: res.error || 'Voice provider connection failed.',
+        });
+      }
+    } catch (err) {
+      setVoiceTestResult({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Voice connection test failed.',
+      });
+    } finally {
+      setTestingVoice(false);
     }
   };
 
@@ -1143,6 +1183,40 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
             options={voiceToneOptions}
             onChange={(val) => setConfig((prev) => ({ ...prev, defaultVoiceName: val }))}
           />
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <button
+            type="button"
+            disabled={!config.voiceoverEnabled || testingVoice}
+            onClick={() => void handleTestVoice()}
+            className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-[#242B3E] bg-slate-50 dark:bg-[#151B2C] hover:border-[#4F6BFF]/50 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 disabled:opacity-50 transition"
+          >
+            {testingVoice ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#4F6BFF]" />
+            ) : (
+              <Mic className="w-3.5 h-3.5 text-[#4F6BFF]" />
+            )}
+            <span>Test Voice Connection</span>
+          </button>
+
+          {voiceTestResult && (
+            <div
+              role="status"
+              className={`flex-1 min-w-[220px] rounded-lg px-3 py-2 text-xs flex items-center gap-2 ${
+                voiceTestResult.ok
+                  ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30'
+                  : 'bg-red-50 dark:bg-red-500/10 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-500/30'
+              }`}
+            >
+              {voiceTestResult.ok ? (
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="break-words">{voiceTestResult.message}</span>
+            </div>
+          )}
         </div>
       </div>
 

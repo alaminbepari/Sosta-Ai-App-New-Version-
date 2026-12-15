@@ -75,6 +75,7 @@ import { getClientIp } from '../adminSecurity';
 import {
   db,
   getAutomatedGatewayConfig,
+  getFileStudioConfig,
   getManualPaymentConfig,
   getMcpGlobalConfig,
   getMotionVideoConfig,
@@ -88,6 +89,20 @@ import {
   loadDecryptedMcpServersByIds,
   mapMcpServerRow,
 } from '../db';
+import {
+  FILE_STUDIO_FORMAT_IDS,
+  isPlanAllowedForFileStudio,
+  type FileStudioFormat,
+} from '../../shared/fileStudio';
+import {
+  countUserFileStudioItemsToday,
+  deleteUserFileStudioItem,
+  exportStructuredAsFormat,
+  generateFileStudioAsset,
+  getHybridImageProvidersReadiness,
+  getUserFileStudioItem,
+  listUserFileStudioItems,
+} from '../fileStudioService';
 import {
   buildDynamicMcpToolBindings,
   decryptMcpSecret,
@@ -910,10 +925,12 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
   });
 
   try {
-    if (guestIntent.kind === 'image' || guestIntent.kind === 'video') {
+    if (guestIntent.kind === 'image' || guestIntent.kind === 'video' || guestIntent.kind === 'file') {
       const signInMsg =
-        guestIntent.kind === 'image'
-          ? 'Inline **Image Generation** inside SostaAI Chat requires a free signed-in account so your generated images can be saved to your Library. Click **Sign up for free** or **Log in** at the top right, then ask again right here!'
+        guestIntent.kind === 'file'
+          ? 'Automatic **PDF, Word, Excel, PowerPoint, and File Generation** inside Chat requires a free signed-in account so your files can be previewed and downloaded securely. Click **Sign up for free** or **Log in** at the top right, then ask again right here!'
+          : guestIntent.kind === 'image'
+          ? 'Inline **Image, Poster & Thumbnail Generation** inside SostaAI Chat requires a free signed-in account so your generated images can be saved and downloaded. Click **Sign up for free** or **Log in** at the top right, then ask again right here!'
           : 'Inline **Video Generation** inside SostaAI Chat requires a signed-in account so your generated videos can be saved to your Library. Click **Sign up for free** or **Log in** at the top right, then ask again right here!';
       sendEvent('chunk', { text: signInMsg });
       const newUsedCount = incrementGuestChatCount(keys);
@@ -1940,7 +1957,467 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
   });
 
   try {
+    // Background Hybrid File & Image Generation directly inside Main Chat (Admin-controlled)
+    const fileStudioCfg = getFileStudioConfig();
+    const isAdminUser = req.authUser?.role === 'admin';
+    const isBanglaOrBanglishPrompt =
+      /[\u0980-\u09FF]|\b(?:amk|amar|kore\s*dau|kore\s*dao|banau|banao|baniye|er\s*jonno|posno|proshno|tmi|tumi|chai|lagbe|dorkar|chobi|postar|thambnail)\b/i.test(
+        parsed.data.content
+      );
+
+    if (authIntent.kind === 'file' && (fileStudioCfg.enabled || isAdminUser)) {
+      const planAllowed = isPlanAllowedForFileStudio(
+        plan.slug,
+        fileStudioCfg.allowedPlanSlugs,
+        isAdminUser
+      );
+      if (!planAllowed) {
+        const upgradeNote = isBanglaOrBanglishPrompt
+          ? `আপনার বর্তমান **${plan.name}** প্ল্যানে অটোমেটিক ফাইল জেনারেশন চালু নেই। PDF, Word, Excel, PowerPoint ও অন্যান্য ফাইল তৈরি করতে অনুগ্রহ করে আপনার প্ল্যান আপগ্রেড করুন।`
+          : `Automatic file generation is not included on your current **${plan.name}** plan. Please upgrade your subscription to generate downloadable PDF, Word, Excel, and other files directly in chat.`;
+        sendEvent('chunk', { text: upgradeNote });
+        const completedIso = new Date().toISOString();
+        const assistantMsgId = 'msg-' + crypto.randomUUID();
+        db.prepare(`
+          INSERT INTO messages (
+            id, conversation_id, role, content, model_id, attachments_json,
+            input_tokens, output_tokens, credits_charged, agent_steps_json, generated_media_json, created_at
+          ) VALUES (?, ?, 'assistant', ?, ?, '[]', 0, 0, 0, '[]', '[]', ?)
+        `).run(assistantMsgId, conversationId, upgradeNote, effectiveModel.id, completedIso);
+        db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(completedIso, conversationId);
+        sendEvent('done', {
+          conversationId,
+          assistantMessageId: assistantMsgId,
+          inputTokens: 0,
+          outputTokens: 0,
+          creditsUsed: 0,
+          quotaStatus: getUserQuotaStatus(userId),
+          latencyMs: Date.now() - startedAt,
+          agentSteps: [],
+        });
+        res.end();
+        return;
+      }
+
+      const candidateFormats: FileStudioFormat[] = [
+        authIntent.fileFormat || 'pdf',
+        ...(authIntent.secondaryFileFormats || []),
+      ];
+      const chosenFormat = candidateFormats.find(
+        (fmt) => isAdminUser || fileStudioCfg.enabledFormats.includes(fmt)
+      );
+
+      if (chosenFormat) {
+        if (!isAdminUser && fileStudioCfg.maxDailyGenerations > 0) {
+          const usedToday = countUserFileStudioItemsToday(userId);
+          if (usedToday >= fileStudioCfg.maxDailyGenerations) {
+            throw new Error(
+              isBanglaOrBanglishPrompt
+                ? `আজকের সর্বোচ্চ ${fileStudioCfg.maxDailyGenerations}টি ফাইল/ইমেজ তৈরির লিমিট শেষ হয়ে গেছে। আগামীকাল আবার চেষ্টা করুন।`
+                : `Daily limit of ${fileStudioCfg.maxDailyGenerations} generated files/images reached. Please try again tomorrow.`
+            );
+          }
+        }
+
+        const fileCreditCost = isAdminUser
+          ? 0
+          : chosenFormat === 'svg'
+          ? fileStudioCfg.imageCreditCost
+          : fileStudioCfg.fileCreditCost;
+        let updatedBalance: number | undefined;
+        let deductedFileCredits = false;
+
+        if (fileCreditCost > 0) {
+          const userRow = db
+            .prepare('SELECT credits_balance FROM users WHERE id = ?')
+            .get(userId) as { credits_balance: number } | undefined;
+          const currentBal = Number(userRow?.credits_balance ?? 0);
+          if (currentBal < fileCreditCost) {
+            throw new Error(
+              `Insufficient credits. Creating this ${chosenFormat.toUpperCase()} file requires ${fileCreditCost} credit${fileCreditCost === 1 ? '' : 's'}.`
+            );
+          }
+          db.prepare('UPDATE users SET credits_balance = credits_balance - ?, updated_at = ? WHERE id = ?').run(
+            fileCreditCost,
+            new Date().toISOString(),
+            userId
+          );
+          updatedBalance = currentBal - fileCreditCost;
+          deductedFileCredits = true;
+        }
+
+        const stepList: AgentStepEvent[] = [];
+        const pushFileStep = (ev: AgentStepEvent) => {
+          const idx = stepList.findIndex((s) => s.id === ev.id);
+          if (idx === -1) stepList.push(ev);
+          else stepList[idx] = ev;
+          sendEvent('agent_step', ev);
+        };
+
+        const planStepId = `step-file-plan-${crypto.randomUUID().slice(0, 6)}`;
+        pushFileStep({
+          id: planStepId,
+          iteration: 0,
+          kind: 'plan',
+          title: `Preparing ${chosenFormat.toUpperCase()} document`,
+          detail: chosenFormat.toUpperCase(),
+          status: 'done',
+        });
+
+        const buildStepId = `step-file-build-${crypto.randomUUID().slice(0, 6)}`;
+        const buildStartedAt = Date.now();
+        pushFileStep({
+          id: buildStepId,
+          iteration: 1,
+          kind: 'tool',
+          title: `Generating & packaging .${chosenFormat} file`,
+          status: 'running',
+        });
+
+        try {
+          const safeAr = (['1:1', '16:9', '9:16', '4:3', '3:4'].includes(authIntent.imageAspectRatio)
+            ? authIntent.imageAspectRatio
+            : '1:1') as '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
+
+          const generatedItem = await generateFileStudioAsset({
+            userId,
+            prompt: parsed.data.content,
+            format: chosenFormat,
+            aspectRatio: safeAr,
+            imageStyle: authIntent.imageStyle || 'auto',
+            config: fileStudioCfg,
+            signal: abortController.signal,
+          });
+
+          pushFileStep({
+            id: buildStepId,
+            iteration: 1,
+            kind: 'tool',
+            title: `Ready: ${generatedItem.fileName}`,
+            detail: `${(generatedItem.sizeBytes / 1024).toFixed(1)} KB`,
+            status: 'done',
+            durationMs: Date.now() - buildStartedAt,
+          });
+
+          const exportablePool: Array<Exclude<FileStudioFormat, 'image' | 'svg'>> = [
+            ...(authIntent.secondaryFileFormats || []),
+            'pdf',
+            'docx',
+            'xlsx',
+            'pptx',
+            'xml',
+            'csv',
+            'md',
+          ];
+          const altFormats = generatedItem.structuredData
+            ? Array.from(new Set(exportablePool))
+                .filter(
+                  (fmt) =>
+                    fmt !== chosenFormat &&
+                    (isAdminUser || fileStudioCfg.enabledFormats.includes(fmt))
+                )
+                .slice(0, 4)
+            : [];
+
+          const fileMediaItem: GeneratedMediaItem = {
+            id: generatedItem.id,
+            kind: 'file',
+            url: '',
+            prompt: parsed.data.content,
+            modelId: effectiveModel.id,
+            modelName: generatedItem.engineLabel,
+            fileItemId: generatedItem.id,
+            fileFormat: generatedItem.format,
+            fileName: generatedItem.fileName,
+            mimeType: generatedItem.mimeType,
+            sizeBytes: generatedItem.sizeBytes,
+            previewKind: generatedItem.previewKind,
+            engineLabel: generatedItem.engineLabel,
+            altFormats,
+          };
+
+          const altFormatText =
+            altFormats.length > 0
+              ? altFormats
+                  .slice(0, 2)
+                  .map((f) => f.toUpperCase())
+                  .join(' / ')
+              : '';
+
+          const proseSummary = isBanglaOrBanglishPrompt
+            ? `আপনার **${generatedItem.title}** (${chosenFormat.toUpperCase()}) ফাইলটি তৈরি হয়ে গেছে। নিচ থেকে প্রিভিউ দেখতে ও সরাসরি ডাউনলোড করতে পারবেন${
+                altFormatText ? `, অথবা ১-ক্লিকে **${altFormatText}** ফরম্যাটেও ডাউনলোড করতে পারবেন` : ''
+              }।`
+            : `Your **${generatedItem.title}** (${chosenFormat.toUpperCase()}) file is ready. Use the card above to preview or download it${
+                altFormatText ? `, or convert it to **${altFormatText}** in one click` : ''
+              }.`;
+
+          sendEvent('media', fileMediaItem);
+          sendEvent('chunk', { text: proseSummary });
+
+          const latencyMs = Date.now() - startedAt;
+          const assistantMsgId = 'msg-' + crypto.randomUUID();
+          const completedIso = new Date().toISOString();
+          const generatedMediaList: GeneratedMediaItem[] = [fileMediaItem];
+
+          db.prepare(`
+            INSERT INTO messages (
+              id, conversation_id, role, content, model_id, attachments_json,
+              input_tokens, output_tokens, credits_charged, agent_steps_json, generated_media_json, created_at
+            ) VALUES (?, ?, 'assistant', ?, ?, '[]', 0, 0, ?, ?, ?, ?)
+          `).run(
+            assistantMsgId,
+            conversationId,
+            proseSummary,
+            effectiveModel.id,
+            fileCreditCost,
+            JSON.stringify(stepList),
+            JSON.stringify(generatedMediaList),
+            completedIso
+          );
+          db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(completedIso, conversationId);
+          db.prepare(`
+            INSERT OR IGNORE INTO usage_logs (
+              id, user_id, conversation_id, model_id, provider_slug, mode,
+              input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
+              status, error_message, idempotency_key, quota_weight, is_trio, created_at
+            ) VALUES (?, ?, ?, ?, ?, 'file', ?, 0, ?, 0, ?, 'success', NULL, ?, 1, 0, ?)
+          `).run(
+            'usg-' + crypto.randomUUID(),
+            userId,
+            conversationId,
+            effectiveModel.id,
+            effectiveModel.providerSlug,
+            estimateTokenCount(parsed.data.content),
+            fileCreditCost,
+            latencyMs,
+            idempotencyKey,
+            completedIso
+          );
+
+          sendEvent('done', {
+            conversationId,
+            assistantMessageId: assistantMsgId,
+            inputTokens: 0,
+            outputTokens: 0,
+            creditsUsed: fileCreditCost,
+            ...(typeof updatedBalance === 'number' ? { creditsBalance: updatedBalance } : {}),
+            quotaStatus: getUserQuotaStatus(userId),
+            latencyMs,
+            agentSteps: stepList,
+            generatedMedia: generatedMediaList,
+          });
+          res.end();
+          return;
+        } catch (fileErr) {
+          if (deductedFileCredits && fileCreditCost > 0) {
+            db.prepare('UPDATE users SET credits_balance = credits_balance + ?, updated_at = ? WHERE id = ?').run(
+              fileCreditCost,
+              new Date().toISOString(),
+              userId
+            );
+          }
+          throw fileErr;
+        }
+      }
+    }
+
     if (authIntent.kind === 'image' || authIntent.kind === 'video') {
+      // Prefer the Admin-controlled Hybrid Image Engine inside Chat whenever enabled!
+      if (
+        authIntent.kind === 'image' &&
+        (fileStudioCfg.enabled || isAdminUser) &&
+        isPlanAllowedForFileStudio(plan.slug, fileStudioCfg.allowedPlanSlugs, isAdminUser) &&
+        (isAdminUser || fileStudioCfg.enabledFormats.includes('image'))
+      ) {
+        if (!isAdminUser && fileStudioCfg.maxDailyGenerations > 0) {
+          const usedToday = countUserFileStudioItemsToday(userId);
+          if (usedToday >= fileStudioCfg.maxDailyGenerations) {
+            throw new Error(
+              isBanglaOrBanglishPrompt
+                ? `আজকের সর্বোচ্চ ${fileStudioCfg.maxDailyGenerations}টি ফাইল/ইমেজ তৈরির লিমিট শেষ হয়ে গেছে। আগামীকাল আবার চেষ্টা করুন।`
+                : `Daily limit of ${fileStudioCfg.maxDailyGenerations} generated files/images reached. Please try again tomorrow.`
+            );
+          }
+        }
+
+        const imgCreditCost = isAdminUser ? 0 : fileStudioCfg.imageCreditCost;
+        let updatedBalance: number | undefined;
+        let deductedImgCredits = false;
+
+        if (imgCreditCost > 0) {
+          const userRow = db
+            .prepare('SELECT credits_balance FROM users WHERE id = ?')
+            .get(userId) as { credits_balance: number } | undefined;
+          const currentBal = Number(userRow?.credits_balance ?? 0);
+          if (currentBal < imgCreditCost) {
+            throw new Error(
+              `Insufficient credits. Generating an image requires ${imgCreditCost} credit${imgCreditCost === 1 ? '' : 's'}.`
+            );
+          }
+          db.prepare('UPDATE users SET credits_balance = credits_balance - ?, updated_at = ? WHERE id = ?').run(
+            imgCreditCost,
+            new Date().toISOString(),
+            userId
+          );
+          updatedBalance = currentBal - imgCreditCost;
+          deductedImgCredits = true;
+        }
+
+        const stepList: AgentStepEvent[] = [];
+        const pushImgStep = (ev: AgentStepEvent) => {
+          const idx = stepList.findIndex((s) => s.id === ev.id);
+          if (idx === -1) stepList.push(ev);
+          else stepList[idx] = ev;
+          sendEvent('agent_step', ev);
+        };
+
+        const safeAr = (['1:1', '16:9', '9:16', '4:3', '3:4'].includes(authIntent.imageAspectRatio)
+          ? authIntent.imageAspectRatio
+          : '1:1') as '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
+        const chosenStyle = authIntent.imageStyle || 'auto';
+
+        const planStepId = `step-img-plan-${crypto.randomUUID().slice(0, 6)}`;
+        pushImgStep({
+          id: planStepId,
+          iteration: 0,
+          kind: 'plan',
+          title: `Designing ${safeAr} visual (${chosenStyle === 'auto' ? 'Smart Hybrid' : chosenStyle})`,
+          detail: safeAr,
+          status: 'done',
+        });
+
+        const buildStepId = `step-img-gen-${crypto.randomUUID().slice(0, 6)}`;
+        const buildStartedAt = Date.now();
+        pushImgStep({
+          id: buildStepId,
+          iteration: 1,
+          kind: 'tool',
+          title: `Rendering ${safeAr} image`,
+          status: 'running',
+        });
+
+        try {
+          const generatedItem = await generateFileStudioAsset({
+            userId,
+            prompt: parsed.data.content,
+            format: 'image',
+            aspectRatio: safeAr,
+            imageStyle: chosenStyle,
+            config: fileStudioCfg,
+            signal: abortController.signal,
+          });
+
+          pushImgStep({
+            id: buildStepId,
+            iteration: 1,
+            kind: 'tool',
+            title: `Visual ready (${generatedItem.engineLabel})`,
+            detail: `${(generatedItem.sizeBytes / 1024).toFixed(1)} KB`,
+            status: 'done',
+            durationMs: Date.now() - buildStartedAt,
+          });
+
+          const isSmallSvg = generatedItem.mimeType === 'image/svg+xml' && generatedItem.sizeBytes <= 65_000;
+          const liveDataUrl = generatedItem.binaryBase64
+            ? `data:${generatedItem.mimeType};base64,${generatedItem.binaryBase64}`
+            : '';
+
+          const liveMediaItem: GeneratedMediaItem = {
+            id: generatedItem.id,
+            kind: 'image',
+            url: liveDataUrl,
+            prompt: parsed.data.content,
+            aspectRatio: safeAr,
+            modelId: effectiveModel.id,
+            modelName: generatedItem.engineLabel,
+            fileItemId: generatedItem.id,
+            fileFormat: 'image',
+            fileName: generatedItem.fileName,
+            mimeType: generatedItem.mimeType,
+            sizeBytes: generatedItem.sizeBytes,
+            previewKind: generatedItem.previewKind,
+            engineLabel: generatedItem.engineLabel,
+          };
+
+          // Keep DB message row compact for large raster images (ChatFileArtifactCard hydrates securely via fileItemId)
+          const persistedMediaItem: GeneratedMediaItem = {
+            ...liveMediaItem,
+            url: isSmallSvg ? liveDataUrl : '',
+          };
+
+          const proseSummary = isBanglaOrBanglishPrompt
+            ? `আপনার **${generatedItem.title}** তৈরি হয়ে গেছে। নিচ থেকে প্রিভিউ দেখে সরাসরি PNG বা JPG ফরম্যাটে ডাউনলোড করতে পারবেন।`
+            : `Your **${generatedItem.title}** is ready. You can preview it above and download it as PNG or JPG.`;
+
+          sendEvent('media', liveMediaItem);
+          sendEvent('chunk', { text: proseSummary });
+
+          const latencyMs = Date.now() - startedAt;
+          const assistantMsgId = 'msg-' + crypto.randomUUID();
+          const completedIso = new Date().toISOString();
+
+          db.prepare(`
+            INSERT INTO messages (
+              id, conversation_id, role, content, model_id, attachments_json,
+              input_tokens, output_tokens, credits_charged, agent_steps_json, generated_media_json, created_at
+            ) VALUES (?, ?, 'assistant', ?, ?, '[]', 0, 0, ?, ?, ?, ?)
+          `).run(
+            assistantMsgId,
+            conversationId,
+            proseSummary,
+            effectiveModel.id,
+            imgCreditCost,
+            JSON.stringify(stepList),
+            JSON.stringify([persistedMediaItem]),
+            completedIso
+          );
+          db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(completedIso, conversationId);
+          db.prepare(`
+            INSERT OR IGNORE INTO usage_logs (
+              id, user_id, conversation_id, model_id, provider_slug, mode,
+              input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
+              status, error_message, idempotency_key, quota_weight, is_trio, created_at
+            ) VALUES (?, ?, ?, ?, ?, 'image', ?, 0, ?, 0, ?, 'success', NULL, ?, 1, 0, ?)
+          `).run(
+            'usg-' + crypto.randomUUID(),
+            userId,
+            conversationId,
+            effectiveModel.id,
+            effectiveModel.providerSlug,
+            estimateTokenCount(parsed.data.content),
+            imgCreditCost,
+            latencyMs,
+            idempotencyKey,
+            completedIso
+          );
+
+          sendEvent('done', {
+            conversationId,
+            assistantMessageId: assistantMsgId,
+            inputTokens: 0,
+            outputTokens: 0,
+            creditsUsed: imgCreditCost,
+            ...(typeof updatedBalance === 'number' ? { creditsBalance: updatedBalance } : {}),
+            quotaStatus: getUserQuotaStatus(userId),
+            latencyMs,
+            agentSteps: stepList,
+            generatedMedia: [liveMediaItem],
+          });
+          res.end();
+          return;
+        } catch (imgErr) {
+          if (deductedImgCredits && imgCreditCost > 0) {
+            db.prepare('UPDATE users SET credits_balance = credits_balance + ?, updated_at = ? WHERE id = ?').run(
+              imgCreditCost,
+              new Date().toISOString(),
+              userId
+            );
+          }
+          throw imgErr;
+        }
+      }
+
       if (authIntent.kind === 'image' && !runtimeCfg.imageStudioEnabled && req.authUser?.role !== 'admin') {
         throw new Error('Image Studio is currently disabled by the administrator.');
       }
@@ -6246,6 +6723,213 @@ workspaceRouter.post(
     }
   }
 );
+
+// ============================================================================
+// Hybrid File & Image Studio Workspace Routes
+// ============================================================================
+function resolveUserPlanSlugForStudio(userId: string): string {
+  const row = db
+    .prepare(
+      `SELECT p.slug FROM users u LEFT JOIN subscription_plans p ON p.id = u.plan_id WHERE u.id = ?`
+    )
+    .get(userId) as { slug?: string } | undefined;
+  return (row?.slug || 'free').trim().toLowerCase();
+}
+
+workspaceRouter.get('/file-studio/config', requireAuth, (req, res) => {
+  const cfg = getFileStudioConfig();
+  const isAdmin = req.authUser?.role === 'admin';
+  const planSlug = resolveUserPlanSlugForStudio(req.authUser!.id);
+  const allowed = (cfg.enabled || isAdmin) && isPlanAllowedForFileStudio(planSlug, cfg.allowedPlanSlugs, isAdmin);
+  const usedToday = countUserFileStudioItemsToday(req.authUser!.id);
+
+  res.json({
+    enabled: cfg.enabled,
+    allowed,
+    planSlug,
+    enabledFormats: cfg.enabledFormats,
+    imageMode: cfg.imageMode,
+    fileCreditCost: isAdmin ? 0 : cfg.fileCreditCost,
+    imageCreditCost: isAdmin ? 0 : cfg.imageCreditCost,
+    maxDailyGenerations: cfg.maxDailyGenerations,
+    usedToday,
+    imageProvidersReady: getHybridImageProvidersReadiness(),
+  });
+});
+
+workspaceRouter.get('/file-studio/items', requireAuth, (req, res) => {
+  const items = listUserFileStudioItems(req.authUser!.id, 40);
+  res.json({ items });
+});
+
+workspaceRouter.get('/file-studio/items/:id', requireAuth, (req, res) => {
+  const item = getUserFileStudioItem(req.authUser!.id, String(req.params.id || ''));
+  if (!item) {
+    res.status(404).json({ error: 'File item not found.' });
+    return;
+  }
+  res.json({ item });
+});
+
+const fileStudioGenerateSchema = z.object({
+  prompt: z.string().trim().min(2, 'Please describe the file or image you want to create.').max(4000),
+  format: z.enum(FILE_STUDIO_FORMAT_IDS as [string, ...string[]]),
+  aspectRatio: z.enum(['1:1', '16:9', '9:16', '4:3', '3:4']).optional().default('1:1'),
+  imageStyle: z
+    .enum(['auto', 'photo', 'poster', 'logo', 'infographic', 'illustration'])
+    .optional()
+    .default('auto'),
+});
+
+workspaceRouter.post('/file-studio/generate', requireAuth, aiRateLimit, async (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  const parsed = fileStudioGenerateSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid generation request.' });
+    return;
+  }
+
+  const userId = req.authUser!.id;
+  const isAdmin = req.authUser?.role === 'admin';
+  const cfg = getFileStudioConfig();
+
+  if (!cfg.enabled && !isAdmin) {
+    res.status(403).json({ error: 'File & Image Studio is currently disabled by the administrator.' });
+    return;
+  }
+
+  const planSlug = resolveUserPlanSlugForStudio(userId);
+  if (!isPlanAllowedForFileStudio(planSlug, cfg.allowedPlanSlugs, isAdmin)) {
+    res.status(403).json({
+      code: 'PLAN_UPGRADE_REQUIRED',
+      error: 'Your current plan does not include File & Image Studio. Please upgrade to continue.',
+    });
+    return;
+  }
+
+  const format = parsed.data.format as FileStudioFormat;
+  if (!isAdmin && !cfg.enabledFormats.includes(format)) {
+    res.status(403).json({ error: `The ${format.toUpperCase()} format is currently disabled by the administrator.` });
+    return;
+  }
+
+  if (!isAdmin && cfg.maxDailyGenerations > 0) {
+    const usedToday = countUserFileStudioItemsToday(userId);
+    if (usedToday >= cfg.maxDailyGenerations) {
+      res.status(429).json({
+        error: `Daily limit of ${cfg.maxDailyGenerations} File & Image Studio generations reached. Try again tomorrow.`,
+      });
+      return;
+    }
+  }
+
+  const creditCost = isAdmin
+    ? 0
+    : format === 'image' || format === 'svg'
+    ? cfg.imageCreditCost
+    : cfg.fileCreditCost;
+
+  let creditsBalance: number | undefined;
+  let deducted = false;
+  if (creditCost > 0) {
+    const userRow = db
+      .prepare('SELECT credits_balance FROM users WHERE id = ?')
+      .get(userId) as { credits_balance: number } | undefined;
+    const currentBal = Number(userRow?.credits_balance ?? 0);
+    if (currentBal < creditCost) {
+      res.status(402).json({
+        error: `Insufficient credits. This action requires ${creditCost} credit${creditCost === 1 ? '' : 's'}.`,
+      });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    db.prepare('UPDATE users SET credits_balance = credits_balance - ?, updated_at = ? WHERE id = ?').run(
+      creditCost,
+      nowIso,
+      userId
+    );
+    creditsBalance = currentBal - creditCost;
+    deducted = true;
+  }
+
+  const ctrl = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) ctrl.abort();
+  });
+
+  try {
+    const item = await generateFileStudioAsset({
+      userId,
+      prompt: parsed.data.prompt,
+      format,
+      aspectRatio: parsed.data.aspectRatio,
+      imageStyle: parsed.data.imageStyle,
+      config: cfg,
+      signal: ctrl.signal,
+    });
+    res.json({ item, creditsBalance });
+  } catch (err) {
+    if (deducted && creditCost > 0) {
+      db.prepare('UPDATE users SET credits_balance = credits_balance + ?, updated_at = ? WHERE id = ?').run(
+        creditCost,
+        new Date().toISOString(),
+        userId
+      );
+    }
+    console.warn('[FileStudio] generation failed:', err instanceof Error ? err.message : String(err));
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Unable to generate file right now.',
+    });
+  }
+});
+
+const fileStudioExportSchema = z.object({
+  targetFormat: z.enum(['pdf', 'docx', 'xlsx', 'pptx', 'xml', 'csv', 'json', 'html', 'md', 'txt']),
+});
+
+workspaceRouter.post('/file-studio/items/:id/export', requireAuth, async (req, res) => {
+  const parsed = fileStudioExportSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid export format.' });
+    return;
+  }
+  const userId = req.authUser!.id;
+  const isAdmin = req.authUser?.role === 'admin';
+  const cfg = getFileStudioConfig();
+  if (!isAdmin && !cfg.enabledFormats.includes(parsed.data.targetFormat)) {
+    res.status(403).json({
+      error: `Exporting to ${parsed.data.targetFormat.toUpperCase()} is disabled by the administrator.`,
+    });
+    return;
+  }
+  const item = getUserFileStudioItem(userId, String(req.params.id || ''));
+  if (!item) {
+    res.status(404).json({ error: 'File item not found.' });
+    return;
+  }
+  if (!item.structuredData) {
+    res.status(400).json({ error: 'Cross-format export is only available for structured documents.' });
+    return;
+  }
+  try {
+    const exported = await exportStructuredAsFormat(item.structuredData, parsed.data.targetFormat);
+    res.json({ exported });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Unable to convert file format.',
+    });
+  }
+});
+
+workspaceRouter.delete('/file-studio/items/:id', requireAuth, (req, res) => {
+  const deleted = deleteUserFileStudioItem(req.authUser!.id, String(req.params.id || ''));
+  if (!deleted) {
+    res.status(404).json({ error: 'File item not found.' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
 
 
 

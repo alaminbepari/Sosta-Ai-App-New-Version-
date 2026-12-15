@@ -32,6 +32,10 @@ import {
   type MotionVideoAdminConfig,
 } from '../shared/motionVideo';
 import {
+  normalizeFileStudioConfig,
+  type FileStudioAdminConfig,
+} from '../shared/fileStudio';
+import {
   normalizeTrioAgentConfig,
   normalizeVisualBrowserConfig,
   type TrioAgentConfig,
@@ -376,6 +380,25 @@ export function initDatabase(): void {
     );
     CREATE INDEX IF NOT EXISTS idx_motion_jobs_user ON motion_video_jobs(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_motion_jobs_status ON motion_video_jobs(status, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS file_studio_items (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      format TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      file_name TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      engine_label TEXT NOT NULL DEFAULT 'Hybrid Studio',
+      preview_kind TEXT NOT NULL DEFAULT 'document',
+      preview_text TEXT,
+      structured_json TEXT,
+      binary_base64 TEXT,
+      aspect_ratio TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_file_studio_items_user ON file_studio_items(user_id, created_at DESC);
   `);
 
   // Safe migrations for pre-existing databases
@@ -3112,6 +3135,21 @@ export function saveMotionVideoConfig(config: MotionVideoAdminConfig): MotionVid
   db.prepare(
     'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
   ).run('motionVideoConfigJson', JSON.stringify(normalized), nowIso);
+  markLocalAdminModified();
+  return normalized;
+}
+
+export function getFileStudioConfig(): FileStudioAdminConfig {
+  const raw = getSystemSettings();
+  return normalizeFileStudioConfig(raw.fileStudioConfigJson);
+}
+
+export function saveFileStudioConfig(config: FileStudioAdminConfig): FileStudioAdminConfig {
+  const normalized = normalizeFileStudioConfig(config);
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+  ).run('fileStudioConfigJson', JSON.stringify(normalized), nowIso);
   markLocalAdminModified();
   return normalized;
 }

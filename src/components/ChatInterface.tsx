@@ -1,4 +1,4 @@
-﻿import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   canvasSplitVariants,
@@ -58,6 +58,7 @@ import type {
   WorkspaceMode,
 } from '../../shared/types';
 import { api, streamChatRequest, streamGuestChatRequest } from '../lib/api';
+import { ChatFileArtifactCard } from './ChatFileArtifactCard';
 import {
   extractArtifactsFromMessage,
   extractCodingProgressFiles,
@@ -2717,25 +2718,7 @@ export function ChatInterface({
                   {streamingMedia.length > 0 && (
                     <div className="space-y-2.5">
                       {streamingMedia.map((media) => (
-                        <div
-                          key={media.id}
-                          className="max-w-lg rounded-2xl overflow-hidden border border-[#E5E7EB] dark:border-[#32343A] bg-[#FAFAFB] dark:bg-[#191A1D]"
-                        >
-                          {media.kind === 'image' ? (
-                            <img
-                              src={media.url}
-                              alt={media.prompt}
-                              className="w-full max-h-[420px] object-contain bg-black/5 dark:bg-black/30"
-                            />
-                          ) : (
-                            <video
-                              src={media.url}
-                              controls
-                              playsInline
-                              className="w-full max-h-[420px] bg-black"
-                            />
-                          )}
-                        </div>
+                        <ChatFileArtifactCard key={media.id} media={media} />
                       ))}
                     </div>
                   )}
