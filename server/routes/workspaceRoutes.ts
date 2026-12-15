@@ -953,8 +953,9 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
 
     const guestAutoWeb =
       effectiveGuestMode !== 'coding' && detectAutoWebResearch(parsed.data.content);
+    const guestWebSearchOn = parsed.data.webSearchEnabled ?? true;
     const guestUseNativeGrounding = Boolean(
-      parsed.data.webSearchEnabled &&
+      guestWebSearchOn &&
         !parsed.data.agentEnabled &&
         effectiveGuestMode === 'chat'
     );
@@ -965,7 +966,7 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
           ? false
           : Boolean(parsed.data.agentEnabled || guestAutoWeb);
     const guestWebTools = Boolean(
-      parsed.data.webSearchEnabled || parsed.data.agentEnabled || guestAutoWeb || effectiveGuestMode === 'coding'
+      guestWebSearchOn || parsed.data.agentEnabled || guestAutoWeb || effectiveGuestMode === 'coding'
     );
 
     if (guestBrain.instantReply && !guestAgentActive && !guestUseNativeGrounding) {
@@ -1111,13 +1112,10 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
               Math.max(4096, guestBrain.maxOutputTokens)
             )
           : guestBrain.maxOutputTokens;
-      const guestReasoning =
-        parsed.data.reasoningEffort ??
-        (effectiveGuestMode === 'coding'
-          ? 'low'
-          : runtime.smartBrainMode !== 'off'
-          ? guestBrain.reasoningEffort
-          : undefined);
+      const guestReasoning: 'medium' | 'high' | 'xhigh' =
+        parsed.data.reasoningEffort === 'high' || parsed.data.reasoningEffort === 'xhigh'
+          ? parsed.data.reasoningEffort
+          : 'medium';
       result = await routeStreamingCompletion({
         providerSlug: model.providerSlug,
         baseUrl: String(effectiveModelRow.base_url),
@@ -1128,7 +1126,7 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
         maxOutputTokens: guestMaxOutput,
         reasoningEffort: guestReasoning,
         thinkingBudgetTokens: parsed.data.thinkingBudgetTokens,
-        enableWebGrounding: Boolean(parsed.data.webSearchEnabled),
+        enableWebGrounding: guestWebSearchOn,
         maxRetries: Number(effectiveModelRow.max_retries ?? 2),
         signal: abortController.signal,
         onChunk: (delta) => {
@@ -2537,8 +2535,9 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
 
     const authAutoWeb =
       effectiveAuthMode !== 'coding' && detectAutoWebResearch(parsed.data.content);
+    const authWebSearchOn = parsed.data.webSearchEnabled ?? true;
     const authUseNativeGrounding = Boolean(
-      parsed.data.webSearchEnabled &&
+      authWebSearchOn &&
         !parsed.data.agentEnabled &&
         !hasActiveMcp &&
         effectiveAuthMode === 'chat'
@@ -2554,7 +2553,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
                 hasActiveMcp
             );
     const authWebTools = Boolean(
-      parsed.data.webSearchEnabled || parsed.data.agentEnabled || authAutoWeb || effectiveAuthMode === 'coding'
+      authWebSearchOn || parsed.data.agentEnabled || authAutoWeb || effectiveAuthMode === 'coding'
     );
 
     const cachedReply =
@@ -2719,13 +2718,10 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
               Math.max(4096, brain.maxOutputTokens)
             )
           : brain.maxOutputTokens;
-      const singleReasoning =
-        parsed.data.reasoningEffort ??
-        (effectiveAuthMode === 'coding'
-          ? 'low'
-          : runtimeCfg.smartBrainMode !== 'off'
-          ? brain.reasoningEffort
-          : undefined);
+      const singleReasoning: 'medium' | 'high' | 'xhigh' =
+        parsed.data.reasoningEffort === 'high' || parsed.data.reasoningEffort === 'xhigh'
+          ? parsed.data.reasoningEffort
+          : 'medium';
       result = await routeStreamingCompletion({
         providerSlug: effectiveModel.providerSlug,
         baseUrl: String(effectiveModelRow.base_url),
@@ -2736,7 +2732,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         maxOutputTokens: singleMaxOutput,
         reasoningEffort: singleReasoning,
         thinkingBudgetTokens: parsed.data.thinkingBudgetTokens,
-        enableWebGrounding: Boolean(parsed.data.webSearchEnabled),
+        enableWebGrounding: authWebSearchOn,
         structuredOutput: parsed.data.structuredOutput,
         maxRetries: Number(effectiveModelRow.max_retries ?? 2),
         signal: abortController.signal,

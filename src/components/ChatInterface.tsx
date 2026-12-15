@@ -60,7 +60,6 @@ import type {
   GeneratedMediaItem,
   GroundingSource,
   McpWorkspaceStatus,
-  ReasoningEffortLevel,
   UserProfile,
   WorkspaceMode,
 } from '../../shared/types';
@@ -381,8 +380,7 @@ export function ChatInterface({
 
   // Mode-specific controls
   const [codingAgentMode, setCodingAgentMode] = useState<CodingAgentMode>('trio');
-  const [webSearchEnabled, setWebSearchEnabled] = useState(false);
-  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffortLevel>('off');
+  const [reasoningEffort, setReasoningEffort] = useState<'medium' | 'high'>('medium');
   const [agentStages, setAgentStages] = useState<AgentStageEvent[]>([]);
   const [agentSteps, setAgentSteps] = useState<AgentStepEvent[]>([]);
   const streamStartedAtRef = useRef<number>(Date.now());
@@ -1251,8 +1249,8 @@ export function ChatInterface({
           mode: mode === 'writing' || mode === 'coding' ? mode : 'chat',
           agentMode: mode === 'coding' || mode === 'chat' ? codingAgentMode : 'single',
           agentEnabled: mode === 'coding' ? true : undefined,
-          webSearchEnabled: webSearchEnabled || undefined,
-          reasoningEffort: reasoningEffort !== 'off' ? reasoningEffort : undefined,
+          webSearchEnabled: true,
+          reasoningEffort,
           isVoiceMode: opts.isVoiceMode,
           history: opts.regenerate ? historySnapshot.slice(0, -1) : historySnapshot,
         },
@@ -1524,8 +1522,8 @@ export function ChatInterface({
           mode,
           agentMode: mode === 'coding' || mode === 'chat' ? codingAgentMode : 'single',
           agentEnabled: mode === 'coding' ? true : undefined,
-          webSearchEnabled: webSearchEnabled || undefined,
-          reasoningEffort: reasoningEffort !== 'off' ? reasoningEffort : undefined,
+          webSearchEnabled: true,
+          reasoningEffort,
           mcpServerIds:
             !isGuest &&
             (mcpStatus !== null
@@ -2157,61 +2155,32 @@ export function ChatInterface({
                   />
                 )}
 
-                {/* Native Web Search Grounding Toggle (Gemini googleSearch / OpenAI web search / Claude web_search) */}
-                <button
-                  type="button"
-                  onClick={() => setWebSearchEnabled((prev) => !prev)}
-                  disabled={isStreaming}
-                  aria-pressed={webSearchEnabled}
-                  aria-label={webSearchEnabled ? 'Disable Web Search grounding' : 'Enable Web Search grounding'}
-                  title={
-                    webSearchEnabled
-                      ? 'Web Search grounding ON (live sources)'
-                      : 'Search the web for live sources'
-                  }
-                  className={`h-8 px-2.5 rounded-full inline-flex items-center gap-1.5 text-xs font-medium shrink-0 transition-all active:scale-95 disabled:opacity-40 ${
-                    webSearchEnabled
-                      ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/40'
-                      : 'text-[#5C5C5C] dark:text-[#A1A1AA] hover:bg-[#F3F3F3] dark:hover:bg-[#333333] border border-transparent'
-                  }`}
-                >
-                  <Globe className="w-3.5 h-3.5 shrink-0" />
-                  <span className="hidden sm:inline">Search</span>
-                </button>
-
-                {/* Thinking / Reasoning Effort Selector (Gemini thinkingConfig / OpenAI reasoning_effort / Claude Extended Thinking) */}
+                {/* Thinking / Reasoning Effort Selector: always Medium by default, user can switch between Medium and High */}
                 <button
                   type="button"
                   onClick={() =>
-                    setReasoningEffort((prev) =>
-                      prev === 'off'
-                        ? 'low'
-                        : prev === 'low'
-                          ? 'medium'
-                          : prev === 'medium'
-                            ? 'high'
-                            : 'off'
-                    )
+                    setReasoningEffort((prev) => (prev === 'high' ? 'medium' : 'high'))
                   }
                   disabled={isStreaming}
-                  aria-pressed={reasoningEffort !== 'off'}
+                  aria-pressed={reasoningEffort === 'high'}
                   aria-label={`Thinking mode: ${reasoningEffort}`}
-                  title={`Thinking / Reasoning mode: ${
-                    reasoningEffort === 'off'
-                      ? 'Off (click to enable Low / Medium / High)'
-                      : `${reasoningEffort.toUpperCase()} (click to cycle)`
+                  title={`Thinking mode: ${
+                    reasoningEffort === 'high'
+                      ? 'High (click to switch to Medium)'
+                      : 'Medium (click to switch to High)'
                   }`}
                   className={`h-8 px-2.5 rounded-full inline-flex items-center gap-1.5 text-xs font-medium shrink-0 transition-all active:scale-95 disabled:opacity-40 ${
-                    reasoningEffort !== 'off'
-                      ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/40'
-                      : 'text-[#5C5C5C] dark:text-[#A1A1AA] hover:bg-[#F3F3F3] dark:hover:bg-[#333333] border border-transparent'
+                    reasoningEffort === 'high'
+                      ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/50'
+                      : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/30 hover:bg-amber-500/15'
                   }`}
                 >
                   <Brain className="w-3.5 h-3.5 shrink-0" />
+                  <span className="sm:hidden text-[11px]">
+                    {reasoningEffort === 'high' ? 'High' : 'Med'}
+                  </span>
                   <span className="hidden sm:inline">
-                    {reasoningEffort === 'off'
-                      ? 'Think'
-                      : `Think: ${reasoningEffort.charAt(0).toUpperCase()}${reasoningEffort.slice(1)}`}
+                    {reasoningEffort === 'high' ? 'Think: High' : 'Think: Medium'}
                   </span>
                 </button>
 
