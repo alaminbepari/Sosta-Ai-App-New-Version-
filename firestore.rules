@@ -18,6 +18,10 @@ service cloud.firestore {
       return request.resource.data;
     }
 
+    function existing() {
+      return resource.data;
+    }
+
     function isVerifiedOwner(userId) {
       return isVerifiedUser() && request.auth.uid == userId;
     }
@@ -26,6 +30,120 @@ service cloud.firestore {
       return isVerifiedUser() && (
         request.auth.token.email == 'shuvoniloy7@gmail.com' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidAppConfigSettings(data) {
+      return data.keys().hasOnly([
+          'siteName', 'tagline', 'supportEmail', 'allowRegistration', 'defaultFreeCredits',
+          'maintenanceMode', 'maintenanceMessage', 'announcementEnabled', 'announcementText',
+          'guestChatEnabled', 'guestChatLimit', 'voiceChatEnabled', 'imageStudioEnabled',
+          'videoStudioEnabled', 'fileUploadEnabled', 'defaultNewUserModelId', 'backgroundModelId',
+          'openrouterProfitMarginPercent', 'smartBrainMode', 'globalSystemPrompt',
+          'providerFamilyVisibility', 'providerFamilyBranding', 'promoCampaign',
+          'trioAgentConfig', 'visualBrowserConfig', 'motionVideoConfig', 'mcpGlobalConfig',
+          'modelCount', 'planCount', 'updatedBy', 'updatedAt'
+        ])
+        && (!('siteName' in data) || (data.siteName is string && data.siteName.size() >= 1 && data.siteName.size() <= 80))
+        && (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 200))
+        && (!('supportEmail' in data) || (data.supportEmail is string && data.supportEmail.size() <= 254))
+        && (!('allowRegistration' in data) || data.allowRegistration is bool)
+        && (!('defaultFreeCredits' in data) || (data.defaultFreeCredits is number && data.defaultFreeCredits >= 0 && data.defaultFreeCredits <= 10000000))
+        && (!('maintenanceMode' in data) || data.maintenanceMode is bool)
+        && (!('maintenanceMessage' in data) || (data.maintenanceMessage is string && data.maintenanceMessage.size() <= 400))
+        && (!('announcementEnabled' in data) || data.announcementEnabled is bool)
+        && (!('announcementText' in data) || (data.announcementText is string && data.announcementText.size() <= 400))
+        && (!('guestChatEnabled' in data) || data.guestChatEnabled is bool)
+        && (!('guestChatLimit' in data) || (data.guestChatLimit is number && data.guestChatLimit >= 0 && data.guestChatLimit <= 100))
+        && (!('voiceChatEnabled' in data) || data.voiceChatEnabled is bool)
+        && (!('imageStudioEnabled' in data) || data.imageStudioEnabled is bool)
+        && (!('videoStudioEnabled' in data) || data.videoStudioEnabled is bool)
+        && (!('fileUploadEnabled' in data) || data.fileUploadEnabled is bool)
+        && (!('defaultNewUserModelId' in data) || (data.defaultNewUserModelId is string && data.defaultNewUserModelId.size() <= 120))
+        && (!('backgroundModelId' in data) || (data.backgroundModelId is string && data.backgroundModelId.size() <= 120))
+        && (!('openrouterProfitMarginPercent' in data) || (data.openrouterProfitMarginPercent is number && data.openrouterProfitMarginPercent >= 0 && data.openrouterProfitMarginPercent <= 85))
+        && (!('smartBrainMode' in data) || data.smartBrainMode in ['same_family', 'cross_provider', 'off'])
+        && (!('globalSystemPrompt' in data) || (data.globalSystemPrompt is string && data.globalSystemPrompt.size() <= 2000))
+        && (!('providerFamilyVisibility' in data) || (data.providerFamilyVisibility is map && data.providerFamilyVisibility.keys().size() <= 40))
+        && (!('providerFamilyBranding' in data) || (data.providerFamilyBranding is map && data.providerFamilyBranding.keys().size() <= 40))
+        && (!('promoCampaign' in data) || (data.promoCampaign is map && data.promoCampaign.keys().size() <= 20))
+        && (!('trioAgentConfig' in data) || (data.trioAgentConfig is map && data.trioAgentConfig.keys().size() <= 20))
+        && (!('visualBrowserConfig' in data) || (data.visualBrowserConfig is map && data.visualBrowserConfig.keys().size() <= 20))
+        && (!('motionVideoConfig' in data) || (data.motionVideoConfig is map && data.motionVideoConfig.keys().size() <= 25))
+        && (!('mcpGlobalConfig' in data) || (data.mcpGlobalConfig is map && data.mcpGlobalConfig.keys().size() <= 20))
+        && (!('modelCount' in data) || data.modelCount is number)
+        && (!('planCount' in data) || data.planCount is number)
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 254));
+    }
+
+    function isValidAppConfigCatalog(data) {
+      return data.keys().hasAll(['providers', 'models', 'plans', 'updatedAt'])
+        && data.keys().hasOnly(['providers', 'models', 'plans', 'updatedBy', 'updatedAt'])
+        && data.providers is list && data.providers.size() <= 50
+        && (data.providers.size() == 0 || data.providers[0] is map)
+        && data.models is list && data.models.size() <= 250
+        && (data.models.size() == 0 || data.models[0] is map)
+        && data.plans is list && data.plans.size() <= 50
+        && (data.plans.size() == 0 || data.plans[0] is map)
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 254));
+    }
+
+    function isValidAppConfigPayments(data) {
+      return data.keys().hasOnly([
+          'enabled', 'bkashEnabled', 'bkashNumber', 'bkashAccountType',
+          'nagadEnabled', 'nagadNumber', 'nagadAccountType', 'bdtRate', 'instructions',
+          'stripeEnabled', 'sslcommerzEnabled', 'bkashTokenizedEnabled', 'updatedBy', 'updatedAt'
+        ])
+        && (!('enabled' in data) || data.enabled is bool)
+        && (!('bkashEnabled' in data) || data.bkashEnabled is bool)
+        && (!('bkashNumber' in data) || (data.bkashNumber is string && data.bkashNumber.size() <= 20))
+        && (!('bkashAccountType' in data) || data.bkashAccountType in ['personal', 'merchant', 'agent'])
+        && (!('nagadEnabled' in data) || data.nagadEnabled is bool)
+        && (!('nagadNumber' in data) || (data.nagadNumber is string && data.nagadNumber.size() <= 20))
+        && (!('nagadAccountType' in data) || data.nagadAccountType in ['personal', 'merchant', 'agent'])
+        && (!('bdtRate' in data) || (data.bdtRate is number && data.bdtRate >= 50 && data.bdtRate <= 500))
+        && (!('instructions' in data) || (data.instructions is string && data.instructions.size() <= 600))
+        && (!('stripeEnabled' in data) || data.stripeEnabled is bool)
+        && (!('sslcommerzEnabled' in data) || data.sslcommerzEnabled is bool)
+        && (!('bkashTokenizedEnabled' in data) || data.bkashTokenizedEnabled is bool)
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 254));
+    }
+
+    function isValidAppConfigDoc(docId, data) {
+      return (docId == 'settings' && isValidAppConfigSettings(data))
+        || (docId == 'catalog' && isValidAppConfigCatalog(data))
+        || (docId == 'payments' && isValidAppConfigPayments(data));
+    }
+
+    function isValidAdminVaultDoc(docId, data) {
+      return (
+        docId == 'security'
+        && data.keys().hasAll(['docType', 'adminPortalPath', 'adminGoogleOnly', 'updatedAt'])
+        && data.keys().hasOnly(['docType', 'adminPortalPath', 'adminGoogleOnly', 'updatedBy', 'updatedAt'])
+        && data.docType == 'security'
+        && data.adminPortalPath is string && data.adminPortalPath.size() >= 2 && data.adminPortalPath.size() <= 64
+        && data.adminGoogleOnly is bool
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 254))
+      ) || (
+        docId == 'mcpServers'
+        && data.keys().hasAll(['docType', 'servers', 'updatedAt'])
+        && data.keys().hasOnly(['docType', 'servers', 'updatedBy', 'updatedAt'])
+        && data.docType == 'mcpServers'
+        && data.servers is list && data.servers.size() <= 100
+        && (data.servers.size() == 0 || data.servers[0] is map)
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 254))
+      ) || (
+        docId == 'accounts'
+        && data.keys().hasAll(['docType', 'users', 'subscriptions', 'payments', 'updatedAt'])
+        && data.keys().hasOnly(['docType', 'users', 'subscriptions', 'payments', 'updatedBy', 'updatedAt'])
+        && data.docType == 'accounts'
+        && data.users is list && data.users.size() <= 500
+        && (data.users.size() == 0 || data.users[0] is map)
+        && data.subscriptions is list && data.subscriptions.size() <= 500
+        && (data.subscriptions.size() == 0 || data.subscriptions[0] is map)
+        && data.payments is list && data.payments.size() <= 500
+        && (data.payments.size() == 0 || data.payments[0] is map)
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 254))
       );
     }
 
@@ -43,20 +161,53 @@ service cloud.firestore {
     }
 
     match /appConfig/{docId} {
-      allow get: if docId in ['settings', 'catalog', 'payments'];
+      allow get: if isValidId(docId) && docId in ['settings', 'catalog', 'payments'];
       allow list: if false;
-      allow create: if docId in ['settings', 'catalog', 'payments']
+      allow create: if isValidId(docId)
+        && isValidAppConfigDoc(docId, incoming())
         && isAdmin()
         && incoming().updatedAt == request.time;
-      allow update: if docId in ['settings', 'catalog', 'payments']
+      allow update: if isValidId(docId)
+        && isValidAppConfigDoc(docId, incoming())
         && isAdmin()
         && incoming().updatedAt == request.time
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'siteName', 'tagline', 'supportEmail', 'allowRegistration',
-          'defaultFreeCredits', 'modelCount', 'planCount',
-          'enabled', 'bkashEnabled', 'bkashNumber', 'bkashAccountType',
-          'nagadEnabled', 'nagadNumber', 'nagadAccountType', 'bdtRate', 'instructions',
-          'stripeEnabled', 'sslcommerzEnabled', 'bkashTokenizedEnabled', 'updatedBy', 'updatedAt'
+        && (
+          (docId == 'settings' && incoming().diff(existing()).affectedKeys().hasOnly([
+            'siteName', 'tagline', 'supportEmail', 'allowRegistration', 'defaultFreeCredits',
+            'maintenanceMode', 'maintenanceMessage', 'announcementEnabled', 'announcementText',
+            'guestChatEnabled', 'guestChatLimit', 'voiceChatEnabled', 'imageStudioEnabled',
+            'videoStudioEnabled', 'fileUploadEnabled', 'defaultNewUserModelId', 'backgroundModelId',
+            'openrouterProfitMarginPercent', 'smartBrainMode', 'globalSystemPrompt',
+            'providerFamilyVisibility', 'providerFamilyBranding', 'promoCampaign',
+            'trioAgentConfig', 'visualBrowserConfig', 'motionVideoConfig', 'mcpGlobalConfig',
+            'modelCount', 'planCount', 'updatedBy', 'updatedAt'
+          ])) ||
+          (docId == 'catalog' && incoming().diff(existing()).affectedKeys().hasOnly([
+            'providers', 'models', 'plans', 'updatedBy', 'updatedAt'
+          ])) ||
+          (docId == 'payments' && incoming().diff(existing()).affectedKeys().hasOnly([
+            'enabled', 'bkashEnabled', 'bkashNumber', 'bkashAccountType',
+            'nagadEnabled', 'nagadNumber', 'nagadAccountType', 'bdtRate', 'instructions',
+            'stripeEnabled', 'sslcommerzEnabled', 'bkashTokenizedEnabled', 'updatedBy', 'updatedAt'
+          ]))
+        );
+      allow delete: if false;
+    }
+
+    match /adminVault/{docId} {
+      allow get: if isValidId(docId) && docId in ['security', 'mcpServers', 'accounts'] && isAdmin();
+      allow list: if false;
+      allow create: if isValidId(docId)
+        && isValidAdminVaultDoc(docId, incoming())
+        && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(docId)
+        && isValidAdminVaultDoc(docId, incoming())
+        && isAdmin()
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'docType', 'adminPortalPath', 'adminGoogleOnly', 'servers',
+          'users', 'subscriptions', 'payments', 'updatedBy', 'updatedAt'
         ]);
       allow delete: if false;
     }

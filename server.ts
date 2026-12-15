@@ -3,7 +3,8 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
-import { hydratePaymentConfigFromFirestore, initDatabase } from './server/db';
+import { initDatabase } from './server/db';
+import { hydrateAppStateFromFirestore } from './server/cloudPersistence';
 import { resumeInterruptedMotionJobs } from './server/motionJobRunner';
 import { authRouter } from './server/routes/authRoutes';
 import { handleMcpOAuthCallback, workspaceRouter } from './server/routes/workspaceRoutes';
@@ -20,9 +21,14 @@ import {
 
 initDatabase();
 resumeInterruptedMotionJobs();
-void hydratePaymentConfigFromFirestore();
 
 async function startServer() {
+  await hydrateAppStateFromFirestore().catch((err) => {
+    console.warn(
+      '[CloudPersistence] Startup hydration skipped:',
+      err instanceof Error ? err.message : err
+    );
+  });
   const app = express();
   app.set('trust proxy', true);
   const isCloudRun = Boolean(

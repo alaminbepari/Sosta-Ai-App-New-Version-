@@ -2940,6 +2940,33 @@ export function getSystemSettings(): Record<string, string> {
   return map;
 }
 
+let suppressAdminModifiedTracking = false;
+
+export function markLocalAdminModified(): void {
+  if (suppressAdminModifiedTracking) return;
+  const nowIso = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO system_settings (key, value, updated_at)
+    VALUES ('localAdminModifiedAt', ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `).run(nowIso, nowIso);
+  try {
+    db.pragma('wal_checkpoint(PASSIVE)');
+  } catch {
+    // Ignore checkpoint errors if WAL mode is not active
+  }
+}
+
+export function withSuppressedAdminModifiedTracking<T>(fn: () => T): T {
+  const prev = suppressAdminModifiedTracking;
+  suppressAdminModifiedTracking = true;
+  try {
+    return fn();
+  } finally {
+    suppressAdminModifiedTracking = prev;
+  }
+}
+
 export function getProviderFamilyVisibility(): ProviderFamilyVisibilityMap {
   const raw = getSystemSettings();
   return parseProviderFamilyVisibility(raw.providerFamilyVisibility);
@@ -2956,6 +2983,7 @@ export function saveProviderFamilyVisibility(
     VALUES ('providerFamilyVisibility', ?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
   `).run(JSON.stringify(next), nowIso);
+  markLocalAdminModified();
   return next;
 }
 
@@ -2988,11 +3016,7 @@ export function saveProviderFamilyBranding(
     VALUES ('providerFamilyBranding', ?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
   `).run(JSON.stringify(validated), nowIso);
-  try {
-    db.pragma('wal_checkpoint(PASSIVE)');
-  } catch {
-    // Ignore checkpoint errors if WAL mode is not active
-  }
+  markLocalAdminModified();
   return validated;
 }
 
@@ -3009,11 +3033,7 @@ export function savePromoCampaignConfig(cfg: PromoCampaignConfig): PromoCampaign
     VALUES ('promoCampaign', ?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
   `).run(JSON.stringify(clean), nowIso);
-  try {
-    db.pragma('wal_checkpoint(PASSIVE)');
-  } catch {
-    // Ignore checkpoint errors if WAL mode is not active
-  }
+  markLocalAdminModified();
   return getPromoCampaignConfig();
 }
 
@@ -3062,11 +3082,7 @@ export function saveTrioAgentConfig(config: TrioAgentConfig): TrioAgentConfig {
   db.prepare(
     'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
   ).run('trioAgentConfigJson', JSON.stringify(normalized), nowIso);
-  try {
-    db.pragma('wal_checkpoint(PASSIVE)');
-  } catch {
-    // Ignore checkpoint errors if WAL mode is not active
-  }
+  markLocalAdminModified();
   return normalized;
 }
 
@@ -3081,11 +3097,7 @@ export function saveVisualBrowserConfig(config: VisualBrowserConfig): VisualBrow
   db.prepare(
     'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
   ).run('visualBrowserConfigJson', JSON.stringify(normalized), nowIso);
-  try {
-    db.pragma('wal_checkpoint(PASSIVE)');
-  } catch {
-    // Ignore checkpoint errors if WAL mode is not active
-  }
+  markLocalAdminModified();
   return normalized;
 }
 
@@ -3100,11 +3112,7 @@ export function saveMotionVideoConfig(config: MotionVideoAdminConfig): MotionVid
   db.prepare(
     'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
   ).run('motionVideoConfigJson', JSON.stringify(normalized), nowIso);
-  try {
-    db.pragma('wal_checkpoint(PASSIVE)');
-  } catch {
-    // Ignore checkpoint errors if WAL mode is not active
-  }
+  markLocalAdminModified();
   return normalized;
 }
 
@@ -3160,11 +3168,7 @@ export function saveManualPaymentConfig(cfg: ManualPaymentConfig): ManualPayment
     upsert.run('manualPaymentInstructions', cfg.instructions.trim().slice(0, 600), nowIso);
   });
   tx();
-  try {
-    db.pragma('wal_checkpoint(PASSIVE)');
-  } catch {
-    // Ignore checkpoint errors if WAL mode is not active
-  }
+  markLocalAdminModified();
   return getManualPaymentConfig();
 }
 
@@ -3190,11 +3194,7 @@ export function saveAutomatedGatewayConfig(
     upsert.run('gatewayBkashTokenizedEnabled', String(Boolean(cfg.bkash)), nowIso);
   });
   tx();
-  try {
-    db.pragma('wal_checkpoint(PASSIVE)');
-  } catch {
-    // Ignore checkpoint errors if WAL mode is not active
-  }
+  markLocalAdminModified();
   return getAutomatedGatewayConfig();
 }
 
@@ -3305,6 +3305,7 @@ export function logAdminActivity(params: {
     JSON.stringify(params.details ?? {}),
     new Date().toISOString()
   );
+  markLocalAdminModified();
 }
 
 // ============================================================================
@@ -3368,11 +3369,7 @@ export function saveMcpGlobalConfig(cfg: Partial<McpGlobalConfig>): McpGlobalCon
     VALUES ('mcpGlobalConfigJson', ?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
   `).run(JSON.stringify(merged), nowIso);
-  try {
-    db.pragma('wal_checkpoint(PASSIVE)');
-  } catch {
-    // Ignore WAL checkpoint error
-  }
+  markLocalAdminModified();
   return merged;
 }
 

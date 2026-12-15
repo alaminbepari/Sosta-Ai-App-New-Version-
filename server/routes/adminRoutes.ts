@@ -99,6 +99,8 @@ import {
   parseManualPaymentMetadata,
   validateBdMobileNumber,
 } from '../../shared/manualPaymentLogic';
+import type { CloudRestorePayload } from '../../shared/cloudBackup';
+import { exportAdminCloudSnapshot, restoreFromCloudSnapshot } from '../cloudPersistence';
 
 const OWNER_ADMIN_EMAIL = 'shuvoniloy7@gmail.com';
 
@@ -3057,3 +3059,83 @@ adminRouter.delete('/mcp/servers/:id', (req, res) => {
   res.json({ ok: true });
 });
 
+// ============================================================================
+// Cloud Backup Snapshot & Restore (Firestore Zero-Reset Persistence)
+// ============================================================================
+const cloudRestorePayloadSchema = z.object({
+  cloudUpdatedAt: z.string().nullable().optional(),
+  force: z.boolean().optional(),
+  settings: z.record(z.string(), z.unknown()).nullable().optional(),
+  catalog: z
+    .object({
+      providers: z.array(z.record(z.string(), z.unknown())).max(50).optional(),
+      models: z.array(z.record(z.string(), z.unknown())).max(250).optional(),
+      plans: z.array(z.record(z.string(), z.unknown())).max(50).optional(),
+    })
+    .nullable()
+    .optional(),
+  payments: z
+    .object({
+      manualPayment: z.record(z.string(), z.unknown()).nullable().optional(),
+      automatedGateways: z.record(z.string(), z.unknown()).nullable().optional(),
+    })
+    .nullable()
+    .optional(),
+  security: z
+    .object({
+      adminPortalPath: z.string().min(2).max(64).optional(),
+      adminGoogleOnly: z.boolean().optional(),
+    })
+    .nullable()
+    .optional(),
+  mcpServers: z.array(z.record(z.string(), z.unknown())).max(100).nullable().optional(),
+  accounts: z
+    .object({
+      users: z.array(z.record(z.string(), z.unknown())).max(500).optional(),
+      subscriptions: z.array(z.record(z.string(), z.unknown())).max(500).optional(),
+      payments: z.array(z.record(z.string(), z.unknown())).max(500).optional(),
+    })
+    .nullable()
+    .optional(),
+});
+
+adminRouter.get('/cloud-snapshot', (_req, res) => {
+  res.json(exportAdminCloudSnapshot());
+});
+
+adminRouter.post('/cloud-restore', (req, res) => {
+  const parsed = cloudRestorePayloadSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Invalid cloud restore payload.',
+    });
+    return;
+  }
+
+  const payload = parsed.data as unknown as CloudRestorePayload;
+  const result = restoreFromCloudSnapshot(payload, {
+    onlyIfLocalUnmodified: !parsed.data.force,
+    markAsLocalModified: Boolean(parsed.data.force),
+  });
+
+  if (result.restored) {
+    clearProviderRouteCache();
+    logAdminActivity({
+      adminUserId: req.authUser!.id,
+      action: 'restore_cloud_backup',
+      targetType: 'system_settings',
+      targetId: 'cloud_backup',
+      details: {
+        sections: result.sections,
+        force: Boolean(parsed.data.force),
+      },
+    });
+  }
+
+  res.json({
+    ok: true,
+    restored: result.restored,
+    sections: result.sections,
+    snapshot: exportAdminCloudSnapshot(),
+  });
+});

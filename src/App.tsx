@@ -30,6 +30,7 @@ import { auth } from './lib/firebase';
 import {
   clearFirestoreSyncQueue,
   ensureFirestoreUserProfile,
+  reconcileAdminCloudState,
   subscribeAppSettings,
 } from './lib/firestoreSync';
 import {
@@ -426,6 +427,37 @@ export default function App() {
       unsubscribe();
     };
   }, []);
+
+  const cloudReconciledAdminUidRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (user?.role !== 'admin' || !firebaseUid || !auth.currentUser?.emailVerified) {
+      return;
+    }
+    if (cloudReconciledAdminUidRef.current === user.id) {
+      return;
+    }
+    cloudReconciledAdminUidRef.current = user.id;
+    let active = true;
+    void reconcileAdminCloudState({
+      getSnapshot: api.adminCloudSnapshot,
+      restoreSnapshot: api.adminCloudRestore,
+      updatedBy: auth.currentUser?.email || user.email,
+    }).then(async (res) => {
+      if (!active || res.action !== 'restored') return;
+      void loadBranding();
+      try {
+        const refreshed = await api.me({ silentAuth: true });
+        if (active && refreshed.user) {
+          setUser(refreshed.user);
+        }
+      } catch {
+        // Ignore profile refresh errors
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [user?.id, user?.role, user?.email, firebaseUid, loadBranding]);
 
   useEffect(() => {
     setOnUnauthorizedHandler((msg) => {

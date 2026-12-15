@@ -88,50 +88,39 @@
     },
     "AppConfigDoc": {
       "title": "AppConfigDoc",
-      "description": "Publicly readable platform branding/settings and catalog configuration writable only by verified admins.",
+      "description": "Publicly gettable (no list) non-secret platform settings, AI catalog (providers, models, plans), and payment receiver config writable only by verified admins.",
       "type": "object",
       "properties": {
-        "siteName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "tagline": {
-          "type": "string",
-          "maxLength": 200
-        },
-        "supportEmail": {
-          "type": "string",
-          "maxLength": 254
-        },
-        "allowRegistration": {
-          "type": "boolean"
-        },
-        "defaultFreeCredits": {
-          "type": "number"
-        },
-        "modelCount": {
-          "type": "number"
-        },
-        "planCount": {
-          "type": "number"
-        },
-        "updatedBy": {
-          "type": "string",
-          "maxLength": 254
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "required": ["siteName", "tagline", "supportEmail", "updatedAt"]
-    },
-    "PaymentConfigDoc": {
-      "title": "PaymentConfigDoc",
-      "description": "Publicly readable payment receiver and gateway visibility config stored under /appConfig/payments, writable only by verified admins.",
-      "type": "object",
-      "properties": {
+        "siteName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "tagline": { "type": "string", "maxLength": 200 },
+        "supportEmail": { "type": "string", "maxLength": 254 },
+        "allowRegistration": { "type": "boolean" },
+        "defaultFreeCredits": { "type": "number" },
+        "maintenanceMode": { "type": "boolean" },
+        "maintenanceMessage": { "type": "string", "maxLength": 400 },
+        "announcementEnabled": { "type": "boolean" },
+        "announcementText": { "type": "string", "maxLength": 400 },
+        "guestChatEnabled": { "type": "boolean" },
+        "guestChatLimit": { "type": "number" },
+        "voiceChatEnabled": { "type": "boolean" },
+        "imageStudioEnabled": { "type": "boolean" },
+        "videoStudioEnabled": { "type": "boolean" },
+        "fileUploadEnabled": { "type": "boolean" },
+        "defaultNewUserModelId": { "type": "string", "maxLength": 120 },
+        "backgroundModelId": { "type": "string", "maxLength": 120 },
+        "openrouterProfitMarginPercent": { "type": "number" },
+        "smartBrainMode": { "type": "string", "enum": ["same_family", "cross_provider", "off"] },
+        "globalSystemPrompt": { "type": "string", "maxLength": 2000 },
+        "providerFamilyVisibility": { "type": "object" },
+        "providerFamilyBranding": { "type": "object" },
+        "promoCampaign": { "type": "object" },
+        "trioAgentConfig": { "type": "object" },
+        "visualBrowserConfig": { "type": "object" },
+        "motionVideoConfig": { "type": "object" },
+        "mcpGlobalConfig": { "type": "object" },
+        "providers": { "type": "array" },
+        "models": { "type": "array" },
+        "plans": { "type": "array" },
         "enabled": { "type": "boolean" },
         "bkashEnabled": { "type": "boolean" },
         "bkashNumber": { "type": "string", "maxLength": 20 },
@@ -144,21 +133,52 @@
         "stripeEnabled": { "type": "boolean" },
         "sslcommerzEnabled": { "type": "boolean" },
         "bkashTokenizedEnabled": { "type": "boolean" },
+        "modelCount": { "type": "number" },
+        "planCount": { "type": "number" },
         "updatedBy": { "type": "string", "maxLength": 254 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "enabled",
-        "bkashEnabled",
-        "bkashNumber",
-        "bkashAccountType",
-        "nagadEnabled",
-        "nagadNumber",
-        "nagadAccountType",
-        "bdtRate",
-        "instructions",
-        "updatedAt"
-      ]
+      "required": ["updatedAt"]
+    },
+    "AdminVaultDoc": {
+      "title": "AdminVaultDoc",
+      "description": "Strictly admin-only recovery backup for admin portal security settings, global MCP connectors metadata, and non-password user/billing snapshots.",
+      "type": "object",
+      "properties": {
+        "docType": {
+          "type": "string",
+          "enum": ["security", "mcpServers", "accounts"]
+        },
+        "adminPortalPath": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "adminGoogleOnly": {
+          "type": "boolean"
+        },
+        "servers": {
+          "type": "array"
+        },
+        "users": {
+          "type": "array"
+        },
+        "subscriptions": {
+          "type": "array"
+        },
+        "payments": {
+          "type": "array"
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["docType", "updatedAt"]
     },
     "ProjectDoc": {
       "title": "ProjectDoc",
@@ -456,7 +476,11 @@
     },
     "/appConfig/{docId}": {
       "schema": { "$ref": "#/entities/AppConfigDoc" },
-      "description": "Platform branding and catalog settings writable only by verified admins."
+      "description": "Platform settings, AI catalog, and payment receiver configuration writable only by verified admins."
+    },
+    "/adminVault/{docId}": {
+      "schema": { "$ref": "#/entities/AdminVaultDoc" },
+      "description": "Strictly admin-only recovery backup for admin security, MCP servers, and non-password user/billing snapshots."
     },
     "/users/{userId}/projects/{projectId}": {
       "schema": { "$ref": "#/entities/ProjectDoc" },

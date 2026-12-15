@@ -26,6 +26,15 @@ import type {
   ProjectRecord,
   WorkspaceMode,
 } from '../../shared/types';
+import type {
+  AdminCloudSnapshot,
+  CloudAdminAccountsPayload,
+  CloudAdminSecurityPayload,
+  CloudCatalogPayload,
+  CloudMcpServerBackupItem,
+  CloudPlatformSettingsPayload,
+  CloudRestorePayload,
+} from '../../shared/cloudBackup';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import {
   isBrowserOffline,
@@ -968,3 +977,474 @@ export async function saveFirestorePaymentConfig(params: {
     return false;
   }
 }
+
+function stripUndefinedDeep<T>(value: T): T {
+  if (value === null || value === undefined) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function clampMapKeys<T extends Record<string, unknown>>(obj: T | undefined | null, maxKeys: number): T {
+  if (!obj || typeof obj !== 'object') return {} as T;
+  const entries = Object.entries(obj).slice(0, maxKeys);
+  return Object.fromEntries(entries) as T;
+}
+
+function sanitizeBrandingMapForCloud(
+  raw: CloudPlatformSettingsPayload['providerFamilyBranding']
+): CloudPlatformSettingsPayload['providerFamilyBranding'] {
+  const entries = Object.entries(raw || {}).slice(0, 40);
+  const out: CloudPlatformSettingsPayload['providerFamilyBranding'] = {};
+  let serializedBytes = 0;
+  for (const [fid, val] of entries) {
+    if (!val || typeof val !== 'object') continue;
+    const item = { ...val };
+    if (typeof item.logoUrl === 'string' && item.logoUrl.startsWith('data:')) {
+      if (item.logoUrl.length > 60_000 || serializedBytes + item.logoUrl.length > 350_000) {
+        item.logoUrl = null;
+      } else {
+        serializedBytes += item.logoUrl.length;
+      }
+    }
+    out[fid] = stripUndefinedDeep(item);
+  }
+  return out;
+}
+
+function sanitizeSettingsForFirestore(
+  settings: CloudPlatformSettingsPayload,
+  updatedBy?: string
+): Record<string, unknown> {
+  const safeMode =
+    settings.smartBrainMode === 'cross_provider' || settings.smartBrainMode === 'off'
+      ? settings.smartBrainMode
+      : 'same_family';
+
+  return stripUndefinedDeep({
+    siteName: clampString(settings.siteName, 80, 'SostaAI'),
+    tagline: clampString(settings.tagline, 200, 'One Workspace. Multiple AI Models.'),
+    supportEmail: clampString(settings.supportEmail, 254, 'support@sostaai.com'),
+    allowRegistration: Boolean(settings.allowRegistration),
+    defaultFreeCredits: Math.max(0, Math.min(10_000_000, Math.round(Number(settings.defaultFreeCredits) || 0))),
+    maintenanceMode: Boolean(settings.maintenanceMode),
+    maintenanceMessage: clampString(settings.maintenanceMessage, 400, ''),
+    announcementEnabled: Boolean(settings.announcementEnabled),
+    announcementText: clampString(settings.announcementText, 400, ''),
+    guestChatEnabled: Boolean(settings.guestChatEnabled),
+    guestChatLimit: Math.max(0, Math.min(100, Math.round(Number(settings.guestChatLimit) || 0))),
+    voiceChatEnabled: Boolean(settings.voiceChatEnabled),
+    imageStudioEnabled: Boolean(settings.imageStudioEnabled),
+    videoStudioEnabled: Boolean(settings.videoStudioEnabled),
+    fileUploadEnabled: Boolean(settings.fileUploadEnabled),
+    defaultNewUserModelId: clampString(settings.defaultNewUserModelId, 120, 'mdl-or-gpt6-luna'),
+    backgroundModelId: clampString(settings.backgroundModelId, 120, 'auto'),
+    openrouterProfitMarginPercent: Math.max(
+      0,
+      Math.min(85, Math.round((Number(settings.openrouterProfitMarginPercent) || 0) * 10) / 10)
+    ),
+    smartBrainMode: safeMode,
+    globalSystemPrompt: clampString(settings.globalSystemPrompt, 2000, ''),
+    providerFamilyVisibility: clampMapKeys(settings.providerFamilyVisibility, 40),
+    providerFamilyBranding: sanitizeBrandingMapForCloud(settings.providerFamilyBranding),
+    promoCampaign: clampMapKeys(settings.promoCampaign as unknown as Record<string, unknown>, 20),
+    trioAgentConfig: clampMapKeys(settings.trioAgentConfig as unknown as Record<string, unknown>, 20),
+    visualBrowserConfig: clampMapKeys(settings.visualBrowserConfig as unknown as Record<string, unknown>, 20),
+    motionVideoConfig: clampMapKeys(settings.motionVideoConfig as unknown as Record<string, unknown>, 25),
+    mcpGlobalConfig: clampMapKeys(settings.mcpGlobalConfig as unknown as Record<string, unknown>, 20),
+    modelCount: Math.max(0, Math.min(5000, Math.round(Number(settings.modelCount) || 0))),
+    planCount: Math.max(0, Math.min(100, Math.round(Number(settings.planCount) || 0))),
+    ...(updatedBy ? { updatedBy: clampString(updatedBy, 254, '') } : {}),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+function sanitizeCatalogForFirestore(
+  catalog: CloudCatalogPayload,
+  updatedBy?: string
+): Record<string, unknown> {
+  const providers = (catalog.providers || []).slice(0, 50).map((p) => stripUndefinedDeep(p));
+  const plans = (catalog.plans || []).slice(0, 50).map((pl) => stripUndefinedDeep(pl));
+  let models = (catalog.models || []).slice(0, 250).map((m) => stripUndefinedDeep(m));
+
+  // Ensure document fits comfortably inside Firestore's 1 MiB document limit
+  const approxJsonBytes = JSON.stringify({ providers, plans, models }).length;
+  if (approxJsonBytes > 750_000) {
+    models = models.map((m) => ({
+      ...m,
+      logoUrl: m.logoUrl && m.logoUrl.startsWith('data:') ? null : m.logoUrl,
+    }));
+  }
+
+  return stripUndefinedDeep({
+    providers,
+    models,
+    plans,
+    ...(updatedBy ? { updatedBy: clampString(updatedBy, 254, '') } : {}),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+function sanitizePaymentsForFirestore(
+  payments: AdminCloudSnapshot['payments'],
+  updatedBy?: string
+): Record<string, unknown> {
+  const m = payments.manualPayment;
+  const ag = payments.automatedGateways;
+  const rawRate = Number(m.bdtRate);
+  const safeRate =
+    Number.isFinite(rawRate) && rawRate >= 50 && rawRate <= 500 ? Math.round(rawRate) : 122;
+
+  return stripUndefinedDeep({
+    enabled: Boolean(m.enabled),
+    bkashEnabled: Boolean(m.bkashEnabled),
+    bkashNumber: m.bkashNumber.trim().slice(0, 20),
+    bkashAccountType: normalizeManualAccountType(m.bkashAccountType),
+    nagadEnabled: Boolean(m.nagadEnabled),
+    nagadNumber: m.nagadNumber.trim().slice(0, 20),
+    nagadAccountType: normalizeManualAccountType(m.nagadAccountType),
+    bdtRate: safeRate,
+    instructions: m.instructions.trim().slice(0, 600),
+    stripeEnabled: Boolean(ag.stripe),
+    sslcommerzEnabled: Boolean(ag.sslcommerz),
+    bkashTokenizedEnabled: Boolean(ag.bkash),
+    ...(updatedBy ? { updatedBy: clampString(updatedBy, 254, '') } : {}),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function loadAllCloudAdminBackups(): Promise<
+  CloudRestorePayload & { hasAnyCloudData: boolean }
+> {
+  if (isBrowserOffline()) {
+    return { hasAnyCloudData: false };
+  }
+  const hasVerifiedAdminAuth = Boolean(auth.currentUser?.emailVerified);
+
+  const safeGet = async (col: string, id: string) => {
+    try {
+      const snap = await getDoc(doc(db, col, id));
+      return snap.exists() ? snap.data() : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const [settingsData, catalogData, paymentsData, securityData, mcpData, accountsData] =
+    await Promise.all([
+      safeGet('appConfig', 'settings'),
+      safeGet('appConfig', 'catalog'),
+      safeGet('appConfig', 'payments'),
+      hasVerifiedAdminAuth ? safeGet('adminVault', 'security') : Promise.resolve(null),
+      hasVerifiedAdminAuth ? safeGet('adminVault', 'mcpServers') : Promise.resolve(null),
+      hasVerifiedAdminAuth ? safeGet('adminVault', 'accounts') : Promise.resolve(null),
+    ]);
+
+  const rawDocs = [settingsData, catalogData, paymentsData, securityData, mcpData, accountsData].filter(
+    Boolean
+  ) as Array<Record<string, unknown>>;
+
+  if (rawDocs.length === 0) {
+    return { hasAnyCloudData: false };
+  }
+
+  const timestamps = rawDocs
+    .map((d) => (d.updatedAt ? timestampToIso(d.updatedAt) : null))
+    .filter((v): v is string => typeof v === 'string' && v.length > 0)
+    .sort();
+  const cloudUpdatedAt = timestamps.length > 0 ? timestamps[timestamps.length - 1] : null;
+
+  const payload: CloudRestorePayload & { hasAnyCloudData: boolean } = {
+    hasAnyCloudData: true,
+    cloudUpdatedAt,
+  };
+
+  if (settingsData && typeof settingsData.siteName === 'string') {
+    const { updatedAt: _u, updatedBy: _b, ...rest } = settingsData;
+    payload.settings = rest as Partial<CloudPlatformSettingsPayload>;
+  }
+
+  if (catalogData) {
+    payload.catalog = {
+      providers: Array.isArray(catalogData.providers) ? catalogData.providers : undefined,
+      models: Array.isArray(catalogData.models) ? catalogData.models : undefined,
+      plans: Array.isArray(catalogData.plans) ? catalogData.plans : undefined,
+    };
+  }
+
+  if (paymentsData) {
+    const rawRate = Number(paymentsData.bdtRate);
+    const bdtRate =
+      Number.isFinite(rawRate) && rawRate >= 50 && rawRate <= 500 ? Math.round(rawRate) : 122;
+    const hasAuto =
+      typeof paymentsData.stripeEnabled === 'boolean' ||
+      typeof paymentsData.sslcommerzEnabled === 'boolean' ||
+      typeof paymentsData.bkashTokenizedEnabled === 'boolean';
+    payload.payments = {
+      manualPayment: {
+        enabled: paymentsData.enabled !== false,
+        bkashEnabled: paymentsData.bkashEnabled !== false,
+        bkashNumber:
+          typeof paymentsData.bkashNumber === 'string'
+            ? paymentsData.bkashNumber.trim().slice(0, 20)
+            : '',
+        bkashAccountType: normalizeManualAccountType(paymentsData.bkashAccountType),
+        nagadEnabled: paymentsData.nagadEnabled !== false,
+        nagadNumber:
+          typeof paymentsData.nagadNumber === 'string'
+            ? paymentsData.nagadNumber.trim().slice(0, 20)
+            : '',
+        nagadAccountType: normalizeManualAccountType(paymentsData.nagadAccountType),
+        bdtRate,
+        instructions:
+          typeof paymentsData.instructions === 'string' ? paymentsData.instructions.trim() : '',
+      },
+      ...(hasAuto
+        ? {
+            automatedGateways: {
+              stripe: Boolean(paymentsData.stripeEnabled),
+              sslcommerz: Boolean(paymentsData.sslcommerzEnabled),
+              bkash: Boolean(paymentsData.bkashTokenizedEnabled),
+            },
+          }
+        : {}),
+    };
+  }
+
+  if (securityData) {
+    payload.security = {
+      adminPortalPath:
+        typeof securityData.adminPortalPath === 'string'
+          ? securityData.adminPortalPath
+          : undefined,
+      adminGoogleOnly:
+        typeof securityData.adminGoogleOnly === 'boolean'
+          ? securityData.adminGoogleOnly
+          : undefined,
+    } as Partial<CloudAdminSecurityPayload>;
+  }
+
+  if (mcpData && Array.isArray(mcpData.servers)) {
+    payload.mcpServers = mcpData.servers as CloudMcpServerBackupItem[];
+  }
+
+  if (accountsData) {
+    payload.accounts = {
+      users: Array.isArray(accountsData.users) ? accountsData.users : [],
+      subscriptions: Array.isArray(accountsData.subscriptions) ? accountsData.subscriptions : [],
+      payments: Array.isArray(accountsData.payments) ? accountsData.payments : [],
+    } as Partial<CloudAdminAccountsPayload>;
+  }
+
+  return payload;
+}
+
+export async function saveFullCloudAdminBackups(
+  snapshot: AdminCloudSnapshot,
+  updatedBy?: string
+): Promise<{ ok: boolean; savedCount: number; failedDocs: string[] }> {
+  if (isBrowserOffline()) {
+    return { ok: false, savedCount: 0, failedDocs: ['offline'] };
+  }
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified) {
+    return { ok: false, savedCount: 0, failedDocs: ['unauthenticated'] };
+  }
+
+  const effectiveUpdatedBy = clampString(
+    updatedBy || currentUser.email || 'admin@sostaai.com',
+    254,
+    'admin@sostaai.com'
+  );
+
+  const safePath = clampString(snapshot.security?.adminPortalPath || '/zelora-admin', 64, '/zelora-admin');
+  const normalizedPath = safePath.startsWith('/') ? safePath : `/${safePath}`;
+
+  const writes: Array<{ key: string; col: string; id: string; data: Record<string, unknown> }> = [
+    {
+      key: 'appConfig/settings',
+      col: 'appConfig',
+      id: 'settings',
+      data: sanitizeSettingsForFirestore(snapshot.settings, effectiveUpdatedBy),
+    },
+    {
+      key: 'appConfig/catalog',
+      col: 'appConfig',
+      id: 'catalog',
+      data: sanitizeCatalogForFirestore(snapshot.catalog, effectiveUpdatedBy),
+    },
+    {
+      key: 'appConfig/payments',
+      col: 'appConfig',
+      id: 'payments',
+      data: sanitizePaymentsForFirestore(snapshot.payments, effectiveUpdatedBy),
+    },
+    {
+      key: 'adminVault/security',
+      col: 'adminVault',
+      id: 'security',
+      data: stripUndefinedDeep({
+        docType: 'security',
+        adminPortalPath: normalizedPath.length >= 2 ? normalizedPath : '/zelora-admin',
+        adminGoogleOnly: Boolean(snapshot.security?.adminGoogleOnly),
+        updatedBy: effectiveUpdatedBy,
+        updatedAt: serverTimestamp(),
+      }),
+    },
+    {
+      key: 'adminVault/mcpServers',
+      col: 'adminVault',
+      id: 'mcpServers',
+      data: stripUndefinedDeep({
+        docType: 'mcpServers',
+        servers: (snapshot.mcpServers || []).slice(0, 100),
+        updatedBy: effectiveUpdatedBy,
+        updatedAt: serverTimestamp(),
+      }),
+    },
+    {
+      key: 'adminVault/accounts',
+      col: 'adminVault',
+      id: 'accounts',
+      data: stripUndefinedDeep({
+        docType: 'accounts',
+        users: (snapshot.accounts?.users || []).slice(0, 500),
+        subscriptions: (snapshot.accounts?.subscriptions || []).slice(0, 500),
+        payments: (snapshot.accounts?.payments || []).slice(0, 500),
+        updatedBy: effectiveUpdatedBy,
+        updatedAt: serverTimestamp(),
+      }),
+    },
+  ];
+
+  const results = await Promise.allSettled(
+    writes.map((w) => setDoc(doc(db, w.col, w.id), w.data))
+  );
+
+  const failedDocs: string[] = [];
+  let savedCount = 0;
+  results.forEach((res, idx) => {
+    if (res.status === 'fulfilled') {
+      savedCount += 1;
+    } else {
+      failedDocs.push(writes[idx].key);
+    }
+  });
+
+  return {
+    ok: failedDocs.length === 0,
+    savedCount,
+    failedDocs,
+  };
+}
+
+let inflightCloudReconcile: Promise<{
+  action: 'restored' | 'backed_up' | 'in_sync' | 'skipped';
+  sections?: string[];
+  snapshot?: AdminCloudSnapshot;
+}> | null = null;
+
+export async function reconcileAdminCloudState(params: {
+  getSnapshot: () => Promise<AdminCloudSnapshot>;
+  restoreSnapshot: (payload: CloudRestorePayload) => Promise<{
+    ok: boolean;
+    restored: boolean;
+    sections: string[];
+    snapshot: AdminCloudSnapshot;
+  }>;
+  updatedBy?: string;
+  forcePushLocal?: boolean;
+}): Promise<{
+  action: 'restored' | 'backed_up' | 'in_sync' | 'skipped';
+  sections?: string[];
+  snapshot?: AdminCloudSnapshot;
+}> {
+  if (isBrowserOffline() || !auth.currentUser?.emailVerified) {
+    return { action: 'skipped' };
+  }
+  if (inflightCloudReconcile) {
+    return inflightCloudReconcile;
+  }
+
+  const run = (async () => {
+    try {
+      const [localSnapshot, cloudBackup] = await Promise.all([
+        params.getSnapshot(),
+        loadAllCloudAdminBackups(),
+      ]);
+
+      if (params.forcePushLocal || !cloudBackup.hasAnyCloudData) {
+        const pushRes = await saveFullCloudAdminBackups(localSnapshot, params.updatedBy);
+        return {
+          action: (pushRes.savedCount > 0 ? 'backed_up' : 'skipped') as 'backed_up' | 'skipped',
+          snapshot: localSnapshot,
+        };
+      }
+
+      const localMs = localSnapshot.localModifiedAt
+        ? Date.parse(localSnapshot.localModifiedAt)
+        : Number.NaN;
+      const cloudMs = cloudBackup.cloudUpdatedAt
+        ? Date.parse(cloudBackup.cloudUpdatedAt)
+        : Number.NaN;
+
+      // Also detect if server only had public appConfig restored at startup while adminVault
+      // (security / mcpServers / accounts) has not been hydrated yet.
+      const needsVaultHydration =
+        !localSnapshot.hasLocalAdminChanges ||
+        (Number.isFinite(cloudMs) && Number.isFinite(localMs) && cloudMs > localMs + 1500);
+
+      if (needsVaultHydration) {
+        const restoreRes = await params.restoreSnapshot({
+          ...cloudBackup,
+          force: false,
+        });
+        if (restoreRes.restored) {
+          // Ensure all cloud collections (including adminVault) exist & match current state
+          return {
+            action: 'restored' as const,
+            sections: restoreRes.sections,
+            snapshot: restoreRes.snapshot,
+          };
+        }
+      }
+
+      const missingVaultInCloud =
+        !cloudBackup.security || !cloudBackup.mcpServers || !cloudBackup.accounts;
+      if (
+        missingVaultInCloud ||
+        (Number.isFinite(localMs) && (!Number.isFinite(cloudMs) || localMs > cloudMs + 1000))
+      ) {
+        const pushRes = await saveFullCloudAdminBackups(localSnapshot, params.updatedBy);
+        return {
+          action: (pushRes.savedCount > 0 ? 'backed_up' : 'in_sync') as 'backed_up' | 'in_sync',
+          snapshot: localSnapshot,
+        };
+      }
+
+      return { action: 'in_sync' as const, snapshot: localSnapshot };
+    } catch {
+      return { action: 'skipped' as const };
+    } finally {
+      inflightCloudReconcile = null;
+    }
+  })();
+
+  inflightCloudReconcile = run;
+  return run;
+}
+

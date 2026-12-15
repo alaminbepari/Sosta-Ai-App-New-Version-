@@ -126,8 +126,8 @@ import { api } from '../lib/api';
 import { auth } from '../lib/firebase';
 import {
   loadFirestorePaymentConfig,
-  saveFirestoreAppConfig,
-  saveFirestorePaymentConfig,
+  reconcileAdminCloudState,
+  saveFullCloudAdminBackups,
 } from '../lib/firestoreSync';
 
 const OWNER_ADMIN_EMAIL = 'shuvoniloy7@gmail.com';
@@ -358,11 +358,51 @@ export function AdminDashboard({
   const [copiedSecret, setCopiedSecret] = useState(false);
   const [revokingSessions, setRevokingSessions] = useState(false);
 
+  const cloudSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const flashNotice = (msg: string) => {
     setNotice(msg);
     setError(null);
     setTimeout(() => setNotice(null), 3500);
   };
+
+  const syncCloudBackupNow = useCallback(async (): Promise<boolean> => {
+    if (!auth.currentUser?.emailVerified) {
+      return false;
+    }
+    try {
+      const snapshot = await api.adminCloudSnapshot();
+      const res = await saveFullCloudAdminBackups(
+        snapshot,
+        auth.currentUser?.email || user.email
+      );
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }, [user.email]);
+
+  const scheduleCloudBackupSync = useCallback(
+    (delayMs = 350) => {
+      if (!auth.currentUser?.emailVerified) return;
+      if (cloudSyncTimerRef.current) {
+        clearTimeout(cloudSyncTimerRef.current);
+      }
+      cloudSyncTimerRef.current = setTimeout(() => {
+        cloudSyncTimerRef.current = null;
+        void syncCloudBackupNow();
+      }, delayMs);
+    },
+    [syncCloudBackupNow]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (cloudSyncTimerRef.current) {
+        clearTimeout(cloudSyncTimerRef.current);
+      }
+    };
+  }, []);
 
   const loadTabData = useCallback(async () => {
     setError(null);
@@ -466,6 +506,32 @@ export function AdminDashboard({
     void loadTabData();
   }, [loadTabData]);
 
+  const hasReconciledCloudRef = useRef(false);
+  const onCatalogUpdatedRef = useRef(onCatalogUpdated);
+  onCatalogUpdatedRef.current = onCatalogUpdated;
+  const loadTabDataRef = useRef(loadTabData);
+  loadTabDataRef.current = loadTabData;
+
+  useEffect(() => {
+    if (hasReconciledCloudRef.current || !auth.currentUser?.emailVerified) return;
+    hasReconciledCloudRef.current = true;
+    let active = true;
+    void reconcileAdminCloudState({
+      getSnapshot: api.adminCloudSnapshot,
+      restoreSnapshot: api.adminCloudRestore,
+      updatedBy: auth.currentUser?.email || user.email,
+    }).then((res) => {
+      if (!active) return;
+      if (res.action === 'restored') {
+        onCatalogUpdatedRef.current();
+        void loadTabDataRef.current();
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [user.email]);
+
   const handleToggleUserStatus = async (
     target: Awaited<ReturnType<typeof api.adminUsers>>['users'][number]
   ) => {
@@ -473,6 +539,7 @@ export function AdminDashboard({
       const nextStatus = target.status === 'active' ? 'suspended' : 'active';
       await api.adminUpdateUser(target.id, { status: nextStatus });
       flashNotice(`User ${target.email} marked ${nextStatus}.`);
+      scheduleCloudBackupSync();
       void loadTabData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update user status.');
@@ -488,11 +555,7 @@ export function AdminDashboard({
       const res = await api.adminUpdateManualPaymentConfig(manualPaymentConfig);
       const savedConfig = res.manualPayment ?? manualPaymentConfig;
       setManualPaymentConfig(savedConfig);
-      const cloudSaved = await saveFirestorePaymentConfig({
-        manualPayment: savedConfig,
-        automatedGateways: automatedGatewayConfig,
-        updatedBy: auth.currentUser?.email || user.email,
-      });
+      const cloudSaved = await syncCloudBackupNow();
       const successMsg = cloudSaved
         ? 'Manual bKash & Nagad settings saved (synced to server & cloud).'
         : 'Manual bKash & Nagad settings saved.';
@@ -518,11 +581,7 @@ export function AdminDashboard({
       if (res.automatedGateways) {
         setAutomatedGateways(res.automatedGateways);
       }
-      void saveFirestorePaymentConfig({
-        manualPayment: manualPaymentConfig,
-        automatedGateways: savedAuto,
-        updatedBy: auth.currentUser?.email || user.email,
-      });
+      scheduleCloudBackupSync();
       flashNotice('Automated payment gateway visibility saved.');
     } catch (err) {
       setError(
@@ -561,6 +620,7 @@ export function AdminDashboard({
         flashNotice(`Marked payment ${payment.id} as refunded.`);
       }
       await loadTabData();
+      scheduleCloudBackupSync();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update payment status.');
     } finally {
@@ -587,6 +647,7 @@ export function AdminDashboard({
       setEditingUser(null);
       setConfirmDeleteUserId(null);
       flashNotice(`Updated account for ${editingUser.email}.`);
+      scheduleCloudBackupSync();
       void loadTabData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update user.');
@@ -642,6 +703,7 @@ export function AdminDashboard({
       setConfirmDeleteUserId(null);
       if (inspectingUser?.id === targetId) setInspectingUser(null);
       flashNotice(`Deleted account ${email}.`);
+      scheduleCloudBackupSync();
       void loadTabData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to delete user.');
@@ -653,6 +715,7 @@ export function AdminDashboard({
       await api.adminUpdateProvider(prov.id, { isActive: !prov.isActive });
       flashNotice(`${prov.name} ${!prov.isActive ? 'enabled' : 'disabled'}.`);
       onCatalogUpdated();
+      scheduleCloudBackupSync();
       void loadTabData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update provider.');
@@ -673,6 +736,7 @@ export function AdminDashboard({
       flashNotice(`Saved configuration for ${editingProvider.name}.`);
       setEditingProvider(null);
       onCatalogUpdated();
+      scheduleCloudBackupSync();
       void loadTabData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update provider configuration.');
@@ -724,6 +788,7 @@ export function AdminDashboard({
       );
       flashNotice(`${m.displayName} ${!m.isActive ? 'enabled' : 'disabled'} for users.`);
       onCatalogUpdated();
+      scheduleCloudBackupSync();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update model.');
     } finally {
@@ -741,6 +806,7 @@ export function AdminDashboard({
         `${meta.label} provider ${enabled ? 'enabled' : 'disabled'} — user switcher updated.`
       );
       onCatalogUpdated();
+      scheduleCloudBackupSync();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update provider visibility.');
     } finally {
@@ -762,6 +828,7 @@ export function AdminDashboard({
         `${isActive ? 'Enabled' : 'Disabled'} ${res.affectedCount} ${label} model${res.affectedCount === 1 ? '' : 's'}.`
       );
       onCatalogUpdated();
+      scheduleCloudBackupSync();
       void loadTabData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update provider models.');
@@ -785,6 +852,7 @@ export function AdminDashboard({
         : `Saved brand identity for ${meta.label} — live across the app.`
     );
     onCatalogUpdated();
+    scheduleCloudBackupSync();
   };
 
   const handleSelectLiveSuggestion = (item: LiveModelSuggestionItem) => {
@@ -838,6 +906,7 @@ export function AdminDashboard({
       );
       setShowAddModel(false);
       onCatalogUpdated();
+      scheduleCloudBackupSync();
       void loadTabData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to add live model.');
@@ -878,6 +947,7 @@ export function AdminDashboard({
           : 'New AI model registered in router.'
       );
       onCatalogUpdated();
+      scheduleCloudBackupSync();
       void loadTabData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to add model.');
@@ -908,6 +978,7 @@ export function AdminDashboard({
       flashNotice(`Updated ${editingModel.displayName}.`);
       setEditingModel(null);
       onCatalogUpdated();
+      scheduleCloudBackupSync();
       void loadTabData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save model changes.');
@@ -925,6 +996,7 @@ export function AdminDashboard({
       if (editingModel?.id === m.id) setEditingModel(null);
       flashNotice(`Removed model ${m.displayName}.`);
       onCatalogUpdated();
+      scheduleCloudBackupSync();
       void loadTabData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to delete model.');
@@ -974,6 +1046,7 @@ export function AdminDashboard({
       });
       flashNotice('Created new subscription plan.');
       onCatalogUpdated();
+      scheduleCloudBackupSync();
       void loadTabData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create plan.');
@@ -1013,6 +1086,7 @@ export function AdminDashboard({
       setEditingPlan(null);
       flashNotice(`Saved ${editingPlan.name} plan configuration.`);
       onCatalogUpdated();
+      scheduleCloudBackupSync();
       void loadTabData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update plan.');
@@ -1030,6 +1104,7 @@ export function AdminDashboard({
       if (editingPlan?.id === plan.id) setEditingPlan(null);
       flashNotice(`Deleted subscription plan ${plan.name}.`);
       onCatalogUpdated();
+      scheduleCloudBackupSync();
       void loadTabData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to delete plan.');
@@ -1060,6 +1135,7 @@ export function AdminDashboard({
           : 'Promotional offer paused. Standard plan prices are live.'
       );
       onCatalogUpdated();
+      scheduleCloudBackupSync();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save promotional campaign.');
     } finally {
@@ -1073,23 +1149,18 @@ export function AdminDashboard({
     try {
       const prevPath = window.location.pathname;
       const res = await api.adminUpdateSettings(settings);
-      if (auth.currentUser?.emailVerified) {
-        void saveFirestoreAppConfig({
-          siteName: settings.siteName,
-          tagline: settings.tagline,
-          supportEmail: settings.supportEmail,
-          allowRegistration: settings.allowRegistration,
-          defaultFreeCredits: settings.defaultFreeCredits,
-          updatedBy: user.email,
-        }).catch(() => {});
-      }
+      const cloudSynced = await syncCloudBackupNow();
       if (res.adminPortalPath && res.adminPortalPath !== prevPath) {
         onPortalPathChanged?.(res.adminPortalPath);
         flashNotice(
           `Settings saved. Your secret Admin Portal URL is now ${res.adminPortalPath}. Bookmark it safely.`
         );
       } else {
-        flashNotice('System settings saved to local database and synced to Firebase.');
+        flashNotice(
+          cloudSynced
+            ? 'System settings saved & secured to Firestore cloud backup.'
+            : 'System settings saved to server.'
+        );
       }
       onCatalogUpdated();
       void loadTabData();
@@ -1118,6 +1189,7 @@ export function AdminDashboard({
           : 'Off';
       flashNotice(`Zero-Cost AI Smart Brain set to ${modeLabel}.`);
       onCatalogUpdated();
+      scheduleCloudBackupSync();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update AI Smart Brain mode.');
     } finally {
@@ -2345,6 +2417,7 @@ export function AdminDashboard({
                   );
                   setProviders(pRes.providers);
                   await onCatalogUpdated();
+                  scheduleCloudBackupSync();
                   if (msg) {
                     flashNotice(msg);
                   }
@@ -2357,6 +2430,7 @@ export function AdminDashboard({
             {tab === 'trio-agent' && (
               <AdminTrioAgentPanel
                 onSaved={(msg) => {
+                  scheduleCloudBackupSync();
                   flashNotice(msg);
                 }}
               />
@@ -2366,6 +2440,7 @@ export function AdminDashboard({
             {tab === 'motion-video' && (
               <AdminMotionVideoPanel
                 onSaved={(msg) => {
+                  scheduleCloudBackupSync();
                   flashNotice(msg);
                 }}
               />
@@ -2375,6 +2450,7 @@ export function AdminDashboard({
             {tab === 'mcp' && (
               <AdminMcpPanel
                 onSaved={(msg) => {
+                  scheduleCloudBackupSync();
                   flashNotice(msg);
                 }}
               />
@@ -5578,12 +5654,33 @@ export function AdminDashboard({
                     </div>
                   </div>
 
-                  <button
-                    type="submit"
-                    className="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-[#4F6BFF] hover:bg-[#3E58E8]"
-                  >
-                    Save System Settings
-                  </button>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="submit"
+                      className="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-[#4F6BFF] hover:bg-[#3E58E8]"
+                    >
+                      Save System Settings
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void syncCloudBackupNow().then((ok) => {
+                          if (ok) {
+                            flashNotice('All settings, models, plans, security & accounts backed up to Firestore.');
+                          } else {
+                            setError(
+                              auth.currentUser?.emailVerified
+                                ? 'Could not reach Firestore cloud backup. Please try again.'
+                                : 'Sign in with Google Admin to sync protected cloud vault backups.'
+                            );
+                          }
+                        });
+                      }}
+                      className="px-4 py-2 rounded-lg text-xs font-semibold border border-slate-300 dark:border-[#242B3E] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#171B26]"
+                    >
+                      Backup All Data to Cloud Now
+                    </button>
+                  </div>
                 </form>
 
                 {/* ADMIN PORTAL SECURITY & 2FA CENTER */}

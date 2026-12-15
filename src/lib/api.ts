@@ -51,6 +51,7 @@ import type {
   MotionVoiceName,
   MotionVoiceoverScript,
 } from '../../shared/motionVideo';
+import type { AdminCloudSnapshot, CloudRestorePayload } from '../../shared/cloudBackup';
 import {
   formatProxyRecoveryError,
   shouldRetryRedirectedMutation,
@@ -1882,6 +1883,19 @@ export const api = {
   adminDeleteMcpServer: (id: string) =>
     requestJson<{ ok: boolean }>(`/api/admin/mcp/servers/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    }),
+
+  adminCloudSnapshot: () => requestJson<AdminCloudSnapshot>('/api/admin/cloud-snapshot'),
+
+  adminCloudRestore: (payload: CloudRestorePayload) =>
+    requestJson<{
+      ok: boolean;
+      restored: boolean;
+      sections: string[];
+      snapshot: AdminCloudSnapshot;
+    }>('/api/admin/cloud-restore', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 };
 
