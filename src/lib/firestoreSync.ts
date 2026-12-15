@@ -1065,6 +1065,9 @@ function sanitizeSettingsForFirestore(
     trioAgentConfig: clampMapKeys(settings.trioAgentConfig as unknown as Record<string, unknown>, 20),
     visualBrowserConfig: clampMapKeys(settings.visualBrowserConfig as unknown as Record<string, unknown>, 20),
     motionVideoConfig: clampMapKeys(settings.motionVideoConfig as unknown as Record<string, unknown>, 25),
+    ...(settings.fileStudioConfig
+      ? { fileStudioConfig: clampMapKeys(settings.fileStudioConfig as unknown as Record<string, unknown>, 20) }
+      : {}),
     mcpGlobalConfig: clampMapKeys(settings.mcpGlobalConfig as unknown as Record<string, unknown>, 20),
     modelCount: Math.max(0, Math.min(5000, Math.round(Number(settings.modelCount) || 0))),
     planCount: Math.max(0, Math.min(100, Math.round(Number(settings.planCount) || 0))),

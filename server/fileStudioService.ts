@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   AlignmentType,
   BorderStyle,
@@ -14,6 +16,7 @@ import {
   WidthType,
 } from 'docx';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import { chromium } from 'playwright';
 import PptxGenJS from 'pptxgenjs';
 import * as XLSX from 'xlsx';
 import type { ImageAspectRatio, ProviderSlug } from '../shared/types';
@@ -582,6 +585,62 @@ function normalizeStructuredDoc(
   return { title, subtitle, author, date, sections, sheets, slides };
 }
 
+export function parsePlainTextToStructuredDoc(
+  rawText: string,
+  fallbackPrompt: string
+): StructuredDocumentData {
+  const cleaned = (rawText || '').trim();
+  if (!cleaned) {
+    return normalizeStructuredDoc(null, fallbackPrompt);
+  }
+  const lines = cleaned.split(/\r?\n/);
+  let title = fallbackPrompt.trim().slice(0, 72) || 'Generated Document';
+  const sections: StructuredDocumentData['sections'] = [];
+  let currentSec: { heading: string; paragraphs: string[]; bullets: string[] } | null = null;
+
+  const flushSection = () => {
+    if (currentSec && (currentSec.paragraphs.length > 0 || currentSec.bullets.length > 0)) {
+      sections.push(currentSec);
+    }
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^#\s+/.test(line) && sections.length === 0 && !currentSec) {
+      title = line.replace(/^#\s+/, '').trim().slice(0, 140) || title;
+      continue;
+    }
+    if (/^#{1,3}\s+/.test(line)) {
+      flushSection();
+      currentSec = {
+        heading: line.replace(/^#{1,3}\s+/, '').trim().slice(0, 120) || 'Section',
+        paragraphs: [],
+        bullets: [],
+      };
+      continue;
+    }
+    if (!currentSec) {
+      currentSec = { heading: 'Details', paragraphs: [], bullets: [] };
+    }
+    if (/^[-*•]\s+/.test(line)) {
+      currentSec.bullets.push(line.replace(/^[-*•]\s+/, '').trim());
+    } else {
+      currentSec.paragraphs.push(line);
+    }
+  }
+  flushSection();
+
+  if (sections.length === 0) {
+    return normalizeStructuredDoc(null, cleaned.slice(0, 4000));
+  }
+  return {
+    title,
+    date: new Date().toISOString().slice(0, 10),
+    sections,
+  };
+}
+
 export async function buildDocxBuffer(doc: StructuredDocumentData): Promise<Buffer> {
   const children: Array<Paragraph | Table> = [
     new Paragraph({
@@ -873,10 +932,353 @@ function wrapTextLines(text: string, maxChars: number): string[] {
   return lines.length > 0 ? lines : [''];
 }
 
-export async function buildServerPdfBuffer(doc: StructuredDocumentData): Promise<Buffer> {
+let cachedPdfFontFaceCss: string | null = null;
+
+function getEmbeddedPdfFontFaceCss(): string {
+  if (cachedPdfFontFaceCss !== null) {
+    return cachedPdfFontFaceCss;
+  }
+  const fontSpecs: Array<{ family: string; weight: number; paths: string[] }> = [
+    {
+      family: 'SostaNotoSans',
+      weight: 400,
+      paths: ['/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf'],
+    },
+    {
+      family: 'SostaNotoSans',
+      weight: 700,
+      paths: ['/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf'],
+    },
+    {
+      family: 'SostaNotoBengali',
+      weight: 400,
+      paths: [
+        '/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf',
+        '/usr/share/fonts/truetype/noto/NotoSerifBengali-Regular.ttf',
+      ],
+    },
+    {
+      family: 'SostaNotoBengali',
+      weight: 700,
+      paths: [
+        '/usr/share/fonts/truetype/noto/NotoSansBengali-Bold.ttf',
+        '/usr/share/fonts/truetype/noto/NotoSerifBengali-Bold.ttf',
+      ],
+    },
+    {
+      family: 'SostaNotoDevanagari',
+      weight: 400,
+      paths: ['/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf'],
+    },
+    {
+      family: 'SostaNotoDevanagari',
+      weight: 700,
+      paths: ['/usr/share/fonts/truetype/noto/NotoSansDevanagari-Bold.ttf'],
+    },
+    {
+      family: 'SostaNotoArabic',
+      weight: 400,
+      paths: ['/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf'],
+    },
+    {
+      family: 'SostaNotoArabic',
+      weight: 700,
+      paths: ['/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf'],
+    },
+  ];
+
+  const rules: string[] = [];
+  for (const spec of fontSpecs) {
+    const found = spec.paths.find((p) => {
+      try {
+        return fs.existsSync(p);
+      } catch {
+        return false;
+      }
+    });
+    if (!found) continue;
+    try {
+      const b64 = fs.readFileSync(found).toString('base64');
+      rules.push(
+        `@font-face { font-family: '${spec.family}'; src: url(data:font/ttf;base64,${b64}) format('truetype'); font-weight: ${spec.weight}; font-style: normal; font-display: swap; }`
+      );
+    } catch {
+      // Ignore unreadable font file
+    }
+  }
+  cachedPdfFontFaceCss = rules.join('\n');
+  return cachedPdfFontFaceCss;
+}
+
+function resolvePlaywrightChromiumExecutable(): string | null {
+  const candidates: string[] = [];
+  if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?.trim()) {
+    candidates.push(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH.trim());
+  }
+  try {
+    const defaultExe = chromium.executablePath();
+    if (defaultExe) candidates.push(defaultExe);
+  } catch {
+    // Ignore executablePath errors
+  }
+
+  try {
+    const msDir = '/ms-playwright';
+    if (fs.existsSync(msDir)) {
+      const entries = fs
+        .readdirSync(msDir, { withFileTypes: true })
+        .filter((e) => e.isDirectory())
+        .map((e) => e.name)
+        .sort()
+        .reverse();
+      for (const dir of entries) {
+        if (dir.startsWith('chromium_headless_shell-')) {
+          candidates.push(path.join(msDir, dir, 'chrome-headless-shell-linux64', 'chrome-headless-shell'));
+        } else if (dir.startsWith('chromium-')) {
+          candidates.push(path.join(msDir, dir, 'chrome-linux', 'chrome'));
+          candidates.push(path.join(msDir, dir, 'chrome-linux64', 'chrome'));
+        }
+      }
+    }
+  } catch {
+    // Ignore scan failure
+  }
+
+  candidates.push(
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable'
+  );
+
+  for (const exe of candidates) {
+    try {
+      if (exe && fs.existsSync(exe)) {
+        return exe;
+      }
+    } catch {
+      // Continue
+    }
+  }
+  return null;
+}
+
+function buildPrintablePdfHtml(doc: StructuredDocumentData): string {
+  const fontCss = getEmbeddedPdfFontFaceCss();
+  const meta = [doc.subtitle, doc.author, doc.date].filter(Boolean).join('  •  ');
+  const hasArabic = /[\u0600-\u06FF]/.test(JSON.stringify(doc));
+  const sectionsHtml = doc.sections
+    .map((sec) => {
+      const parasHtml = (sec.paragraphs || [])
+        .map((p) => `<p>${escapeXml(p)}</p>`)
+        .join('');
+      const bulletsHtml =
+        sec.bullets && sec.bullets.length > 0
+          ? `<ul>${sec.bullets.map((b) => `<li>${escapeXml(b)}</li>`).join('')}</ul>`
+          : '';
+      const tableHtml =
+        sec.table && (sec.table.headers.length > 0 || sec.table.rows.length > 0)
+          ? `<table>
+              ${
+                sec.table.headers.length > 0
+                  ? `<thead><tr>${sec.table.headers.map((h) => `<th>${escapeXml(h)}</th>`).join('')}</tr></thead>`
+                  : ''
+              }
+              <tbody>
+                ${sec.table.rows
+                  .map(
+                    (row) =>
+                      `<tr>${row.map((cell) => `<td>${escapeXml(cell)}</td>`).join('')}</tr>`
+                  )
+                  .join('')}
+              </tbody>
+            </table>`
+          : '';
+      return `<section class="doc-section">
+        <h2>${escapeXml(sec.heading)}</h2>
+        ${parasHtml}
+        ${bulletsHtml}
+        ${tableHtml}
+      </section>`;
+    })
+    .join('');
+
+  return `<!DOCTYPE html>
+<html lang="bn" dir="${hasArabic ? 'auto' : 'ltr'}">
+<head>
+<meta charset="utf-8" />
+<title>${escapeXml(doc.title)}</title>
+<style>
+${fontCss}
+@page {
+  size: A4;
+  margin: 18mm 16mm 20mm 16mm;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  padding: 0;
+  color: #1E293B;
+  background: #FFFFFF;
+  font-family: 'SostaNotoSans', 'SostaNotoBengali', 'Noto Sans Bengali', 'Noto Serif Bengali', 'SostaNotoDevanagari', 'SostaNotoArabic', system-ui, -apple-system, sans-serif;
+  font-size: 10.75pt;
+  line-height: 1.72;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+.top-accent {
+  height: 5px;
+  width: 100%;
+  background: linear-gradient(90deg, #4F6BFF 0%, #3B3B5E 100%);
+  border-radius: 3px;
+  margin-bottom: 18px;
+}
+.doc-title {
+  margin: 0;
+  font-size: 20pt;
+  font-weight: 700;
+  line-height: 1.35;
+  color: #0F172A;
+}
+.doc-meta {
+  margin: 6px 0 0;
+  font-size: 9.5pt;
+  color: #64748B;
+  line-height: 1.5;
+}
+.doc-divider {
+  border: 0;
+  border-top: 1px solid #E2E8F0;
+  margin: 14px 0 18px;
+}
+.doc-section {
+  margin-bottom: 16px;
+}
+.doc-section h2 {
+  margin: 0 0 8px;
+  font-size: 13pt;
+  font-weight: 700;
+  line-height: 1.45;
+  color: #1E293B;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+.doc-section p {
+  margin: 0 0 8px;
+  color: #334155;
+  orphans: 3;
+  widows: 3;
+  overflow-wrap: anywhere;
+}
+.doc-section ul {
+  margin: 4px 0 10px;
+  padding-left: 18px;
+}
+.doc-section li {
+  margin-bottom: 5px;
+  color: #334155;
+  overflow-wrap: anywhere;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 10px 0 12px;
+  font-size: 9.5pt;
+  table-layout: auto;
+}
+thead {
+  display: table-header-group;
+}
+tr {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+th {
+  background: #F1F5F9;
+  color: #0F172A;
+  font-weight: 700;
+  text-align: left;
+  padding: 7px 10px;
+  border: 1px solid #CBD5E1;
+  overflow-wrap: anywhere;
+}
+td {
+  padding: 7px 10px;
+  border: 1px solid #E2E8F0;
+  color: #334155;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+tbody tr:nth-child(even) td {
+  background: #F8FAFC;
+}
+</style>
+</head>
+<body>
+  <div class="top-accent"></div>
+  <h1 class="doc-title">${escapeXml(doc.title)}</h1>
+  ${meta ? `<p class="doc-meta">${escapeXml(meta)}</p>` : ''}
+  <hr class="doc-divider" />
+  ${sectionsHtml}
+</body>
+</html>`;
+}
+
+async function buildChromiumPdfBuffer(doc: StructuredDocumentData): Promise<Buffer | null> {
+  const executablePath = resolvePlaywrightChromiumExecutable();
+  if (!executablePath) {
+    return null;
+  }
+
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | null = null;
+  try {
+    browser = await chromium.launch({
+      executablePath,
+      headless: true,
+      timeout: 12_000,
+      args: [
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--disable-dev-shm-usage',
+        '--disable-gpu',
+      ],
+    });
+    const page = await browser.newPage();
+    const html = buildPrintablePdfHtml(doc);
+    await page.setContent(html, { waitUntil: 'load', timeout: 12_000 });
+    await page.evaluate(async () => {
+      if (document.fonts && document.fonts.ready) {
+        await document.fonts.ready;
+      }
+    });
+    const pdfUint8 = await page.pdf({
+      format: 'A4',
+      printBackground: true,
+      preferCSSPageSize: true,
+      displayHeaderFooter: true,
+      headerTemplate: '<span></span>',
+      footerTemplate:
+        '<div style="width:100%;font-family:sans-serif;font-size:8px;color:#94A3B8;text-align:right;padding:0 16mm;">Page <span class="pageNumber"></span> of <span class="totalPages"></span></div>',
+    });
+    const buf = Buffer.from(pdfUint8);
+    return buf.length > 100 ? buf : null;
+  } catch (err) {
+    console.warn('[FileStudio] Chromium PDF render failed, falling back:', err instanceof Error ? err.message : err);
+    return null;
+  } finally {
+    if (browser) {
+      await browser.close().catch(() => {});
+    }
+  }
+}
+
+async function buildPdfLibFallbackBuffer(doc: StructuredDocumentData): Promise<Buffer> {
   const pdfDoc = await PDFDocument.create();
   pdfDoc.setTitle(toWinAnsiSafe(doc.title));
   pdfDoc.setCreator('SostaAI File Studio');
+  pdfDoc.setProducer('SostaAI WinAnsi Fallback');
 
   const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
@@ -1020,6 +1422,14 @@ export async function buildServerPdfBuffer(doc: StructuredDocumentData): Promise
   }
 
   return Buffer.from(await pdfDoc.save());
+}
+
+export async function buildServerPdfBuffer(doc: StructuredDocumentData): Promise<Buffer> {
+  const chromiumPdf = await buildChromiumPdfBuffer(doc);
+  if (chromiumPdf) {
+    return chromiumPdf;
+  }
+  return buildPdfLibFallbackBuffer(doc);
 }
 
 export function buildXmlFromStructured(doc: StructuredDocumentData): string {
@@ -1351,7 +1761,10 @@ Output ONLY JSON with no surrounding explanation.`,
     signal: params.signal,
   });
 
-  const structured = normalizeStructuredDoc(extractJsonSafe(out.text), cleanPrompt);
+  const extractedJson = extractJsonSafe(out.text);
+  const structured = extractedJson
+    ? normalizeStructuredDoc(extractedJson, cleanPrompt)
+    : parsePlainTextToStructuredDoc(out.text, cleanPrompt);
   let binaryBuf: Buffer;
   let previewKind: FileStudioItemRecord['previewKind'] = 'document';
   let previewText = buildMarkdownFromStructured(structured);
@@ -1419,7 +1832,7 @@ export async function exportStructuredAsFormat(
   } else if (targetFormat === 'md') {
     buf = Buffer.from(buildMarkdownFromStructured(structured), 'utf8');
   } else if (targetFormat === 'html') {
-    const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"/><title>${escapeXml(structured.title)}</title><style>body{font-family:system-ui,sans-serif;max-width:820px;margin:40px auto;padding:0 24px;color:#0f172a;line-height:1.6}h1{border-bottom:2px solid #4f6bff;padding-bottom:10px}table{width:100%;border-collapse:collapse;margin:16px 0}th,td{border:1px solid #cbd5e1;padding:8px 12px;text-align:left}th{background:#f1f5f9}</style></head><body><h1>${escapeXml(structured.title)}</h1>${structured.subtitle ? `<p>${escapeXml(structured.subtitle)}</p>` : ''}${structured.sections
+    const html = `<!DOCTYPE html><html lang="bn"><head><meta charset="utf-8"/><title>${escapeXml(structured.title)}</title><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Bengali:wght@400;600;700&display=swap"/><style>body{font-family:'Noto Sans Bengali',system-ui,sans-serif;max-width:820px;margin:40px auto;padding:0 24px;color:#0f172a;line-height:1.7}h1{border-bottom:2px solid #4f6bff;padding-bottom:10px}table{width:100%;border-collapse:collapse;margin:16px 0}th,td{border:1px solid #cbd5e1;padding:8px 12px;text-align:left}th{background:#f1f5f9}</style></head><body><h1>${escapeXml(structured.title)}</h1>${structured.subtitle ? `<p>${escapeXml(structured.subtitle)}</p>` : ''}${structured.sections
       .map(
         (s) =>
           `<section><h2>${escapeXml(s.heading)}</h2>${(s.paragraphs || [])

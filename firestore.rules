@@ -41,8 +41,8 @@ service cloud.firestore {
           'videoStudioEnabled', 'fileUploadEnabled', 'defaultNewUserModelId', 'backgroundModelId',
           'openrouterProfitMarginPercent', 'smartBrainMode', 'globalSystemPrompt',
           'providerFamilyVisibility', 'providerFamilyBranding', 'promoCampaign',
-          'trioAgentConfig', 'visualBrowserConfig', 'motionVideoConfig', 'mcpGlobalConfig',
-          'modelCount', 'planCount', 'updatedBy', 'updatedAt'
+          'trioAgentConfig', 'visualBrowserConfig', 'motionVideoConfig', 'fileStudioConfig',
+          'mcpGlobalConfig', 'modelCount', 'planCount', 'updatedBy', 'updatedAt'
         ])
         && (!('siteName' in data) || (data.siteName is string && data.siteName.size() >= 1 && data.siteName.size() <= 80))
         && (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 200))
@@ -70,6 +70,7 @@ service cloud.firestore {
         && (!('trioAgentConfig' in data) || (data.trioAgentConfig is map && data.trioAgentConfig.keys().size() <= 20))
         && (!('visualBrowserConfig' in data) || (data.visualBrowserConfig is map && data.visualBrowserConfig.keys().size() <= 20))
         && (!('motionVideoConfig' in data) || (data.motionVideoConfig is map && data.motionVideoConfig.keys().size() <= 25))
+        && (!('fileStudioConfig' in data) || (data.fileStudioConfig is map && data.fileStudioConfig.keys().size() <= 20))
         && (!('mcpGlobalConfig' in data) || (data.mcpGlobalConfig is map && data.mcpGlobalConfig.keys().size() <= 20))
         && (!('modelCount' in data) || data.modelCount is number)
         && (!('planCount' in data) || data.planCount is number)
@@ -179,8 +180,8 @@ service cloud.firestore {
             'videoStudioEnabled', 'fileUploadEnabled', 'defaultNewUserModelId', 'backgroundModelId',
             'openrouterProfitMarginPercent', 'smartBrainMode', 'globalSystemPrompt',
             'providerFamilyVisibility', 'providerFamilyBranding', 'promoCampaign',
-            'trioAgentConfig', 'visualBrowserConfig', 'motionVideoConfig', 'mcpGlobalConfig',
-            'modelCount', 'planCount', 'updatedBy', 'updatedAt'
+            'trioAgentConfig', 'visualBrowserConfig', 'motionVideoConfig', 'fileStudioConfig',
+            'mcpGlobalConfig', 'modelCount', 'planCount', 'updatedBy', 'updatedAt'
           ])) ||
           (docId == 'catalog' && incoming().diff(existing()).affectedKeys().hasOnly([
             'providers', 'models', 'plans', 'updatedBy', 'updatedAt'

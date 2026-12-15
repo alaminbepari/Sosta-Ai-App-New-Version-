@@ -39,6 +39,19 @@ describe('Cloud Persistence Snapshot & Restore', () => {
             globalSystemPrompt: 'Always reply crisply.',
             guestChatEnabled: false,
             guestChatLimit: 2,
+            fileStudioConfig: {
+              enabled: true,
+              modelId: 'mdl-cloud-test',
+              imageMode: 'hybrid',
+              enableFreeKeylessImage: false,
+              enableBuiltInDesignEngine: true,
+              enablePaidImageApi: false,
+              enabledFormats: ['pdf', 'docx', 'image'],
+              fileCreditCost: 3,
+              imageCreditCost: 5,
+              maxDailyGenerations: 25,
+              allowedPlanSlugs: ['free'],
+            },
           },
           catalog: {
             providers: [
@@ -193,6 +206,8 @@ describe('Cloud Persistence Snapshot & Restore', () => {
       assert.equal(exported.settings.maintenanceMode, true);
       assert.equal(exported.settings.openrouterProfitMarginPercent, 42);
       assert.equal(exported.settings.smartBrainMode, 'cross_provider');
+      assert.equal(exported.settings.fileStudioConfig?.imageMode, 'hybrid');
+      assert.equal(exported.settings.fileStudioConfig?.fileCreditCost, 3);
       assert.equal(exported.payments.manualPayment.bkashNumber, '01711223344');
       assert.equal(exported.payments.manualPayment.bdtRate, 125);
       assert.equal(exported.payments.automatedGateways.stripe, true);

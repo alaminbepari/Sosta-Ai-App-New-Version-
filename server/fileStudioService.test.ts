@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { extractText } from 'unpdf';
 import {
   DEFAULT_FILE_STUDIO_CONFIG,
   FILE_STUDIO_NO_PLANS_SENTINEL,
@@ -16,6 +17,7 @@ import {
   buildServerPdfBuffer,
   buildXmlFromStructured,
   buildXlsxBuffer,
+  parsePlainTextToStructuredDoc,
   sanitizeGeneratedSvg,
   shouldPreferBuiltInDesign,
 } from './fileStudioService';
@@ -158,4 +160,51 @@ test('buildXmlFromStructured, buildCsvFromStructured, and buildMarkdownFromStruc
   const md = buildMarkdownFromStructured(SAMPLE_DOC);
   assert.ok(md.includes('# Q3 Sales & Inventory Report'));
   assert.ok(md.includes('| Region | Orders | Revenue (USD) |'));
+});
+
+test('buildServerPdfBuffer renders genuine Bangla Unicode PDF without WinAnsi ? replacement', async () => {
+  const banglaDoc: StructuredDocumentData = {
+    title: 'বাংলাদেশের ডিজিটাল অর্থনীতি প্রতিবেদন',
+    subtitle: 'প্রযুক্তি ও উন্নয়ন বিশ্লেষণ',
+    author: 'SostaAI গবেষণা দল',
+    date: '2026-12-15',
+    sections: [
+      {
+        heading: 'মূল সারসংক্ষেপ',
+        paragraphs: [
+          'বাংলাদেশের তথ্যপ্রযুক্তি খাত দ্রুত এগিয়ে যাচ্ছে এবং অনলাইন সেবা ও ই-কমার্সে উল্লেখযোগ্য প্রবৃদ্ধি হয়েছে।',
+        ],
+        bullets: ['ঢাকা ও চট্টগ্রাম প্রধান কেন্দ্র', 'তরুণ উদ্যোক্তাদের অংশগ্রহণ বৃদ্ধি'],
+        table: {
+          headers: ['বিভাগ', 'ব্যবহারকারী', 'প্রবৃদ্ধি'],
+          rows: [
+            ['ঢাকা', '১,৮৪০', '২৪%'],
+            ['চট্টগ্রাম', '৮৯০', '১৮%'],
+          ],
+        },
+      },
+    ],
+  };
+
+  const pdfBuf = await buildServerPdfBuffer(banglaDoc);
+  assert.equal(pdfBuf.subarray(0, 5).toString('utf8'), '%PDF-');
+  assert.ok(pdfBuf.length > 5000);
+  assert.ok(!pdfBuf.toString('latin1').includes('SostaAI WinAnsi Fallback'));
+
+  const extracted = await extractText(new Uint8Array(pdfBuf));
+  const fullText = (extracted.text || []).join(' ');
+  assert.ok(!fullText.includes('????'), 'PDF should not replace Bangla glyphs with question marks');
+  assert.ok(fullText.includes('2026-12-15') || fullText.includes('SostaAI'));
+  assert.ok(/[\u0980-\u09FF]/.test(fullText), 'PDF should contain real Bangla Unicode characters');
+});
+
+test('parsePlainTextToStructuredDoc preserves Bangla markdown headings, bullets, and paragraphs', () => {
+  const md = `# বাংলা প্রজেক্ট পরিকল্পনা\n\n## প্রথম ধাপ\n- বাজার গবেষণা\n- প্রোটোটাইপ তৈরি\n\nসব কাজ নির্ধারিত সময়ে সম্পন্ন হবে।`;
+  const doc = parsePlainTextToStructuredDoc(md, 'প্রজেক্ট পরিকল্পনা');
+  assert.equal(doc.title, 'বাংলা প্রজেক্ট পরিকল্পনা');
+  assert.equal(doc.sections.length, 1);
+  assert.equal(doc.sections[0].heading, 'প্রথম ধাপ');
+  assert.deepEqual(doc.sections[0].bullets, ['বাজার গবেষণা', 'প্রোটোটাইপ তৈরি']);
+  assert.deepEqual(doc.sections[0].paragraphs, ['সব কাজ নির্ধারিত সময়ে সম্পন্ন হবে।']);
+  assert.equal(sanitizeFileStudioFileName('বাংলা রিপোর্ট', '.pdf'), 'বাংলা-রিপোর্ট.pdf');
 });

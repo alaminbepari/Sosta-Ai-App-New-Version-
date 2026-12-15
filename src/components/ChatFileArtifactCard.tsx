@@ -19,13 +19,18 @@ import {
   Presentation,
   X,
 } from 'lucide-react';
-import type { FileStudioFormat, FileStudioItemRecord } from '../../shared/fileStudio';
+import {
+  sanitizeFileStudioFileName,
+  type FileStudioFormat,
+  type FileStudioItemRecord,
+} from '../../shared/fileStudio';
 import type { GeneratedMediaItem } from '../../shared/types';
 import { api } from '../lib/api';
 import {
   base64ToBlob,
   buildUnicodeCrispPdfBlob,
   downloadFileStudioItem,
+  isWinAnsiFallbackPdfBase64,
   triggerBlobDownload,
 } from '../lib/fileStudioClientExport';
 
@@ -131,16 +136,15 @@ export function ChatFileArtifactCard({ media }: ChatFileArtifactCardProps) {
     setDownloadingKey(targetFormat);
     setErrorMsg(null);
     try {
-      if (targetFormat === 'pdf') {
+      const res = await api.exportFileStudioItemAs(media.fileItemId, targetFormat);
+      if (targetFormat === 'pdf' && isWinAnsiFallbackPdfBase64(res.exported.binaryBase64)) {
         const item = await ensureItemLoaded();
         if (item?.structuredData && /[^\x00-\xFF]/.test(JSON.stringify(item.structuredData))) {
           const pdfBlob = await buildUnicodeCrispPdfBlob(item.structuredData);
-          const base = (item.title || 'document').replace(/[^\w\s-]/g, '').trim() || 'document';
-          triggerBlobDownload(pdfBlob, `${base}.pdf`);
+          triggerBlobDownload(pdfBlob, sanitizeFileStudioFileName(item.title, '.pdf'));
           return;
         }
       }
-      const res = await api.exportFileStudioItemAs(media.fileItemId, targetFormat);
       const blob = base64ToBlob(res.exported.binaryBase64, res.exported.mimeType);
       triggerBlobDownload(blob, res.exported.fileName);
     } catch (err) {

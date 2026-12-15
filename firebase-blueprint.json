@@ -117,6 +117,7 @@
         "trioAgentConfig": { "type": "object" },
         "visualBrowserConfig": { "type": "object" },
         "motionVideoConfig": { "type": "object" },
+        "fileStudioConfig": { "type": "object" },
         "mcpGlobalConfig": { "type": "object" },
         "providers": { "type": "array" },
         "models": { "type": "array" },

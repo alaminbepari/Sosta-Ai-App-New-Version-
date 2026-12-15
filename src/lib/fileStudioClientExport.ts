@@ -32,6 +32,67 @@ function hasNonLatinUnicode(doc: StructuredDocumentData): boolean {
   return /[^\x00-\xFF]/.test(sample);
 }
 
+export function isWinAnsiFallbackPdfBase64(base64: string | undefined): boolean {
+  if (!base64) return true;
+  try {
+    const head = atob(base64.slice(0, 2400));
+    if (head.includes('SostaAI WinAnsi Fallback')) return true;
+    const tailLen = Math.min(base64.length, 2400);
+    const tailOffset = Math.max(0, Math.floor((base64.length - tailLen) / 4) * 4);
+    const tail = atob(base64.slice(tailOffset));
+    return tail.includes('SostaAI WinAnsi Fallback');
+  } catch {
+    return false;
+  }
+}
+
+async function ensureCanvasUnicodeFontsLoaded(): Promise<void> {
+  if (typeof document === 'undefined' || !document.fonts) return;
+  const loadCalls = [
+    document.fonts.load('400 24px "Noto Sans Bengali"'),
+    document.fonts.load('700 42px "Noto Sans Bengali"'),
+    document.fonts.load('400 24px "Hind Siliguri"'),
+    document.fonts.load('700 42px "Hind Siliguri"'),
+    document.fonts.ready,
+  ];
+  await Promise.race([
+    Promise.allSettled(loadCalls),
+    new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+  ]);
+}
+
+function segmentGraphemes(text: string): string[] {
+  const IntlWithSegmenter = Intl as unknown as {
+    Segmenter?: new (
+      locale: string,
+      opts: { granularity: 'grapheme' }
+    ) => { segment: (input: string) => Iterable<{ segment: string }> };
+  };
+  if (typeof Intl !== 'undefined' && IntlWithSegmenter.Segmenter) {
+    const seg = new IntlWithSegmenter.Segmenter('bn', { granularity: 'grapheme' });
+    return Array.from(seg.segment(text), (s) => s.segment);
+  }
+  return Array.from(text);
+}
+
+function clipCanvasTextToWidth(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string {
+  const raw = String(text || '');
+  if (!raw || ctx.measureText(raw).width <= maxWidth) return raw;
+  const clusters = segmentGraphemes(raw);
+  let out = '';
+  for (const ch of clusters) {
+    if (ctx.measureText(out + ch + '…').width > maxWidth) {
+      return out ? out + '…' : '';
+    }
+    out += ch;
+  }
+  return out;
+}
+
 function wrapCanvasText(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -58,11 +119,12 @@ function wrapCanvasText(
  * A4 canvas pages using native browser font shaping, then wraps them into a genuine binary PDF.
  */
 export async function buildUnicodeCrispPdfBlob(doc: StructuredDocumentData): Promise<Blob> {
+  await ensureCanvasUnicodeFontsLoaded();
   const pageW = 1240; // 150 DPI A4 width
   const pageH = 1754; // 150 DPI A4 height
   const margin = 92;
   const contentW = pageW - margin * 2;
-  const fontStack = "'Hind Siliguri', 'Noto Sans Bengali', 'Plus Jakarta Sans', system-ui, sans-serif";
+  const fontStack = "'Noto Sans Bengali', 'Hind Siliguri', 'Inter', system-ui, sans-serif";
 
   const pages: HTMLCanvasElement[] = [];
   const createPage = () => {
@@ -168,7 +230,8 @@ export async function buildUnicodeCrispPdfBlob(doc: StructuredDocumentData): Pro
       current.ctx.fillStyle = '#0F172A';
       current.ctx.font = `700 21px ${fontStack}`;
       sec.table.headers.forEach((h, i) => {
-        current.ctx.fillText(h.slice(0, 28), margin + i * colW + 12, current.y);
+        const clipped = clipCanvasTextToWidth(current.ctx, h, Math.max(40, colW - 24));
+        current.ctx.fillText(clipped, margin + i * colW + 12, current.y);
       });
       current.y += rowH;
 
@@ -179,7 +242,8 @@ export async function buildUnicodeCrispPdfBlob(doc: StructuredDocumentData): Pro
         current.ctx.strokeRect(margin, current.y - 30, contentW, rowH);
         current.ctx.fillStyle = '#334155';
         row.slice(0, cols).forEach((cell, i) => {
-          current.ctx.fillText(String(cell || '').slice(0, 32), margin + i * colW + 12, current.y);
+          const clipped = clipCanvasTextToWidth(current.ctx, String(cell || ''), Math.max(40, colW - 24));
+          current.ctx.fillText(clipped, margin + i * colW + 12, current.y);
         });
         current.y += rowH;
       }
@@ -275,8 +339,13 @@ export async function downloadFileStudioItem(
     return;
   }
 
-  // PDF with Bangla / non-Latin Unicode -> render crisp multi-page Unicode PDF in browser
-  if (item.format === 'pdf' && item.structuredData && hasNonLatinUnicode(item.structuredData)) {
+  // For non-Latin Unicode PDFs, use the server Chromium vector PDF if present; only synthesize in-browser if server used WinAnsi fallback
+  if (
+    item.format === 'pdf' &&
+    item.structuredData &&
+    hasNonLatinUnicode(item.structuredData) &&
+    (!item.binaryBase64 || isWinAnsiFallbackPdfBase64(item.binaryBase64))
+  ) {
     const blob = await buildUnicodeCrispPdfBlob(item.structuredData);
     triggerBlobDownload(blob, sanitizeFileStudioFileName(item.title, '.pdf'));
     return;
