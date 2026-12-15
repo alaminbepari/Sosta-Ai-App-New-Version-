@@ -8,6 +8,7 @@ export interface ExtractedDocumentResult {
   pageCount?: number;
   truncated: boolean;
   detectedType: 'pdf' | 'docx' | 'text';
+  scannedPdf?: boolean;
 }
 
 export function cleanExtractedText(raw: string, maxChars = MAX_EXTRACTED_CHARS): {
@@ -60,20 +61,22 @@ export async function extractDocumentTextFromBuffer(params: {
       const rawText = Array.isArray(text) ? text.join('\n\n') : String(text ?? '');
       const cleaned = cleanExtractedText(rawText);
       if (!cleaned.text) {
-        throw new Error(
-          'No selectable text was found in this PDF. If it is a scanned document, upload a screenshot or image of the page instead.'
-        );
+        return {
+          text: '',
+          pageCount: totalPages,
+          truncated: false,
+          detectedType: 'pdf',
+          scannedPdf: true,
+        };
       }
       return {
         text: cleaned.text,
         pageCount: totalPages,
         truncated: cleaned.truncated,
         detectedType: 'pdf',
+        scannedPdf: false,
       };
-    } catch (err) {
-      if (err instanceof Error && err.message.includes('No selectable text')) {
-        throw err;
-      }
+    } catch {
       throw new Error(
         'Could not read this PDF file. Please verify it is a valid, non-password-protected PDF.'
       );

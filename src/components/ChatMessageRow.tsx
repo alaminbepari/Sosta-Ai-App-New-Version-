@@ -1,16 +1,21 @@
-import { memo } from 'react';
+import { memo, useState } from 'react';
 import { motion } from 'motion/react';
 import {
+  AudioLines,
+  Brain,
   Check,
+  ChevronDown,
   Copy,
+  ExternalLink,
   FileText,
+  Globe,
   Image as ImageIcon,
   Pencil,
   RefreshCw,
   ThumbsDown,
   ThumbsUp,
 } from 'lucide-react';
-import { formatPostOutputUsageLabel } from '../../shared/billingLogic';
+import { formatPostOutputUsageLabel, isSafeHttpUrl } from '../../shared/billingLogic';
 import type { ChatMessage } from '../../shared/types';
 import { messageItemVariants } from '../lib/motionConfig';
 import { stripCodeBlocksForCodingChat } from '../lib/artifactParser';
@@ -56,7 +61,11 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   onRegenerate,
   onFeedback,
 }: ChatMessageRowProps) {
+  const [reasoningExpanded, setReasoningExpanded] = useState(false);
   const isUser = msg.role === 'user';
+  const safeGroundingSources = (msg.groundingSources ?? []).filter(
+    (s) => s && typeof s.url === 'string' && isSafeHttpUrl(s.url)
+  );
   const computedUsage = isUser
     ? null
     : formatPostOutputUsageLabel({
@@ -94,6 +103,8 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                 >
                   {att.kind === 'image' ? (
                     <ImageIcon className="w-3.5 h-3.5 text-[#4F6BFF]" />
+                  ) : att.kind === 'audio' ? (
+                    <AudioLines className="w-3.5 h-3.5 text-amber-500" />
                   ) : (
                     <FileText className="w-3.5 h-3.5 text-[#7C5CFF]" />
                   )}
@@ -163,6 +174,32 @@ export const ChatMessageRow = memo(function ChatMessageRow({
         </>
       ) : (
         <>
+          {msg.reasoningText && msg.reasoningText.trim().length > 0 && (
+            <div className="mb-3 rounded-2xl border border-[#E5E5E5] dark:border-[#343434] bg-[#FAFAFA] dark:bg-[#222222] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setReasoningExpanded((prev) => !prev)}
+                aria-expanded={reasoningExpanded}
+                className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:bg-[#F2F2F2] dark:hover:bg-[#2B2B2B] transition-colors"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Brain className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  <span>Thought process</span>
+                </span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                    reasoningExpanded ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+              {reasoningExpanded && (
+                <div className="px-3.5 pb-3 pt-1 text-[13px] leading-relaxed text-[#52525B] dark:text-[#A1A1AA] whitespace-pre-wrap break-words border-t border-[#ECECEC] dark:border-[#303030] max-h-72 overflow-y-auto">
+                  {msg.reasoningText}
+                </div>
+              )}
+            </div>
+          )}
+
           {msg.generatedMedia && msg.generatedMedia.length > 0 && (
             <div className="mb-3 space-y-3">
               {msg.generatedMedia.map((media) => (
@@ -181,6 +218,38 @@ export const ChatMessageRow = memo(function ChatMessageRow({
               collapseCodeBlocks={collapseCodeBlocks}
             />
           </div>
+
+          {safeGroundingSources.length > 0 && (
+            <div className="mt-3 pt-2.5 border-t border-[#EFEFEF] dark:border-[#2E2E2E]">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#6B7280] dark:text-[#9CA3AF] mb-1.5">
+                <Globe className="w-3.5 h-3.5 text-amber-500" />
+                <span>Sources ({safeGroundingSources.length})</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {safeGroundingSources.map((src, idx) => {
+                  let hostname = src.title;
+                  try {
+                    const u = new URL(src.url);
+                    hostname = src.title?.trim() || u.hostname.replace(/^www\./, '');
+                  } catch {
+                    hostname = src.title || 'Source';
+                  }
+                  return (
+                    <a
+                      key={`${src.url}-${idx}`}
+                      href={src.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 max-w-[240px] px-2.5 py-1 rounded-lg border border-[#E5E5E5] dark:border-[#363636] bg-[#FAFAFA] dark:bg-[#242424] hover:border-amber-500/60 text-[11.5px] text-[#27272A] dark:text-[#D4D4D8] transition-colors"
+                    >
+                      <span className="truncate">{hostname}</span>
+                      <ExternalLink className="w-3 h-3 shrink-0 opacity-60" />
+                    </a>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="mt-2 flex flex-wrap items-center gap-1 text-[#737373] dark:text-[#9A9A9A]">
             <button

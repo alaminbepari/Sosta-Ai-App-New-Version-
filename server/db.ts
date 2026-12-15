@@ -42,7 +42,7 @@ import {
   type VisualBrowserConfig,
 } from '../shared/agentPipeline';
 import { DEFAULT_PLAN_QUOTAS, getPlanTotalDailyChat } from '../shared/quotaPolicy';
-import { isProviderEnvConfigured } from './aiRouter';
+import { isProviderEnvConfigured, resolveProviderApiKey } from './aiRouter';
 import {
   decryptMcpSecret,
   getBuiltinToolsForConnector,
@@ -513,6 +513,12 @@ export function initDatabase(): void {
   }
   if (!msgColNames.has('feedback')) {
     db.exec('ALTER TABLE messages ADD COLUMN feedback TEXT;');
+  }
+  if (!msgColNames.has('reasoning_text')) {
+    db.exec("ALTER TABLE messages ADD COLUMN reasoning_text TEXT NOT NULL DEFAULT '';");
+  }
+  if (!msgColNames.has('grounding_sources_json')) {
+    db.exec("ALTER TABLE messages ADD COLUMN grounding_sources_json TEXT NOT NULL DEFAULT '[]';");
   }
 
   seedInitialCatalog();
@@ -1621,7 +1627,10 @@ function seedInitialCatalog(): void {
     ).run('openrouterOnlyProvidersV1', 'true', now);
   }
 
-  // Ensure core API providers exist (OpenRouter, FreeModel, Google Gemini, OpenAI)
+  // Ensure core API providers exist (OpenRouter, FreeModel, Google Gemini, OpenAI, Anthropic)
+  const hasDirectGeminiKey = Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
+  const hasDirectOpenAiKey = Boolean(resolveProviderApiKey('OPENAI_API_KEY'));
+  const hasDirectAnthropicKey = Boolean(resolveProviderApiKey('ANTHROPIC_API_KEY'));
   db.prepare(`
     INSERT OR IGNORE INTO ai_providers (
       id, slug, name, base_url, env_key_name, is_active, timeout_ms, max_retries, rate_limit_rpm, updated_at
@@ -1630,24 +1639,130 @@ function seedInitialCatalog(): void {
   db.prepare(`
     INSERT OR IGNORE INTO ai_providers (
       id, slug, name, base_url, env_key_name, is_active, timeout_ms, max_retries, rate_limit_rpm, updated_at
-    ) VALUES ('prov-google', 'google', 'Google Gemini', 'https://generativelanguage.googleapis.com', 'GEMINI_API_KEY', 0, 60000, 2, 120, ?)
-  `).run(now);
+    ) VALUES ('prov-google', 'google', 'Google Gemini', 'https://generativelanguage.googleapis.com', 'GEMINI_API_KEY', ?, 60000, 2, 120, ?)
+  `).run(hasDirectGeminiKey ? 1 : 0, now);
   db.prepare(`
     INSERT OR IGNORE INTO ai_providers (
       id, slug, name, base_url, env_key_name, is_active, timeout_ms, max_retries, rate_limit_rpm, updated_at
-    ) VALUES ('prov-openai', 'openai', 'OpenAI', 'https://api.openai.com/v1', 'OPENAI_API_KEY', 0, 60000, 2, 90, ?)
-  `).run(now);
+    ) VALUES ('prov-openai', 'openai', 'OpenAI', 'https://api.openai.com/v1', 'OPENAI_API_KEY', ?, 60000, 2, 90, ?)
+  `).run(hasDirectOpenAiKey ? 1 : 0, now);
+  db.prepare(`
+    INSERT OR IGNORE INTO ai_providers (
+      id, slug, name, base_url, env_key_name, is_active, timeout_ms, max_retries, rate_limit_rpm, updated_at
+    ) VALUES ('prov-anthropic', 'anthropic', 'Anthropic (Claude)', 'https://api.anthropic.com/v1', 'ANTHROPIC_API_KEY', ?, 90000, 2, 60, ?)
+  `).run(hasDirectAnthropicKey ? 1 : 0, now);
   const legacyProviderCleanupDone = db
     .prepare("SELECT value FROM system_settings WHERE key = 'legacyProviderCleanupV1'")
     .get() as { value: string } | undefined;
   if (!legacyProviderCleanupDone) {
     db.prepare(
-      "DELETE FROM ai_providers WHERE slug NOT IN ('openrouter', 'freemodel', 'google', 'openai')"
+      "DELETE FROM ai_providers WHERE slug NOT IN ('openrouter', 'freemodel', 'google', 'openai', 'anthropic')"
     ).run();
     db.prepare(
       'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
     ).run('legacyProviderCleanupV1', 'true', now);
   }
+  const directProvidersSeededV2 = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'directMultiProviderReadyV1'")
+    .get() as { value: string } | undefined;
+  if (!directProvidersSeededV2) {
+    if (hasDirectGeminiKey) {
+      db.prepare("UPDATE ai_providers SET is_active = 1, updated_at = ? WHERE slug = 'google'").run(now);
+    }
+    if (hasDirectOpenAiKey) {
+      db.prepare("UPDATE ai_providers SET is_active = 1, updated_at = ? WHERE slug = 'openai'").run(now);
+    }
+    if (hasDirectAnthropicKey) {
+      db.prepare("UPDATE ai_providers SET is_active = 1, updated_at = ? WHERE slug = 'anthropic'").run(now);
+    }
+    db.prepare(
+      'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+    ).run('directMultiProviderReadyV1', 'true', now);
+  }
+
+  // Ensure direct Anthropic (Claude) & OpenAI reasoning models exist in catalog so direct env keys work immediately
+  const upsertDirectModel = db.prepare(`
+    INSERT OR IGNORE INTO ai_models (
+      id, provider_id, model_key, display_name, description, capabilities_json,
+      credit_cost_base, credit_cost_per_1k_tokens, provider_input_cost_per_1m,
+      provider_output_cost_per_1m, max_input_tokens, max_output_tokens,
+      min_plan_tier, is_active, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+  `);
+  const directProviderModels = [
+    [
+      'mdl-openai-o4-mini',
+      'prov-openai',
+      'o4-mini',
+      'OpenAI o4-mini',
+      'Fast OpenAI reasoning model for math, coding, and multi-step analysis via official OpenAI API.',
+      JSON.stringify(['chat', 'writing', 'coding', 'vision', 'reasoning']),
+      3,
+      1.2,
+      1.1,
+      4.4,
+      200000,
+      16384,
+      1,
+      now,
+      now,
+    ],
+    [
+      'mdl-openai-o3',
+      'prov-openai',
+      'o3',
+      'OpenAI o3',
+      'Flagship OpenAI deep reasoning model for hard math, science, and engineering via official OpenAI API.',
+      JSON.stringify(['chat', 'writing', 'coding', 'vision', 'reasoning']),
+      6,
+      2.5,
+      2.0,
+      8.0,
+      200000,
+      32768,
+      2,
+      now,
+      now,
+    ],
+    [
+      'mdl-anthropic-sonnet-4-6',
+      'prov-anthropic',
+      'claude-sonnet-4-6',
+      'Claude Sonnet 4.6',
+      'Official Anthropic Claude Sonnet with Extended Thinking, native PDFs, and web search.',
+      JSON.stringify(['chat', 'writing', 'coding', 'vision', 'reasoning']),
+      4,
+      2.0,
+      3.0,
+      15.0,
+      200000,
+      16384,
+      1,
+      now,
+      now,
+    ],
+    [
+      'mdl-anthropic-opus-4-6',
+      'prov-anthropic',
+      'claude-opus-4-6',
+      'Claude Opus 4.6',
+      'Flagship Anthropic Claude Opus with Extended Thinking for deep coding and architecture.',
+      JSON.stringify(['chat', 'writing', 'coding', 'vision', 'reasoning']),
+      8,
+      4.0,
+      15.0,
+      75.0,
+      200000,
+      32768,
+      2,
+      now,
+      now,
+    ],
+  ];
+  const seedDirectModelsTx = db.transaction(() => {
+    for (const m of directProviderModels) upsertDirectModel.run(...m);
+  });
+  seedDirectModelsTx();
 
   // One-time migration: Route all chat families (ChatGPT, Gemini, Claude, Grok) cleanly via OpenRouter and remove Free Model suite
   const fourFamiliesMigrated = db

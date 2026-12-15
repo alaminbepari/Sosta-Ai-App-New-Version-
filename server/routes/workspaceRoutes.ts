@@ -128,6 +128,7 @@ import {
   buildModeSystemInstruction,
   enhanceVideoPromptWithGemini,
   enhanceVideoPromptWithOpenRouter,
+  generateStructuredJson,
   isProviderEnvConfigured,
   routeImageGeneration,
   routeStreamingCompletion,
@@ -136,6 +137,7 @@ import {
   synthesizeSpeechWithGemini,
   transcribeAudioViaOpenRouter,
   transcribeAudioWithGemini,
+  transcribeAudioWithOpenAI,
 } from '../aiRouter';
 import {
   directProduceMotionVideo,
@@ -658,6 +660,8 @@ const guestStreamSchema = z.object({
   capability: z.enum(['auto', 'coding', 'image', 'video']).optional(),
   agentEnabled: z.boolean().optional(),
   webSearchEnabled: z.boolean().optional(),
+  reasoningEffort: z.enum(['low', 'medium', 'high', 'xhigh']).optional(),
+  thinkingBudgetTokens: z.number().int().min(1024).max(32768).optional(),
   modeOptions: z.record(z.string(), z.string()).optional(),
   isVoiceMode: z.boolean().optional(),
   history: z
@@ -949,15 +953,22 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
 
     const guestAutoWeb =
       effectiveGuestMode !== 'coding' && detectAutoWebResearch(parsed.data.content);
+    const guestUseNativeGrounding = Boolean(
+      parsed.data.webSearchEnabled &&
+        !parsed.data.agentEnabled &&
+        effectiveGuestMode === 'chat'
+    );
     const guestAgentActive =
       effectiveGuestMode === 'coding'
         ? parsed.data.agentEnabled !== false
-        : Boolean(parsed.data.agentEnabled || parsed.data.webSearchEnabled || guestAutoWeb);
+        : guestUseNativeGrounding
+          ? false
+          : Boolean(parsed.data.agentEnabled || guestAutoWeb);
     const guestWebTools = Boolean(
       parsed.data.webSearchEnabled || parsed.data.agentEnabled || guestAutoWeb || effectiveGuestMode === 'coding'
     );
 
-    if (guestBrain.instantReply && !guestAgentActive) {
+    if (guestBrain.instantReply && !guestAgentActive && !guestUseNativeGrounding) {
       sendEvent('chunk', { text: guestBrain.instantReply });
       const newUsedCount = incrementGuestChatCount(keys);
       const updatedQuota = evaluateGuestChatQuota(newUsedCount, activeGuestLimit);
@@ -1002,6 +1013,8 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
       outputTokens: number;
       providerCostUsd?: number;
       agentSteps?: AgentStepEvent[];
+      reasoningText?: string;
+      groundingSources?: Array<{ title?: string; url: string }>;
     };
 
     const guestPriorAssistantContents = (parsed.data.history ?? [])
@@ -1099,11 +1112,12 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
             )
           : guestBrain.maxOutputTokens;
       const guestReasoning =
-        effectiveGuestMode === 'coding'
+        parsed.data.reasoningEffort ??
+        (effectiveGuestMode === 'coding'
           ? 'low'
           : runtime.smartBrainMode !== 'off'
           ? guestBrain.reasoningEffort
-          : undefined;
+          : undefined);
       result = await routeStreamingCompletion({
         providerSlug: model.providerSlug,
         baseUrl: String(effectiveModelRow.base_url),
@@ -1113,10 +1127,18 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
         systemInstruction,
         maxOutputTokens: guestMaxOutput,
         reasoningEffort: guestReasoning,
+        thinkingBudgetTokens: parsed.data.thinkingBudgetTokens,
+        enableWebGrounding: Boolean(parsed.data.webSearchEnabled),
         maxRetries: Number(effectiveModelRow.max_retries ?? 2),
         signal: abortController.signal,
         onChunk: (delta) => {
           sendEvent('chunk', { text: delta });
+        },
+        onReasoningChunk: (delta) => {
+          sendEvent('reasoning', { text: delta });
+        },
+        onGroundingSources: (sources) => {
+          sendEvent('grounding', { sources });
         },
       });
     }
@@ -1142,6 +1164,11 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
       outputTokens: result.outputTokens,
       latencyMs: Date.now() - startedAt,
       agentSteps: result.agentSteps ?? [],
+      reasoningText: result.reasoningText || undefined,
+      groundingSources:
+        result.groundingSources && result.groundingSources.length > 0
+          ? result.groundingSources
+          : undefined,
       ...updatedQuota,
     });
     res.end();
@@ -1387,6 +1414,15 @@ workspaceRouter.get('/conversations/:id', requireAuth, (req, res) => {
         return [];
       }
     })(),
+    reasoningText: m.reasoning_text ? String(m.reasoning_text) : undefined,
+    groundingSources: (() => {
+      try {
+        const parsedSources = JSON.parse(String(m.grounding_sources_json || '[]'));
+        return Array.isArray(parsedSources) && parsedSources.length > 0 ? parsedSources : undefined;
+      } catch {
+        return undefined;
+      }
+    })(),
     createdAt: String(m.created_at),
   }));
 
@@ -1584,12 +1620,22 @@ const streamChatSchema = z.object({
         name: z.string().max(255),
         mimeType: z.string().max(120),
         sizeBytes: z.number().int().nonnegative(),
-        kind: z.enum(['image', 'text']),
+        kind: z.enum(['image', 'text', 'pdf', 'audio']),
         dataBase64: z.string().optional(),
         textContent: z.string().optional(),
       })
     )
     .max(5)
+    .optional(),
+  reasoningEffort: z.enum(['low', 'medium', 'high', 'xhigh']).optional(),
+  thinkingBudgetTokens: z.number().int().min(1024).max(32768).optional(),
+  structuredOutput: z
+    .object({
+      name: z.string().min(1).max(64),
+      description: z.string().max(300).optional(),
+      schema: z.record(z.string(), z.unknown()),
+      strict: z.boolean().optional(),
+    })
     .optional(),
   idempotencyKey: z.string().min(8).max(128).optional(),
   replaceFromMessageId: z.string().optional(),
@@ -2491,21 +2537,28 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
 
     const authAutoWeb =
       effectiveAuthMode !== 'coding' && detectAutoWebResearch(parsed.data.content);
+    const authUseNativeGrounding = Boolean(
+      parsed.data.webSearchEnabled &&
+        !parsed.data.agentEnabled &&
+        !hasActiveMcp &&
+        effectiveAuthMode === 'chat'
+    );
     const authAgentActive =
       effectiveAuthMode === 'coding'
         ? parsed.data.agentEnabled !== false || hasActiveMcp
-        : Boolean(
-            parsed.data.agentEnabled ||
-              parsed.data.webSearchEnabled ||
-              authAutoWeb ||
-              hasActiveMcp
-          );
+        : authUseNativeGrounding
+          ? false
+          : Boolean(
+              parsed.data.agentEnabled ||
+                authAutoWeb ||
+                hasActiveMcp
+            );
     const authWebTools = Boolean(
       parsed.data.webSearchEnabled || parsed.data.agentEnabled || authAutoWeb || effectiveAuthMode === 'coding'
     );
 
     const cachedReply =
-      !brain.instantReply && brain.cacheEligible && !authWebTools && !hasActiveMcp
+      !brain.instantReply && brain.cacheEligible && !authWebTools && !hasActiveMcp && !parsed.data.reasoningEffort
         ? getSmartBrainCachedReply({
             modelId: effectiveModel.id,
             mode: effectiveAuthMode,
@@ -2521,6 +2574,8 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
       actualProviderSlug?: ProviderSlug;
       actualModelKey?: string;
       agentSteps?: AgentStepEvent[];
+      reasoningText?: string;
+      groundingSources?: Array<{ title?: string; url: string }>;
     };
     let servedZeroApiCost = false;
     let smartBrainLogReason = brain.reason;
@@ -2539,7 +2594,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         req.authUser?.role === 'admin'
       );
 
-    if (brain.instantReply && !authAgentActive && !hasActiveMcp) {
+    if (brain.instantReply && !authAgentActive && !hasActiveMcp && !authUseNativeGrounding && !parsed.data.reasoningEffort) {
       servedZeroApiCost = true;
       smartBrainLogReason = 'instant-greeting';
       sendEvent('chunk', { text: brain.instantReply });
@@ -2665,11 +2720,12 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
             )
           : brain.maxOutputTokens;
       const singleReasoning =
-        effectiveAuthMode === 'coding'
+        parsed.data.reasoningEffort ??
+        (effectiveAuthMode === 'coding'
           ? 'low'
           : runtimeCfg.smartBrainMode !== 'off'
           ? brain.reasoningEffort
-          : undefined;
+          : undefined);
       result = await routeStreamingCompletion({
         providerSlug: effectiveModel.providerSlug,
         baseUrl: String(effectiveModelRow.base_url),
@@ -2679,10 +2735,19 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         systemInstruction,
         maxOutputTokens: singleMaxOutput,
         reasoningEffort: singleReasoning,
+        thinkingBudgetTokens: parsed.data.thinkingBudgetTokens,
+        enableWebGrounding: Boolean(parsed.data.webSearchEnabled),
+        structuredOutput: parsed.data.structuredOutput,
         maxRetries: Number(effectiveModelRow.max_retries ?? 2),
         signal: abortController.signal,
         onChunk: (delta) => {
           sendEvent('chunk', { text: delta });
+        },
+        onReasoningChunk: (delta) => {
+          sendEvent('reasoning', { text: delta });
+        },
+        onGroundingSources: (sources) => {
+          sendEvent('grounding', { sources });
         },
       });
       if (brain.cacheEligible && !authWebTools && result.fullText.trim()) {
@@ -2764,8 +2829,9 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
     db.prepare(`
       INSERT INTO messages (
         id, conversation_id, role, content, model_id, attachments_json,
-        input_tokens, output_tokens, credits_charged, agent_steps_json, created_at
-      ) VALUES (?, ?, 'assistant', ?, ?, '[]', ?, ?, ?, ?, ?)
+        input_tokens, output_tokens, credits_charged, agent_steps_json,
+        reasoning_text, grounding_sources_json, created_at
+      ) VALUES (?, ?, 'assistant', ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?)
     `).run(
       assistantMsgId,
       conversationId,
@@ -2775,6 +2841,8 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
       result.outputTokens,
       totalCharged,
       JSON.stringify(result.agentSteps ?? []),
+      (result.reasoningText || '').slice(0, 32000),
+      JSON.stringify(result.groundingSources ?? []),
       completedIso
     );
 
@@ -2821,6 +2889,11 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
       quotaStatus: getUserQuotaStatus(userId),
       latencyMs,
       agentSteps: result.agentSteps ?? [],
+      reasoningText: result.reasoningText || undefined,
+      groundingSources:
+        result.groundingSources && result.groundingSources.length > 0
+          ? result.groundingSources
+          : undefined,
     });
     res.end();
   } catch (err) {
@@ -2922,10 +2995,11 @@ workspaceRouter.post('/voice/transcribe', optionalAuth, voiceRateLimit, async (r
 
   const googleVoiceReady =
     isProviderActiveBySlug('google') && Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
+  const openaiVoiceReady = Boolean(resolveProviderApiKey('OPENAI_API_KEY'));
   const openrouterVoiceReady =
     isProviderActiveBySlug('openrouter') && Boolean(resolveProviderApiKey('OPENROUTER_API_KEY'));
 
-  if (!googleVoiceReady && !openrouterVoiceReady) {
+  if (!googleVoiceReady && !openaiVoiceReady && !openrouterVoiceReady) {
     res.status(503).json({
       error: 'Voice transcription is unavailable until an active voice provider is configured.',
     });
@@ -2935,17 +3009,36 @@ workspaceRouter.post('/voice/transcribe', optionalAuth, voiceRateLimit, async (r
   const normalizedMime = normalizeAudioMimeType(parsed.data.mimeType);
 
   try {
-    const result = googleVoiceReady
-      ? await transcribeAudioWithGemini({
+    let result: { transcript: string };
+    if (googleVoiceReady) {
+      try {
+        result = await transcribeAudioWithGemini({
           audioBase64: parsed.data.audioBase64,
           mimeType: normalizedMime,
-        })
-      : await transcribeAudioViaOpenRouter({
-          audioBase64: parsed.data.audioBase64,
-          mimeType: normalizedMime,
-          prompt:
-            'Automatically detect the spoken language(s) and transcribe this audio verbatim in its exact original language without translating or adding commentary. Output only the spoken transcript. If there is only silence or background noise with no speech, output an empty string.',
         });
+      } catch (gemErr) {
+        if (openaiVoiceReady) {
+          result = await transcribeAudioWithOpenAI({
+            audioBase64: parsed.data.audioBase64,
+            mimeType: normalizedMime,
+          });
+        } else {
+          throw gemErr;
+        }
+      }
+    } else if (openaiVoiceReady) {
+      result = await transcribeAudioWithOpenAI({
+        audioBase64: parsed.data.audioBase64,
+        mimeType: normalizedMime,
+      });
+    } else {
+      result = await transcribeAudioViaOpenRouter({
+        audioBase64: parsed.data.audioBase64,
+        mimeType: normalizedMime,
+        prompt:
+          'Automatically detect the spoken language(s) and transcribe this audio verbatim in its exact original language without translating or adding commentary. Output only the spoken transcript. If there is only silence or background noise with no speech, output an empty string.',
+      });
+    }
     if (!req.authUser) {
       incrementGuestChatCount(getGuestVoiceKeys(req));
     }
@@ -3103,11 +3196,152 @@ workspaceRouter.post('/files/extract', requireAuth, aiRateLimit, async (req, res
       pageCount: extracted.pageCount ?? null,
       truncated: extracted.truncated,
       detectedType: extracted.detectedType,
+      scannedPdf: Boolean(extracted.scannedPdf),
       sizeBytes: buffer.byteLength,
     });
   } catch (err) {
     res.status(422).json({
       error: err instanceof Error ? err.message : 'Unable to extract readable text from this file.',
+    });
+  }
+});
+
+// Structured JSON Output Endpoint (Gemini responseSchema/response_format, OpenAI json_schema, Claude forced tool schema)
+const structuredOutputRequestSchema = z.object({
+  modelId: z.string().min(1).max(120),
+  prompt: z.string().min(1).max(60_000),
+  systemInstruction: z.string().max(12_000).optional(),
+  schemaName: z.string().min(1).max(64).default('structured_response'),
+  schemaDescription: z.string().max(300).optional(),
+  schema: z.record(z.string(), z.unknown()),
+  strict: z.boolean().optional(),
+  reasoningEffort: z.enum(['low', 'medium', 'high', 'xhigh']).optional(),
+  maxOutputTokens: z.number().int().min(256).max(16384).optional(),
+});
+
+workspaceRouter.post('/structured-output', requireAuth, aiRateLimit, async (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  const parsed = structuredOutputRequestSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid structured output request.' });
+    return;
+  }
+
+  const serializedSchemaSize = JSON.stringify(parsed.data.schema).length;
+  if (serializedSchemaSize > 32_768) {
+    res.status(400).json({ error: 'JSON schema is too large (max 32 KB).' });
+    return;
+  }
+
+  const userId = req.authUser!.id;
+  const isAdmin = req.authUser?.role === 'admin';
+  refreshUserBillingCycleIfDue(userId);
+
+  const userRow = db
+    .prepare('SELECT id, credits_balance, plan_id FROM users WHERE id = ?')
+    .get(userId) as { id: string; credits_balance: number; plan_id: string } | undefined;
+  const planRow = userRow
+    ? (db
+        .prepare('SELECT * FROM subscription_plans WHERE id = ?')
+        .get(userRow.plan_id) as Record<string, unknown> | undefined)
+    : undefined;
+  if (!userRow || !planRow) {
+    res.status(404).json({ error: 'Account or subscription plan not found.' });
+    return;
+  }
+  const plan = mapPlanRow(planRow);
+
+  if (!isAdmin) {
+    const quotaCheck = checkUserQuotaBeforeAction({ userId, action: 'chat' });
+    if (!quotaCheck.allowed) {
+      res.status(429).json({
+        code: quotaCheck.code,
+        resetsAt: quotaCheck.resetsAt,
+        error: quotaCheck.error || `Quota reached for your ${plan.name} plan.`,
+      });
+      return;
+    }
+  }
+
+  const row = db
+    .prepare(
+      `SELECT m.*, p.slug AS provider_slug, p.name AS provider_name, p.base_url,
+              p.env_key_name, p.is_active AS provider_active, p.max_retries
+       FROM ai_models m
+       JOIN ai_providers p ON p.id = m.provider_id
+       WHERE m.id = ? AND m.is_active = 1 AND p.is_active = 1
+       LIMIT 1`
+    )
+    .get(parsed.data.modelId) as Record<string, unknown> | undefined;
+
+  if (!row) {
+    res.status(404).json({ error: 'Selected model is unavailable or inactive.' });
+    return;
+  }
+
+  const model = mapModelRow(row, plan);
+  if (!isAdmin) {
+    const access = canAccessModel(plan, model);
+    if (!access.allowed) {
+      res.status(403).json({
+        error: access.reason || 'Your current plan does not include access to this model.',
+      });
+      return;
+    }
+  }
+
+  const startedAt = Date.now();
+  try {
+    const out = await generateStructuredJson({
+      providerSlug: model.providerSlug,
+      baseUrl: String(row.base_url),
+      envKeyName: String(row.env_key_name),
+      modelKey: model.modelKey,
+      prompt: parsed.data.prompt,
+      systemInstruction: parsed.data.systemInstruction,
+      structuredOutput: {
+        name: parsed.data.schemaName,
+        description: parsed.data.schemaDescription,
+        schema: parsed.data.schema,
+        strict: parsed.data.strict,
+      },
+      reasoningEffort: parsed.data.reasoningEffort,
+      maxOutputTokens: Math.min(
+        Number(row.max_output_tokens ?? 4096),
+        parsed.data.maxOutputTokens ?? 4096
+      ),
+      signal: AbortSignal.timeout(90_000),
+    });
+
+    db.prepare(`
+      INSERT OR IGNORE INTO usage_logs (
+        id, user_id, conversation_id, model_id, provider_slug, mode,
+        input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
+        status, error_message, idempotency_key, quota_weight, is_trio, created_at
+      ) VALUES (?, ?, NULL, ?, ?, 'structured', ?, ?, 0, 0, ?, 'success', NULL, ?, 1, 0, ?)
+    `).run(
+      'usg-' + crypto.randomUUID(),
+      userId,
+      model.id,
+      out.actualProviderSlug,
+      out.inputTokens,
+      out.outputTokens,
+      Date.now() - startedAt,
+      'struct-' + crypto.randomUUID(),
+      new Date().toISOString()
+    );
+
+    res.json({
+      data: out.data,
+      rawJson: out.rawJson,
+      inputTokens: out.inputTokens,
+      outputTokens: out.outputTokens,
+      providerSlug: out.actualProviderSlug,
+      modelKey: out.actualModelKey,
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Unable to generate structured JSON right now.',
     });
   }
 });

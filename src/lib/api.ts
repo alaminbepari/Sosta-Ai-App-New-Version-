@@ -11,6 +11,7 @@ import type {
   CreditTransactionRecord,
   GatewayStatusInfo,
   GeneratedMediaItem,
+  GroundingSource,
   ImageAspectRatio,
   ImageResolution,
   ManualPaymentConfig,
@@ -23,6 +24,7 @@ import type {
   ProjectRecord,
   PromoCampaignConfig,
   RuntimeConfigMap,
+  StructuredOutputConfig,
   SubscriptionPlanRecord,
   SubscriptionRecord,
   SystemSettingsMap,
@@ -499,8 +501,32 @@ export const api = {
       pageCount: number | null;
       truncated: boolean;
       detectedType: 'pdf' | 'docx' | 'text';
+      scannedPdf?: boolean;
       sizeBytes: number;
     }>('/api/files/extract', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  generateStructuredOutput: <T = Record<string, unknown>>(payload: {
+    modelId: string;
+    prompt: string;
+    systemInstruction?: string;
+    schemaName?: string;
+    schemaDescription?: string;
+    schema: Record<string, unknown>;
+    strict?: boolean;
+    reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh';
+    maxOutputTokens?: number;
+  }) =>
+    requestJson<{
+      data: T;
+      rawJson: string;
+      inputTokens: number;
+      outputTokens: number;
+      providerSlug: string;
+      modelKey: string;
+    }>('/api/structured-output', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -2064,6 +2090,8 @@ export interface StreamChatCallbacks {
   onAgentStage?: (stage: AgentStageEvent) => void;
   onAgentStep?: (step: AgentStepEvent) => void;
   onMedia?: (media: GeneratedMediaItem) => void;
+  onReasoning?: (deltaText: string) => void;
+  onGrounding?: (sources: GroundingSource[]) => void;
   onChunk: (deltaText: string) => void;
   onDone: (summary: {
     conversationId: string;
@@ -2075,6 +2103,8 @@ export interface StreamChatCallbacks {
     latencyMs: number;
     agentSteps?: AgentStepEvent[];
     generatedMedia?: GeneratedMediaItem[];
+    reasoningText?: string;
+    groundingSources?: GroundingSource[];
     quotaStatus?: UserQuotaStatus;
   }) => void;
   onError: (message: string) => void;
@@ -2090,6 +2120,9 @@ export async function streamChatRequest(
     capability?: UnifiedCapabilityMode;
     agentEnabled?: boolean;
     webSearchEnabled?: boolean;
+    reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh';
+    thinkingBudgetTokens?: number;
+    structuredOutput?: StructuredOutputConfig;
     mcpServerIds?: string[];
     content: string;
     autoMode?: boolean;
@@ -2223,6 +2256,12 @@ export async function streamChatRequest(
             callbacks.onAgentStep?.(parsed as AgentStepEvent);
           } else if (currentEvent === 'media') {
             callbacks.onMedia?.(parsed as GeneratedMediaItem);
+          } else if (currentEvent === 'reasoning') {
+            if (parsed.text) callbacks.onReasoning?.(String(parsed.text));
+          } else if (currentEvent === 'grounding') {
+            if (Array.isArray(parsed.sources)) {
+              callbacks.onGrounding?.(parsed.sources as GroundingSource[]);
+            }
           } else if (currentEvent === 'chunk') {
             callbacks.onChunk(parsed.text || '');
           } else if (currentEvent === 'done') {
@@ -2242,6 +2281,8 @@ export interface GuestStreamCallbacks {
   onAgentStage?: (stage: AgentStageEvent) => void;
   onAgentStep?: (step: AgentStepEvent) => void;
   onMedia?: (media: GeneratedMediaItem) => void;
+  onReasoning?: (deltaText: string) => void;
+  onGrounding?: (sources: GroundingSource[]) => void;
   onChunk: (deltaText: string) => void;
   onDone: (summary: {
     assistantMessageId: string;
@@ -2249,6 +2290,8 @@ export interface GuestStreamCallbacks {
     outputTokens: number;
     latencyMs: number;
     agentSteps?: AgentStepEvent[];
+    reasoningText?: string;
+    groundingSources?: GroundingSource[];
     used: number;
     remaining: number;
     limit: number;
@@ -2268,6 +2311,8 @@ export async function streamGuestChatRequest(
     capability?: UnifiedCapabilityMode;
     agentEnabled?: boolean;
     webSearchEnabled?: boolean;
+    reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh';
+    thinkingBudgetTokens?: number;
     modeOptions?: Record<string, string>;
     isVoiceMode?: boolean;
     history?: Array<{ role: 'user' | 'assistant'; content: string }>;
@@ -2377,6 +2422,12 @@ export async function streamGuestChatRequest(
             callbacks.onAgentStep?.(parsed as AgentStepEvent);
           } else if (currentEvent === 'media') {
             callbacks.onMedia?.(parsed as GeneratedMediaItem);
+          } else if (currentEvent === 'reasoning') {
+            if (parsed.text) callbacks.onReasoning?.(String(parsed.text));
+          } else if (currentEvent === 'grounding') {
+            if (Array.isArray(parsed.sources)) {
+              callbacks.onGrounding?.(parsed.sources as GroundingSource[]);
+            }
           } else if (currentEvent === 'chunk') {
             callbacks.onChunk(parsed.text || '');
           } else if (currentEvent === 'done') {

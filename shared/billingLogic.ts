@@ -309,6 +309,17 @@ export function validateAttachmentLimits(
     'image/jpeg',
     'image/webp',
     'image/gif',
+    'audio/mpeg',
+    'audio/mp3',
+    'audio/wav',
+    'audio/x-wav',
+    'audio/webm',
+    'audio/ogg',
+    'audio/mp4',
+    'audio/m4a',
+    'audio/x-m4a',
+    'audio/aac',
+    'audio/flac',
     'text/',
     'application/json',
     'application/pdf',
@@ -332,7 +343,7 @@ export function validateAttachmentLimits(
     if (!allowed) {
       return {
         valid: false,
-        error: `Unsupported file type (${file.mimeType}). Upload images, text, code, JSON, CSV, PDF, or Word (.docx) files.`,
+        error: `Unsupported file type (${file.mimeType}). Upload images, audio, text, code, JSON, CSV, PDF, or Word (.docx) files.`,
       };
     }
   }

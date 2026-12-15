@@ -52,9 +52,21 @@ export interface AttachmentPayload {
   name: string;
   mimeType: string;
   sizeBytes: number;
-  kind: 'image' | 'text';
+  kind: 'image' | 'text' | 'pdf' | 'audio';
   dataBase64?: string;
   textContent?: string;
+}
+
+export interface GroundingSource {
+  title?: string;
+  url: string;
+}
+
+export interface StructuredOutputConfig {
+  name: string;
+  description?: string;
+  schema: Record<string, unknown>;
+  strict?: boolean;
 }
 
 export interface ProjectRecord {
@@ -100,6 +112,8 @@ export interface GeneratedMediaItem {
   altFormats?: Array<Exclude<import('./fileStudio').FileStudioFormat, 'image' | 'svg'>>;
 }
 
+export type ReasoningEffortLevel = 'off' | 'low' | 'medium' | 'high' | 'xhigh';
+
 export interface ChatMessage {
   id: string;
   conversationId: string;
@@ -113,6 +127,8 @@ export interface ChatMessage {
   feedback?: 'like' | 'dislike' | null;
   agentSteps?: AgentStepEvent[];
   generatedMedia?: GeneratedMediaItem[];
+  reasoningText?: string;
+  groundingSources?: GroundingSource[];
   createdAt: string;
 }
 

@@ -17,6 +17,12 @@ import {
   resolveFreeModelApiKeyChain,
   shouldFallbackFromOpenRouter,
   routeStreamingCompletion,
+  buildGeminiThinkingConfig,
+  isAnthropicThinkingCapableModel,
+  resolveAnthropicThinkingBudget,
+  normalizeOpenAiAudioFormat,
+  generateStructuredJson,
+  transcribeAudioWithOpenAI,
 } from './aiRouter';
 import { formatApiProviderLabel } from '../shared/billingLogic';
 
@@ -702,6 +708,309 @@ test('normalizeOpenRouterModelKey remaps retired Claude 3.x models and falls bac
     else process.env.FREEMODEL_API_KEY = prevFreeModel;
     if (prevTwo === undefined) delete process.env.FREEMODEL_TWO_API_KEY;
     else process.env.FREEMODEL_TWO_API_KEY = prevTwo;
+  }
+});
+
+test('buildGeminiThinkingConfig selects thinkingLevel for Gemini 3/4 and thinkingBudget for Gemini 2.5', () => {
+  const g4Hydrogen = buildGeminiThinkingConfig('gemini-4-hydrogen', 'xhigh', undefined, true);
+  assert.equal(g4Hydrogen?.thinkingLevel, 'XHIGH');
+  assert.equal(g4Hydrogen?.includeThoughts, true);
+  assert.equal('thinkingBudget' in (g4Hydrogen || {}), false);
+
+  // Non-hydrogen/neon Gemini 4 models cap xhigh to HIGH
+  const g4Flash = buildGeminiThinkingConfig('gemini-3.5-flash', 'xhigh', undefined, false);
+  assert.equal(g4Flash?.thinkingLevel, 'HIGH');
+  assert.equal('thinkingBudget' in (g4Flash || {}), false);
+
+  // Gemini 2.5 models use numeric thinkingBudget
+  const g25 = buildGeminiThinkingConfig('gemini-2.5-flash', 'medium', 4096, true);
+  assert.equal(g25?.thinkingBudget, 4096);
+  assert.equal(g25?.includeThoughts, true);
+});
+
+test('Anthropic thinking helpers and OpenAI audio format normalizer behave accurately', () => {
+  assert.equal(isAnthropicThinkingCapableModel('claude-sonnet-4-6'), true);
+  assert.equal(isAnthropicThinkingCapableModel('claude-3-7-sonnet-20250219'), true);
+  assert.equal(isAnthropicThinkingCapableModel('claude-3-haiku-20240307'), false);
+  assert.equal(resolveAnthropicThinkingBudget('high'), 8192);
+  assert.equal(resolveAnthropicThinkingBudget('low', 2048), 2048);
+  assert.equal(normalizeOpenAiAudioFormat('audio/mpeg'), 'mp3');
+  assert.equal(normalizeOpenAiAudioFormat('audio/wav'), 'wav');
+  assert.equal(normalizeOpenAiAudioFormat('audio/webm'), null);
+});
+
+test('direct OpenAI streaming sends reasoning_effort, native PDF file block, json_schema, and emits reasoning deltas', async () => {
+  const prevOpenAi = process.env.OPENAI_API_KEY;
+  const originalFetch = globalThis.fetch;
+  process.env.OPENAI_API_KEY = 'sk-proj-direct-openai-test-123456';
+
+  let capturedBody: Record<string, unknown> = {};
+  const encoder = new TextEncoder();
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    capturedBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+    const sseBody = [
+      'data: {"choices":[{"delta":{"reasoning_content":"Inspecting PDF totals..."}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"{\\"total\\":42}"}}]}\n\n',
+      'data: {"usage":{"prompt_tokens":20,"completion_tokens":8}}\n\n',
+      'data: [DONE]\n\n',
+    ].join('');
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(sseBody));
+          controller.close();
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const reasoningChunks: string[] = [];
+    const textChunks: string[] = [];
+    const result = await routeStreamingCompletion({
+      providerSlug: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      envKeyName: 'OPENAI_API_KEY',
+      modelKey: 'o3-mini',
+      messages: [
+        {
+          role: 'user',
+          content: 'Extract total',
+          attachments: [
+            {
+              id: 'pdf-1',
+              name: 'invoice.pdf',
+              mimeType: 'application/pdf',
+              sizeBytes: 1200,
+              kind: 'pdf',
+              dataBase64: 'JVBERi0xLjQK',
+            },
+          ],
+        },
+      ],
+      systemInstruction: 'Return strict JSON.',
+      maxOutputTokens: 512,
+      reasoningEffort: 'high',
+      structuredOutput: {
+        name: 'invoice_total',
+        schema: {
+          type: 'object',
+          properties: { total: { type: 'number' } },
+          required: ['total'],
+          additionalProperties: false,
+        },
+      },
+      maxRetries: 0,
+      signal: new AbortController().signal,
+      onChunk: (d) => textChunks.push(d),
+      onReasoningChunk: (r) => reasoningChunks.push(r),
+    });
+
+    assert.equal(capturedBody.reasoning_effort, 'high');
+    assert.ok(Number(capturedBody.max_completion_tokens) >= 512);
+    assert.equal('max_tokens' in capturedBody, false);
+    const rf = capturedBody.response_format as Record<string, unknown>;
+    assert.equal(rf.type, 'json_schema');
+    const msgs = capturedBody.messages as Array<{ role: string; content: unknown }>;
+    const userMsg = msgs.find((m) => m.role === 'user');
+    assert.ok(Array.isArray(userMsg?.content));
+    assert.ok(
+      (userMsg?.content as Array<Record<string, unknown>>).some((p) => p.type === 'file')
+    );
+    assert.equal(reasoningChunks.join(''), 'Inspecting PDF totals...');
+    assert.equal(textChunks.join(''), '{"total":42}');
+    assert.equal(result.reasoningText, 'Inspecting PDF totals...');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevOpenAi === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = prevOpenAi;
+  }
+});
+
+test('direct Anthropic streaming sends extended thinking, native PDF document block, web_search tool, and streams thinking_delta', async () => {
+  const prevAnthropic = process.env.ANTHROPIC_API_KEY;
+  const originalFetch = globalThis.fetch;
+  process.env.ANTHROPIC_API_KEY = 'sk-ant-api03-direct-test-123456';
+
+  let capturedBody: Record<string, unknown> = {};
+  const encoder = new TextEncoder();
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    capturedBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+    const sseBody = [
+      'data: {"type":"message_start","message":{"usage":{"input_tokens":32}}}\n\n',
+      'data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"Analyzing document..."}}\n\n',
+      'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Verified summary."}}\n\n',
+      'data: {"type":"message_delta","usage":{"output_tokens":11}}\n\n',
+    ].join('');
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(sseBody));
+          controller.close();
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const reasoningChunks: string[] = [];
+    const textChunks: string[] = [];
+    const result = await routeStreamingCompletion({
+      providerSlug: 'anthropic',
+      baseUrl: 'https://api.anthropic.com/v1',
+      envKeyName: 'ANTHROPIC_API_KEY',
+      modelKey: 'claude-sonnet-4-6',
+      messages: [
+        {
+          role: 'user',
+          content: 'Summarize this PDF',
+          attachments: [
+            {
+              id: 'pdf-2',
+              name: 'report.pdf',
+              mimeType: 'application/pdf',
+              sizeBytes: 2048,
+              kind: 'pdf',
+              dataBase64: 'JVBERi0xLjQK',
+            },
+          ],
+        },
+      ],
+      systemInstruction: 'Be precise.',
+      maxOutputTokens: 1024,
+      reasoningEffort: 'medium',
+      enableWebGrounding: true,
+      maxRetries: 0,
+      signal: new AbortController().signal,
+      onChunk: (d) => textChunks.push(d),
+      onReasoningChunk: (r) => reasoningChunks.push(r),
+    });
+
+    const thinking = capturedBody.thinking as { type: string; budget_tokens: number };
+    assert.equal(thinking.type, 'enabled');
+    assert.equal(thinking.budget_tokens, 4096);
+    assert.ok(Number(capturedBody.max_tokens) >= thinking.budget_tokens + 1024);
+    const tools = capturedBody.tools as Array<Record<string, unknown>>;
+    assert.ok(tools.some((t) => t.type === 'web_search_20250305'));
+    const msgs = capturedBody.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
+    assert.ok(msgs[0].content.some((b) => b.type === 'document'));
+    assert.equal(reasoningChunks.join(''), 'Analyzing document...');
+    assert.equal(textChunks.join(''), 'Verified summary.');
+    assert.equal(result.fullText, 'Verified summary.');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevAnthropic === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = prevAnthropic;
+  }
+});
+
+test('generateStructuredJson enforces forced tool schema on Anthropic and json_schema on OpenAI', async () => {
+  const prevAnthropic = process.env.ANTHROPIC_API_KEY;
+  const prevOpenAi = process.env.OPENAI_API_KEY;
+  const originalFetch = globalThis.fetch;
+  process.env.ANTHROPIC_API_KEY = 'sk-ant-api03-struct-test-123456';
+  process.env.OPENAI_API_KEY = 'sk-proj-struct-test-123456';
+
+  let lastAnthropicBody: Record<string, unknown> = {};
+  let lastOpenAiBody: Record<string, unknown> = {};
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+    if (url.includes('anthropic.com')) {
+      lastAnthropicBody = body;
+      return new Response(
+        JSON.stringify({
+          content: [
+            {
+              type: 'tool_use',
+              id: 'toolu_1',
+              name: 'emit_quiz',
+              input: { questions: ['Q1', 'Q2'] },
+            },
+          ],
+          usage: { input_tokens: 18, output_tokens: 12 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    lastOpenAiBody = body;
+    return new Response(
+      JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({ questions: ['Q1', 'Q2'] }) } }],
+        usage: { prompt_tokens: 15, completion_tokens: 10 },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const schema = {
+      type: 'object',
+      properties: { questions: { type: 'array', items: { type: 'string' } } },
+      required: ['questions'],
+    };
+
+    const claudeRes = await generateStructuredJson<{ questions: string[] }>({
+      providerSlug: 'anthropic',
+      baseUrl: 'https://api.anthropic.com/v1',
+      envKeyName: 'ANTHROPIC_API_KEY',
+      modelKey: 'claude-sonnet-4-6',
+      prompt: 'Generate 2 questions',
+      structuredOutput: { name: 'emit_quiz', schema },
+    });
+    assert.deepEqual(claudeRes.data.questions, ['Q1', 'Q2']);
+    assert.deepEqual(lastAnthropicBody.tool_choice, { type: 'tool', name: 'emit_quiz' });
+
+    const openaiRes = await generateStructuredJson<{ questions: string[] }>({
+      providerSlug: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      envKeyName: 'OPENAI_API_KEY',
+      modelKey: 'gpt-4o-mini',
+      prompt: 'Generate 2 questions',
+      structuredOutput: { name: 'emit_quiz', schema },
+    });
+    assert.deepEqual(openaiRes.data.questions, ['Q1', 'Q2']);
+    const rf = lastOpenAiBody.response_format as Record<string, unknown>;
+    assert.equal(rf.type, 'json_schema');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevAnthropic === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = prevAnthropic;
+    if (prevOpenAi === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = prevOpenAi;
+  }
+});
+
+test('transcribeAudioWithOpenAI posts multipart audio to OpenAI /audio/transcriptions', async () => {
+  const prevOpenAi = process.env.OPENAI_API_KEY;
+  const originalFetch = globalThis.fetch;
+  process.env.OPENAI_API_KEY = 'sk-proj-whisper-test-123456';
+
+  let calledUrl = '';
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    calledUrl = String(input);
+    return new Response(JSON.stringify({ text: 'Hello from Whisper' }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const out = await transcribeAudioWithOpenAI({
+      audioBase64: Buffer.from('fake-wav-audio-payload').toString('base64'),
+      mimeType: 'audio/wav',
+    });
+    assert.equal(calledUrl, 'https://api.openai.com/v1/audio/transcriptions');
+    assert.equal(out.transcript, 'Hello from Whisper');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevOpenAi === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = prevOpenAi;
   }
 });
 

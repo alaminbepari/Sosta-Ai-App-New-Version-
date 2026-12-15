@@ -4,9 +4,11 @@ import type { AgentToolName } from '../shared/agentPipeline';
 import type { AgentToolDefinition } from './agentTools';
 import type {
   AttachmentPayload,
+  GroundingSource,
   ImageAspectRatio,
   ImageResolution,
   ProviderSlug,
+  StructuredOutputConfig,
   WorkspaceMode,
 } from '../shared/types';
 import {
@@ -34,14 +36,21 @@ export interface StreamCompletionParams {
   messages: RouterMessage[];
   systemInstruction: string;
   maxOutputTokens: number;
-  reasoningEffort?: 'low' | 'medium' | 'high';
+  reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh';
+  thinkingBudgetTokens?: number;
+  enableWebGrounding?: boolean;
+  structuredOutput?: StructuredOutputConfig;
   maxRetries: number;
   signal: AbortSignal;
   onChunk: (deltaText: string) => void;
+  onReasoningChunk?: (deltaReasoning: string) => void;
+  onGroundingSources?: (sources: GroundingSource[]) => void;
 }
 
 export interface StreamCompletionResult {
   fullText: string;
+  reasoningText?: string;
+  groundingSources?: GroundingSource[];
   inputTokens: number;
   outputTokens: number;
   providerCostUsd?: number;
@@ -758,6 +767,128 @@ function formatProviderError(err: unknown, context: 'chat' | 'image' | 'video' =
   return parseFriendlyProviderError(raw, context);
 }
 
+export function buildGeminiThinkingConfig(
+  modelKey: string,
+  reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh',
+  thinkingBudgetTokens?: number,
+  includeThoughts?: boolean
+): Record<string, unknown> | undefined {
+  const lower = (modelKey || '').toLowerCase();
+  const isGemini3Or4 = /^gemini-[34]/i.test(lower);
+  const isGemini25 = /^gemini-2\.5/i.test(lower);
+
+  if (isGemini3Or4) {
+    if (!reasoningEffort && !includeThoughts) return undefined;
+    const config: Record<string, unknown> = {};
+    if (reasoningEffort) {
+      const supportsXHigh = lower === 'gemini-4-hydrogen' || lower === 'gemini-4-neon';
+      if (reasoningEffort === 'xhigh') {
+        config.thinkingLevel = supportsXHigh ? ThinkingLevel.XHIGH : ThinkingLevel.HIGH;
+      } else if (reasoningEffort === 'high') {
+        config.thinkingLevel = ThinkingLevel.HIGH;
+      } else if (reasoningEffort === 'medium') {
+        config.thinkingLevel = ThinkingLevel.MEDIUM;
+      } else {
+        config.thinkingLevel = ThinkingLevel.LOW;
+      }
+    }
+    if (includeThoughts) {
+      config.includeThoughts = true;
+    }
+    return Object.keys(config).length > 0 ? config : undefined;
+  }
+
+  if (isGemini25) {
+    if (!reasoningEffort && typeof thinkingBudgetTokens !== 'number' && !includeThoughts) {
+      return undefined;
+    }
+    const budget =
+      typeof thinkingBudgetTokens === 'number' && Number.isFinite(thinkingBudgetTokens)
+        ? Math.max(1024, Math.min(24576, Math.floor(thinkingBudgetTokens)))
+        : reasoningEffort === 'xhigh'
+          ? 16384
+          : reasoningEffort === 'high'
+            ? 8192
+            : reasoningEffort === 'medium'
+              ? 4096
+              : reasoningEffort === 'low'
+                ? 1024
+                : undefined;
+    const config: Record<string, unknown> = {};
+    if (typeof budget === 'number') {
+      config.thinkingBudget = budget;
+    }
+    if (includeThoughts) {
+      config.includeThoughts = true;
+    }
+    return Object.keys(config).length > 0 ? config : undefined;
+  }
+
+  return undefined;
+}
+
+export function isAnthropicThinkingCapableModel(modelKey: string): boolean {
+  return /claude-(3[-.]7|4|5|sonnet-4|opus-4|haiku-4|sonnet-5|opus-5|haiku-5|mythos|fable)/i.test(
+    (modelKey || '').trim()
+  );
+}
+
+export function resolveAnthropicThinkingBudget(
+  reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh',
+  thinkingBudgetTokens?: number
+): number | undefined {
+  if (typeof thinkingBudgetTokens === 'number' && Number.isFinite(thinkingBudgetTokens)) {
+    return Math.max(1024, Math.min(32768, Math.floor(thinkingBudgetTokens)));
+  }
+  if (!reasoningEffort) return undefined;
+  if (reasoningEffort === 'xhigh') return 16384;
+  if (reasoningEffort === 'high') return 8192;
+  if (reasoningEffort === 'medium') return 4096;
+  return 1024;
+}
+
+export function normalizeOpenAiAudioFormat(
+  mimeType: string,
+  fileName?: string
+): 'wav' | 'mp3' | null {
+  const lowerMime = (mimeType || '').toLowerCase();
+  const lowerName = (fileName || '').toLowerCase();
+  if (lowerMime.includes('wav') || lowerName.endsWith('.wav')) return 'wav';
+  if (lowerMime.includes('mpeg') || lowerMime.includes('mp3') || lowerName.endsWith('.mp3')) {
+    return 'mp3';
+  }
+  return null;
+}
+
+function dedupeGroundingSources(sources: GroundingSource[]): GroundingSource[] {
+  const seen = new Set<string>();
+  const out: GroundingSource[] = [];
+  for (const s of sources) {
+    const url = (s.url || '').trim();
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    out.push({ url, ...(s.title ? { title: s.title } : {}) });
+  }
+  return out;
+}
+
+async function resolveAudioAttachmentTranscript(att: AttachmentPayload): Promise<string> {
+  if (att.textContent && att.textContent.trim()) {
+    return att.textContent.trim();
+  }
+  if (!att.dataBase64) return '';
+  try {
+    const res = await transcribeAudioAuto({
+      audioBase64: att.dataBase64,
+      mimeType: att.mimeType || 'audio/mpeg',
+      fileName: att.name,
+    });
+    return res.transcript.trim();
+  } catch {
+    return '';
+  }
+}
+
 async function streamGoogleGeminiOnce(
   ai: GoogleGenAI,
   modelKey: string,
@@ -768,41 +899,128 @@ async function streamGoogleGeminiOnce(
   params: StreamCompletionParams
 ): Promise<StreamCompletionResult> {
   const isGemini4 = /^gemini-4-/i.test(modelKey);
-  const supportsLowThinking =
-    modelKey === 'gemini-4-hydrogen' || modelKey === 'gemini-4-neon';
-  const stream = await ai.models.generateContentStream({
-    model: modelKey,
-    contents,
-    config: {
+  const thinkingConfig = buildGeminiThinkingConfig(
+    modelKey,
+    params.reasoningEffort,
+    params.thinkingBudgetTokens,
+    Boolean(params.onReasoningChunk)
+  );
+
+  const runStream = async (opts: {
+    includeThinking: boolean;
+    includeGrounding: boolean;
+    useResponseSchemaKey: 'responseJsonSchema' | 'responseSchema' | 'none';
+  }) => {
+    const config: Record<string, unknown> = {
       systemInstruction: params.systemInstruction,
-      // Omit maxOutputTokens on Gemini 4 models so thinking tokens never starve visible output
-      ...(!isGemini4 && Number.isFinite(params.maxOutputTokens) && params.maxOutputTokens >= 1024
-        ? { maxOutputTokens: Math.floor(params.maxOutputTokens) }
-        : {}),
-      ...(supportsLowThinking && params.reasoningEffort === 'low'
-        ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-        : {}),
-    },
-  });
+    };
+    // Omit maxOutputTokens on Gemini 4 models so thinking tokens never starve visible output
+    if (!isGemini4 && Number.isFinite(params.maxOutputTokens) && params.maxOutputTokens >= 1024) {
+      config.maxOutputTokens = Math.floor(params.maxOutputTokens);
+    }
+    if (opts.includeThinking && thinkingConfig) {
+      config.thinkingConfig = thinkingConfig;
+    }
+    if (opts.includeGrounding && params.enableWebGrounding && !params.structuredOutput) {
+      config.tools = [{ googleSearch: {} }];
+    }
+    if (params.structuredOutput && opts.useResponseSchemaKey !== 'none') {
+      config.responseMimeType = 'application/json';
+      config[opts.useResponseSchemaKey] = params.structuredOutput.schema;
+    }
+    return ai.models.generateContentStream({
+      model: modelKey,
+      contents,
+      config: config as Parameters<typeof ai.models.generateContentStream>[0]['config'],
+    });
+  };
+
+  let includeThinking = Boolean(thinkingConfig);
+  let includeGrounding = Boolean(params.enableWebGrounding && !params.structuredOutput);
+  let schemaKey: 'responseJsonSchema' | 'responseSchema' | 'none' = params.structuredOutput
+    ? 'responseJsonSchema'
+    : 'none';
+
+  let stream;
+  try {
+    stream = await runStream({ includeThinking, includeGrounding, useResponseSchemaKey: schemaKey });
+  } catch (firstErr) {
+    const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+    if (includeThinking && /thinking|includeThoughts/i.test(msg)) {
+      includeThinking = false;
+      stream = await runStream({ includeThinking, includeGrounding, useResponseSchemaKey: schemaKey });
+    } else if (includeGrounding && /googleSearch|google_search|tool/i.test(msg)) {
+      includeGrounding = false;
+      stream = await runStream({ includeThinking, includeGrounding, useResponseSchemaKey: schemaKey });
+    } else if (schemaKey === 'responseJsonSchema' && /responseJsonSchema|schema/i.test(msg)) {
+      schemaKey = 'responseSchema';
+      stream = await runStream({ includeThinking, includeGrounding, useResponseSchemaKey: schemaKey });
+    } else {
+      throw firstErr;
+    }
+  }
 
   let fullText = '';
+  let reasoningText = '';
   let inputTokens = 0;
   let outputTokens = 0;
+  const collectedSources: GroundingSource[] = [];
 
   for await (const chunk of stream) {
     if (params.signal.aborted) {
       break;
     }
-    const text = chunk.text ?? '';
-    if (text) {
-      fullText += text;
-      params.onChunk(text);
+    const candidate = (
+      chunk as unknown as {
+        candidates?: Array<{
+          content?: {
+            parts?: Array<{ text?: string; thought?: boolean }>;
+          };
+          groundingMetadata?: {
+            groundingChunks?: Array<{ web?: { uri?: string; title?: string } }>;
+          };
+        }>;
+      }
+    ).candidates?.[0];
+
+    if (candidate?.groundingMetadata?.groundingChunks) {
+      for (const gc of candidate.groundingMetadata.groundingChunks) {
+        if (gc.web?.uri) {
+          collectedSources.push({ url: gc.web.uri, title: gc.web.title });
+        }
+      }
     }
+
+    const parts = candidate?.content?.parts;
+    if (Array.isArray(parts) && parts.some((p) => p.thought === true)) {
+      for (const p of parts) {
+        if (!p.text) continue;
+        if (p.thought === true) {
+          reasoningText += p.text;
+          params.onReasoningChunk?.(p.text);
+        } else {
+          fullText += p.text;
+          params.onChunk(p.text);
+        }
+      }
+    } else {
+      const text = chunk.text ?? '';
+      if (text) {
+        fullText += text;
+        params.onChunk(text);
+      }
+    }
+
     const usage = chunk.usageMetadata;
     if (usage) {
       if (typeof usage.promptTokenCount === 'number') inputTokens = usage.promptTokenCount;
       if (typeof usage.candidatesTokenCount === 'number') outputTokens = usage.candidatesTokenCount;
     }
+  }
+
+  const dedupedSources = dedupeGroundingSources(collectedSources);
+  if (dedupedSources.length > 0) {
+    params.onGroundingSources?.(dedupedSources);
   }
 
   if (inputTokens === 0) {
@@ -816,6 +1034,8 @@ async function streamGoogleGeminiOnce(
 
   return {
     fullText,
+    ...(reasoningText ? { reasoningText } : {}),
+    ...(dedupedSources.length > 0 ? { groundingSources: dedupedSources } : {}),
     inputTokens,
     outputTokens,
     actualProviderSlug: 'google',
@@ -839,7 +1059,21 @@ async function streamGoogleGemini(params: StreamCompletionParams): Promise<Strea
                 data: att.dataBase64,
               },
             });
-          } else if (att.kind === 'text' && att.textContent) {
+          } else if (att.kind === 'pdf' && att.dataBase64) {
+            parts.push({
+              inlineData: {
+                mimeType: 'application/pdf',
+                data: att.dataBase64,
+              },
+            });
+          } else if (att.kind === 'audio' && att.dataBase64) {
+            parts.push({
+              inlineData: {
+                mimeType: att.mimeType || 'audio/mpeg',
+                data: att.dataBase64,
+              },
+            });
+          } else if (att.textContent) {
             parts.push({
               text: `[Attached file: ${att.name} (${att.mimeType})]\n${att.textContent.slice(0, 60000)}`,
             });
@@ -909,7 +1143,29 @@ async function streamOpenAICompatible(
   const cacheBreakpointIdx =
     useCacheControl && params.messages.length >= 3 ? params.messages.length - 2 : -1;
 
-  const formattedMessages = [
+  // Pre-transcribe audio attachments that cannot be sent directly as native input_audio
+  const audioTranscriptMap = new Map<string, string>();
+  const supportsDirectNativeAudio =
+    params.providerSlug === 'openrouter' ||
+    (params.providerSlug === 'openai' && /audio/i.test(params.modelKey));
+  for (const m of params.messages) {
+    for (const att of m.attachments ?? []) {
+      if (att.kind !== 'audio') continue;
+      const audioFormat = normalizeOpenAiAudioFormat(att.mimeType, att.name);
+      if (!supportsDirectNativeAudio || !audioFormat) {
+        const transcript = await resolveAudioAttachmentTranscript(att);
+        if (transcript) {
+          audioTranscriptMap.set(att.id, transcript);
+        }
+      }
+    }
+  }
+
+  const buildFormattedMessages = (opts?: {
+    stripImages?: boolean;
+    stripNativeFiles?: boolean;
+    stripNativeAudio?: boolean;
+  }) => [
     useCacheControl && params.systemInstruction
       ? {
           role: 'system',
@@ -923,31 +1179,97 @@ async function streamOpenAICompatible(
         }
       : { role: 'system', content: params.systemInstruction },
     ...params.messages.map((m, idx) => {
-      const textAttachments = (m.attachments ?? [])
-        .filter((a) => a.kind === 'text' && a.textContent)
-        .map((a) => `[Attached file: ${a.name}]\n${a.textContent?.slice(0, 40000)}`)
-        .join('\n\n');
-      const combinedText = [textAttachments, m.content].filter(Boolean).join('\n\n');
-      const imageAttachments = (m.attachments ?? []).filter((a) => a.kind === 'image' && a.dataBase64);
-      const isBreakpoint = idx === cacheBreakpointIdx && combinedText.length > 0;
-
-      if (
-        imageAttachments.length > 0 &&
+      const textParts: string[] = [];
+      for (const a of m.attachments ?? []) {
+        if (a.kind === 'text' && a.textContent) {
+          textParts.push(`[Attached file: ${a.name}]\n${a.textContent.slice(0, 40000)}`);
+        } else if (
+          a.kind === 'pdf' &&
+          (!a.dataBase64 ||
+            opts?.stripNativeFiles ||
+            (params.providerSlug !== 'openai' && params.providerSlug !== 'openrouter'))
+        ) {
+          if (a.textContent) {
+            textParts.push(`[Attached PDF: ${a.name}]\n${a.textContent.slice(0, 40000)}`);
+          } else {
+            textParts.push(`[Attached scanned PDF: ${a.name} — no embedded text layer]`);
+          }
+        } else if (a.kind === 'audio') {
+          const audioFormat = normalizeOpenAiAudioFormat(a.mimeType, a.name);
+          const willSendNative =
+            !opts?.stripNativeAudio &&
+            Boolean(a.dataBase64) &&
+            supportsDirectNativeAudio &&
+            Boolean(audioFormat);
+          if (!willSendNative) {
+            const tr = audioTranscriptMap.get(a.id) || a.textContent || '';
+            textParts.push(
+              tr
+                ? `[Attached audio: ${a.name} — Transcript]\n${tr.slice(0, 40000)}`
+                : `[Attached audio: ${a.name} (${a.mimeType})]`
+            );
+          }
+        }
+      }
+      const combinedText = [...textParts, m.content].filter(Boolean).join('\n\n');
+      const imageAttachments =
+        !opts?.stripImages &&
         (params.providerSlug === 'openai' ||
           params.providerSlug === 'openrouter' ||
           params.providerSlug === 'freemodel')
-      ) {
+          ? (m.attachments ?? []).filter((a) => a.kind === 'image' && a.dataBase64)
+          : [];
+      const pdfAttachments =
+        !opts?.stripNativeFiles &&
+        (params.providerSlug === 'openai' || params.providerSlug === 'openrouter')
+          ? (m.attachments ?? []).filter((a) => a.kind === 'pdf' && a.dataBase64)
+          : [];
+      const audioAttachments =
+        !opts?.stripNativeAudio && supportsDirectNativeAudio
+          ? (m.attachments ?? []).filter(
+              (a) =>
+                a.kind === 'audio' &&
+                a.dataBase64 &&
+                Boolean(normalizeOpenAiAudioFormat(a.mimeType, a.name))
+            )
+          : [];
+      const isBreakpoint = idx === cacheBreakpointIdx && combinedText.length > 0;
+
+      if (imageAttachments.length > 0 || pdfAttachments.length > 0 || audioAttachments.length > 0) {
+        const contentBlocks: Array<Record<string, unknown>> = [];
+        for (const img of imageAttachments) {
+          contentBlocks.push({
+            type: 'image_url',
+            image_url: { url: `data:${img.mimeType};base64,${img.dataBase64}` },
+          });
+        }
+        for (const pdf of pdfAttachments) {
+          contentBlocks.push({
+            type: 'file',
+            file: {
+              filename: pdf.name,
+              file_data: `data:application/pdf;base64,${pdf.dataBase64}`,
+            },
+          });
+        }
+        for (const aud of audioAttachments) {
+          const fmt = normalizeOpenAiAudioFormat(aud.mimeType, aud.name) || 'mp3';
+          contentBlocks.push({
+            type: 'input_audio',
+            input_audio: {
+              data: aud.dataBase64,
+              format: fmt,
+            },
+          });
+        }
+        contentBlocks.push(
+          isBreakpoint
+            ? { type: 'text', text: combinedText, cache_control: { type: 'ephemeral' } }
+            : { type: 'text', text: combinedText || 'Analyze the attached media.' }
+        );
         return {
           role: m.role,
-          content: [
-            ...imageAttachments.map((img) => ({
-              type: 'image_url',
-              image_url: { url: `data:${img.mimeType};base64,${img.dataBase64}` },
-            })),
-            isBreakpoint
-              ? { type: 'text', text: combinedText, cache_control: { type: 'ephemeral' } }
-              : { type: 'text', text: combinedText },
-          ],
+          content: contentBlocks,
         };
       }
       if (isBreakpoint) {
@@ -990,10 +1312,20 @@ async function streamOpenAICompatible(
 
   const usesCompletionTokensParam =
     params.providerSlug === 'openai' &&
-    /^(o1|o3|o4|gpt-5)/i.test(params.modelKey);
+    /^(o1|o3|o4|gpt-5|gpt-6)/i.test(params.modelKey);
 
   const supportsOpenRouterReasoningEffort =
     params.providerSlug === 'openrouter' && isReasoningModel;
+
+  const supportsDirectOpenAiReasoningEffort =
+    params.providerSlug === 'openai' &&
+    /^(o1|o3|o4|gpt-5|gpt-6)/i.test(params.modelKey);
+
+  const normalizedEffort: 'low' | 'medium' | 'high' | undefined = params.reasoningEffort
+    ? params.reasoningEffort === 'xhigh'
+      ? 'high'
+      : params.reasoningEffort
+    : undefined;
 
   const buildPayload = (
     maxTokens: number,
@@ -1004,26 +1336,18 @@ async function streamOpenAICompatible(
       omitStreamOptions?: boolean;
       forceCompletionTokensParam?: boolean;
       stripImages?: boolean;
+      stripNativeFiles?: boolean;
+      stripNativeAudio?: boolean;
+      omitWebGrounding?: boolean;
+      responseFormatMode?: 'json_schema' | 'json_object' | 'none';
       overrideModelKey?: string;
     }
   ) => {
-    const baseMessages = options?.stripImages
-      ? formattedMessages.map((m) => {
-          if (!Array.isArray(m.content)) return m;
-          const textParts = m.content
-            .map((part) => {
-              if (typeof part === 'object' && part && 'type' in part && part.type === 'text' && 'text' in part) {
-                return String(part.text || '');
-              }
-              return '';
-            })
-            .filter(Boolean);
-          return {
-            role: m.role,
-            content: textParts.join('\n') || 'Continue based on the text instructions provided.',
-          };
-        })
-      : formattedMessages;
+    const baseMessages = buildFormattedMessages({
+      stripImages: options?.stripImages,
+      stripNativeFiles: options?.stripNativeFiles,
+      stripNativeAudio: options?.stripNativeAudio,
+    });
 
     const messagesToSend = extraDirectNudge
       ? baseMessages.map((m, idx) =>
@@ -1069,6 +1393,38 @@ async function streamOpenAICompatible(
       if (reasoningOpt) {
         payload.reasoning = reasoningOpt;
       }
+      if (params.enableWebGrounding && !options?.omitWebGrounding && !params.structuredOutput) {
+        payload.plugins = [{ id: 'web', max_results: 5 }];
+      }
+    } else if (params.providerSlug === 'openai') {
+      if (reasoningOpt) {
+        payload.reasoning_effort = reasoningOpt.effort;
+      }
+      if (
+        params.enableWebGrounding &&
+        !options?.omitWebGrounding &&
+        !params.structuredOutput &&
+        /search/i.test(effectiveModelKey)
+      ) {
+        payload.web_search_options = { search_context_size: 'medium' };
+      }
+    }
+    if (params.structuredOutput && options?.responseFormatMode !== 'none') {
+      if (options?.responseFormatMode === 'json_object') {
+        payload.response_format = { type: 'json_object' };
+      } else {
+        payload.response_format = {
+          type: 'json_schema',
+          json_schema: {
+            name: params.structuredOutput.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'structured_response',
+            ...(params.structuredOutput.description
+              ? { description: params.structuredOutput.description }
+              : {}),
+            schema: params.structuredOutput.schema,
+            strict: params.structuredOutput.strict ?? true,
+          },
+        };
+      }
     }
     return payload;
   };
@@ -1077,6 +1433,12 @@ async function streamOpenAICompatible(
   let omitStreamOptions = false;
   let forceCompletionTokensParam = false;
   let stripImages = false;
+  let stripNativeFiles = false;
+  let stripNativeAudio = false;
+  let omitWebGrounding = false;
+  let responseFormatMode: 'json_schema' | 'json_object' | 'none' = params.structuredOutput
+    ? 'json_schema'
+    : 'none';
   let overrideModelKey: string | undefined;
 
   const sendCompletionRequest = async (
@@ -1093,6 +1455,10 @@ async function streamOpenAICompatible(
           omitStreamOptions,
           forceCompletionTokensParam,
           stripImages,
+          stripNativeFiles,
+          stripNativeAudio,
+          omitWebGrounding,
+          responseFormatMode,
           overrideModelKey,
         })
       ),
@@ -1115,6 +1481,7 @@ async function streamOpenAICompatible(
     let finishReason: string | null = null;
     let insideThinkTag = false;
     let pendingTagBuf = '';
+    const collectedSources: GroundingSource[] = [];
 
     const emitVisibleChunk = (rawChunk: string) => {
       if (!rawChunk) return;
@@ -1127,14 +1494,20 @@ async function streamOpenAICompatible(
           if (closeIdx === -1) {
             // Keep tail in case `</think>` splits across SSE frames
             if (text.length > 10) {
-              reasoningText += text.slice(0, text.length - 10);
+              const rPart = text.slice(0, text.length - 10);
+              reasoningText += rPart;
+              params.onReasoningChunk?.(rPart);
               pendingTagBuf = text.slice(text.length - 10);
             } else {
               pendingTagBuf = text;
             }
             return;
           }
-          reasoningText += text.slice(0, closeIdx);
+          const rPart = text.slice(0, closeIdx);
+          if (rPart) {
+            reasoningText += rPart;
+            params.onReasoningChunk?.(rPart);
+          }
           text = text.slice(closeIdx + 8);
           insideThinkTag = false;
         } else {
@@ -1202,6 +1575,19 @@ async function streamOpenAICompatible(
           if (choice?.finish_reason) {
             finishReason = choice.finish_reason;
           }
+          const annotations =
+            (choice?.delta?.annotations as Array<{ type?: string; url_citation?: { url?: string; title?: string } }> | undefined) ||
+            (choice?.message?.annotations as Array<{ type?: string; url_citation?: { url?: string; title?: string } }> | undefined);
+          if (Array.isArray(annotations)) {
+            for (const ann of annotations) {
+              if (ann.type === 'url_citation' && ann.url_citation?.url) {
+                collectedSources.push({
+                  url: ann.url_citation.url,
+                  title: ann.url_citation.title,
+                });
+              }
+            }
+          }
           const deltaText =
             extractTextFromChoiceContent(choice?.delta?.content) ||
             extractTextFromChoiceContent(choice?.message?.content);
@@ -1211,6 +1597,7 @@ async function streamOpenAICompatible(
           const rDelta = extractReasoningDelta(choice?.delta);
           if (rDelta) {
             reasoningText += rDelta;
+            params.onReasoningChunk?.(rDelta);
           }
           if (parsed.usage) {
             inTokens = parsed.usage.prompt_tokens ?? inTokens;
@@ -1237,9 +1624,15 @@ async function streamOpenAICompatible(
       params.onChunk(pendingTagBuf);
     }
 
+    const dedupedSources = dedupeGroundingSources(collectedSources);
+    if (dedupedSources.length > 0) {
+      params.onGroundingSources?.(dedupedSources);
+    }
+
     return {
       fullText: visibleText,
       reasoningText,
+      groundingSources: dedupedSources,
       finishReason,
       inputTokens: inTokens,
       outputTokens: outTokens,
@@ -1249,14 +1642,18 @@ async function streamOpenAICompatible(
 
   let reasoningOpt: false | { effort: 'low' | 'medium' | 'high'; exclude?: boolean } =
     supportsOpenRouterReasoningEffort
-      ? { effort: params.reasoningEffort || 'low' }
-      : false;
+      ? { effort: normalizedEffort || 'low' }
+      : supportsDirectOpenAiReasoningEffort && normalizedEffort
+        ? { effort: normalizedEffort }
+        : false;
   let currentMaxTokens = initialMaxTokens;
   let response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
 
-  // If an upstream model rejects optional params (reasoning, stream_options, max_tokens, image_url)
-  // or FreeModel hits a model/token constraint, recover cleanly across any OpenAI-compatible provider.
-  if (
+  // If an upstream model rejects optional params (reasoning, response_format, plugins, file/audio,
+  // stream_options, max_tokens, image_url) or FreeModel hits a constraint, recover cleanly.
+  for (
+    let paramRetry = 0;
+    paramRetry < 3 &&
     !response.ok &&
     (response.status === 400 ||
       response.status === 422 ||
@@ -1264,14 +1661,38 @@ async function streamOpenAICompatible(
         response.status !== 401 &&
         response.status !== 402 &&
         response.status !== 403 &&
-        response.status !== 429))
+        response.status !== 429));
+    paramRetry++
   ) {
     const errText = await response.text().catch(() => '');
     if (reasoningOpt && /reasoning/i.test(errText)) {
       reasoningOpt = false;
       response = await sendCompletionRequest(currentMaxTokens, false);
+    } else if (responseFormatMode === 'json_schema' && /response_format|json_schema|schema/i.test(errText)) {
+      responseFormatMode = 'json_object';
+      response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
+    } else if (responseFormatMode === 'json_object' && /response_format|json_object/i.test(errText)) {
+      responseFormatMode = 'none';
+      response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
+    } else if (!omitWebGrounding && /plugins|web_search_options|web_search/i.test(errText)) {
+      omitWebGrounding = true;
+      response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
     } else if (!omitStreamOptions && /stream_options/i.test(errText)) {
       omitStreamOptions = true;
+      response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
+    } else if (!stripNativeFiles && /(type.*file|file_data|application\/pdf|pdf|document)/i.test(errText)) {
+      stripNativeFiles = true;
+      response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
+    } else if (!stripNativeAudio && /(input_audio|audio)/i.test(errText)) {
+      stripNativeAudio = true;
+      for (const m of params.messages) {
+        for (const att of m.attachments ?? []) {
+          if (att.kind === 'audio' && !audioTranscriptMap.has(att.id)) {
+            const tr = await resolveAudioAttachmentTranscript(att);
+            if (tr) audioTranscriptMap.set(att.id, tr);
+          }
+        }
+      }
       response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
     } else if (
       !stripImages &&
@@ -1308,6 +1729,7 @@ async function streamOpenAICompatible(
         omitMaxTokens = true;
         response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
       }
+      break;
     } else {
       const hasFallback =
         params.providerSlug === 'openrouter' &&
@@ -1419,6 +1841,7 @@ async function streamOpenAICompatible(
       streamOut = {
         fullText: recovered.fullText,
         reasoningText: recovered.reasoningText,
+        groundingSources: recovered.groundingSources,
         finishReason: recovered.finishReason,
         inputTokens: streamOut.inputTokens + recovered.inputTokens,
         outputTokens: streamOut.outputTokens + recovered.outputTokens,
@@ -1456,6 +1879,10 @@ async function streamOpenAICompatible(
 
   return {
     fullText: streamOut.fullText,
+    ...(streamOut.reasoningText ? { reasoningText: streamOut.reasoningText } : {}),
+    ...(streamOut.groundingSources && streamOut.groundingSources.length > 0
+      ? { groundingSources: streamOut.groundingSources }
+      : {}),
     inputTokens,
     outputTokens,
     providerCostUsd: streamOut.providerCostUsd,
@@ -1469,58 +1896,171 @@ async function streamAnthropic(
   apiKey: string
 ): Promise<StreamCompletionResult> {
   const endpoint = `${params.baseUrl.replace(/\/$/, '')}/messages`;
-  const formattedMessages = params.messages
-    .filter((m) => m.role !== 'system')
-    .map((m) => {
-      const textAttachments = (m.attachments ?? [])
-        .filter((a) => a.kind === 'text' && a.textContent)
-        .map((a) => `[Attached file: ${a.name}]\n${a.textContent?.slice(0, 40000)}`)
-        .join('\n\n');
-      const combinedText = [textAttachments, m.content].filter(Boolean).join('\n\n');
-      const imageAttachments = (m.attachments ?? []).filter((a) => a.kind === 'image' && a.dataBase64);
 
-      if (imageAttachments.length > 0) {
-        return {
-          role: m.role,
-          content: [
-            ...imageAttachments.map((img) => ({
+  // Pre-transcribe any audio attachments since Anthropic /messages does not accept raw audio blocks
+  const audioTranscriptMap = new Map<string, string>();
+  for (const m of params.messages) {
+    for (const att of m.attachments ?? []) {
+      if (att.kind === 'audio') {
+        const transcript = await resolveAudioAttachmentTranscript(att);
+        if (transcript) {
+          audioTranscriptMap.set(att.id, transcript);
+        }
+      }
+    }
+  }
+
+  const formatAnthropicMessages = (stripNativeDocuments = false) =>
+    params.messages
+      .filter((m) => m.role !== 'system')
+      .map((m) => {
+        const textParts: string[] = [];
+        for (const a of m.attachments ?? []) {
+          if (a.kind === 'text' && a.textContent) {
+            textParts.push(`[Attached file: ${a.name}]\n${a.textContent.slice(0, 40000)}`);
+          } else if (a.kind === 'pdf' && (!a.dataBase64 || stripNativeDocuments)) {
+            if (a.textContent) {
+              textParts.push(`[Attached PDF: ${a.name}]\n${a.textContent.slice(0, 40000)}`);
+            } else {
+              textParts.push(`[Attached scanned PDF: ${a.name}]`);
+            }
+          } else if (a.kind === 'audio') {
+            const tr = audioTranscriptMap.get(a.id) || a.textContent || '';
+            textParts.push(
+              tr
+                ? `[Attached audio: ${a.name} — Transcript]\n${tr.slice(0, 40000)}`
+                : `[Attached audio: ${a.name} (${a.mimeType})]`
+            );
+          }
+        }
+        const combinedText = [...textParts, m.content].filter(Boolean).join('\n\n');
+        const imageAttachments = (m.attachments ?? []).filter((a) => a.kind === 'image' && a.dataBase64);
+        const pdfAttachments = !stripNativeDocuments
+          ? (m.attachments ?? []).filter((a) => a.kind === 'pdf' && a.dataBase64)
+          : [];
+
+        if (imageAttachments.length > 0 || pdfAttachments.length > 0) {
+          const blocks: Array<Record<string, unknown>> = [];
+          for (const pdf of pdfAttachments) {
+            blocks.push({
+              type: 'document',
+              source: {
+                type: 'base64',
+                media_type: 'application/pdf',
+                data: pdf.dataBase64,
+              },
+            });
+          }
+          for (const img of imageAttachments) {
+            blocks.push({
               type: 'image',
               source: {
                 type: 'base64',
                 media_type: img.mimeType,
                 data: img.dataBase64,
               },
-            })),
-            {
-              type: 'text',
-              text: combinedText || 'Analyze the attached image.',
-            },
-          ],
+            });
+          }
+          blocks.push({
+            type: 'text',
+            text: combinedText || 'Analyze the attached document or image.',
+          });
+          return { role: m.role, content: blocks };
+        }
+
+        return {
+          role: m.role,
+          content: combinedText,
         };
-      }
+      });
 
-      return {
-        role: m.role,
-        content: combinedText,
-      };
-    });
+  const canThink = isAnthropicThinkingCapableModel(params.modelKey);
+  const thinkingBudget = canThink
+    ? resolveAnthropicThinkingBudget(params.reasoningEffort, params.thinkingBudgetTokens)
+    : undefined;
 
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-api-key': apiKey,
-      'anthropic-version': '2023-06-01',
-    },
-    body: JSON.stringify({
+  let enableThinking = Boolean(thinkingBudget);
+  let enableWebSearch = Boolean(params.enableWebGrounding && !params.structuredOutput);
+  let enableStructuredOutput = Boolean(params.structuredOutput);
+  let stripNativeDocuments = false;
+
+  const sendAnthropicReq = async () => {
+    const resolvedMaxTokens =
+      enableThinking && thinkingBudget
+        ? Math.max(params.maxOutputTokens, thinkingBudget + 1024)
+        : params.maxOutputTokens;
+
+    const systemText =
+      params.structuredOutput && !enableStructuredOutput
+        ? `${params.systemInstruction}\n\nReturn ONLY a single valid JSON object matching this JSON Schema (no markdown fences or commentary):\n${JSON.stringify(params.structuredOutput.schema)}`
+        : params.systemInstruction;
+
+    const body: Record<string, unknown> = {
       model: params.modelKey,
-      system: params.systemInstruction,
-      messages: formattedMessages,
-      max_tokens: params.maxOutputTokens,
+      system: systemText,
+      messages: formatAnthropicMessages(stripNativeDocuments),
+      max_tokens: resolvedMaxTokens,
       stream: true,
-    }),
-    signal: params.signal,
-  });
+    };
+
+    if (enableThinking && thinkingBudget) {
+      body.thinking = {
+        type: 'enabled',
+        budget_tokens: thinkingBudget,
+      };
+    }
+    if (enableWebSearch) {
+      body.tools = [
+        {
+          type: 'web_search_20250305',
+          name: 'web_search',
+          max_uses: 5,
+        },
+      ];
+    }
+    if (enableStructuredOutput && params.structuredOutput) {
+      body.output_config = {
+        format: {
+          type: 'json_schema',
+          schema: params.structuredOutput.schema,
+        },
+      };
+    }
+
+    return fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify(body),
+      signal: params.signal,
+    });
+  };
+
+  let response = await sendAnthropicReq();
+
+  // Gracefully retry if an older Claude model rejects thinking, web_search_20250305, output_config, or document blocks
+  for (let retry = 0; retry < 3 && !response.ok && response.status === 400; retry++) {
+    const errText = await response.text().catch(() => '');
+    if (enableThinking && /thinking|budget_tokens/i.test(errText)) {
+      enableThinking = false;
+      response = await sendAnthropicReq();
+    } else if (enableStructuredOutput && /output_config|json_schema/i.test(errText)) {
+      enableStructuredOutput = false;
+      response = await sendAnthropicReq();
+    } else if (enableWebSearch && /web_search|tools/i.test(errText)) {
+      enableWebSearch = false;
+      response = await sendAnthropicReq();
+    } else if (!stripNativeDocuments && /document|application\/pdf/i.test(errText)) {
+      stripNativeDocuments = true;
+      response = await sendAnthropicReq();
+    } else {
+      console.error(`[AI Router] Anthropic HTTP ${response.status}:`, errText.slice(0, 400));
+      throw new Error(parseFriendlyProviderError(errText || `HTTP ${response.status}`, 'chat'));
+    }
+  }
 
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
@@ -1534,8 +2074,10 @@ async function streamAnthropic(
   const decoder = new TextDecoder();
   let buffer = '';
   let fullText = '';
+  let reasoningText = '';
   let inputTokens = 0;
   let outputTokens = 0;
+  const collectedSources: GroundingSource[] = [];
 
   while (true) {
     const { done, value } = await reader.read();
@@ -1551,13 +2093,33 @@ async function streamAnthropic(
       try {
         const parsed = JSON.parse(dataStr) as {
           type?: string;
-          delta?: { type?: string; text?: string };
+          delta?: { type?: string; text?: string; thinking?: string };
+          content_block?: {
+            type?: string;
+            content?: Array<{ type?: string; url?: string; title?: string }>;
+          };
           message?: { usage?: { input_tokens?: number } };
           usage?: { output_tokens?: number };
         };
-        if (parsed.type === 'content_block_delta' && parsed.delta?.text) {
-          fullText += parsed.delta.text;
-          params.onChunk(parsed.delta.text);
+        if (parsed.type === 'content_block_delta') {
+          if (parsed.delta?.type === 'thinking_delta' && parsed.delta.thinking) {
+            reasoningText += parsed.delta.thinking;
+            params.onReasoningChunk?.(parsed.delta.thinking);
+          } else if (parsed.delta?.text) {
+            fullText += parsed.delta.text;
+            params.onChunk(parsed.delta.text);
+          }
+        }
+        if (
+          parsed.type === 'content_block_start' &&
+          parsed.content_block?.type === 'web_search_tool_result' &&
+          Array.isArray(parsed.content_block.content)
+        ) {
+          for (const item of parsed.content_block.content) {
+            if (item.url) {
+              collectedSources.push({ url: item.url, title: item.title });
+            }
+          }
         }
         if (parsed.message?.usage?.input_tokens) {
           inputTokens = parsed.message.usage.input_tokens;
@@ -1571,6 +2133,11 @@ async function streamAnthropic(
     }
   }
 
+  const dedupedSources = dedupeGroundingSources(collectedSources);
+  if (dedupedSources.length > 0) {
+    params.onGroundingSources?.(dedupedSources);
+  }
+
   if (inputTokens === 0) {
     inputTokens = estimateTokenCount(
       params.systemInstruction + params.messages.map((m) => m.content).join('\n')
@@ -1582,6 +2149,8 @@ async function streamAnthropic(
 
   return {
     fullText,
+    ...(reasoningText ? { reasoningText } : {}),
+    ...(dedupedSources.length > 0 ? { groundingSources: dedupedSources } : {}),
     inputTokens,
     outputTokens,
     actualProviderSlug: 'anthropic',
@@ -2659,6 +3228,126 @@ export async function transcribeAudioWithGemini(params: {
   throw new Error(formatProviderError(lastError));
 }
 
+export async function transcribeAudioWithOpenAI(params: {
+  audioBase64: string;
+  mimeType: string;
+  fileName?: string;
+}): Promise<{ transcript: string }> {
+  const apiKey = resolveProviderApiKey('OPENAI_API_KEY');
+  if (!apiKey) {
+    throw new Error('OPENAI_API_KEY is not configured on the server.');
+  }
+  const normalizedMime = (params.mimeType || 'audio/webm').toLowerCase();
+  const ext = normalizedMime.includes('wav')
+    ? 'wav'
+    : normalizedMime.includes('mp3') || normalizedMime.includes('mpeg')
+      ? 'mp3'
+      : normalizedMime.includes('ogg')
+        ? 'ogg'
+        : normalizedMime.includes('mp4') || normalizedMime.includes('m4a')
+          ? 'm4a'
+          : normalizedMime.includes('flac')
+            ? 'flac'
+            : 'webm';
+  const safeFileName = (params.fileName || `audio.${ext}`).replace(/[^a-zA-Z0-9._-]/g, '_');
+  const audioBuffer = Buffer.from(params.audioBase64, 'base64');
+
+  const candidateModels = ['gpt-4o-mini-transcribe', 'whisper-1'];
+  let lastErrorText = 'OpenAI audio transcription failed.';
+
+  for (const model of candidateModels) {
+    const form = new FormData();
+    form.append('model', model);
+    form.append('file', new Blob([audioBuffer], { type: normalizedMime }), safeFileName);
+    form.append('response_format', 'json');
+
+    const res = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: form,
+    });
+
+    if (res.ok) {
+      const payload = (await res.json()) as { text?: string };
+      const raw = (payload.text ?? '').trim();
+      const cleaned = /^(?:\[?(?:silence|no speech|inaudible|blank_audio|background noise)\]?|\.{2,})$/i.test(
+        raw
+      )
+        ? ''
+        : raw;
+      return { transcript: cleaned };
+    }
+
+    lastErrorText = await res.text().catch(() => `OpenAI Audio error (${res.status})`);
+    if (res.status === 401 || res.status === 403 || res.status === 429) {
+      break;
+    }
+  }
+
+  throw new Error(parseFriendlyProviderError(lastErrorText, 'chat'));
+}
+
+export async function transcribeAudioAuto(params: {
+  audioBase64: string;
+  mimeType: string;
+  fileName?: string;
+  preferredProvider?: 'google' | 'openai' | 'openrouter';
+}): Promise<{ transcript: string; provider: 'google' | 'openai' | 'openrouter' }> {
+  const hasGemini = Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
+  const hasOpenAi = Boolean(resolveProviderApiKey('OPENAI_API_KEY'));
+  const hasOpenRouter = Boolean(resolveProviderApiKey('OPENROUTER_API_KEY'));
+
+  const defaultOrder: Array<'google' | 'openai' | 'openrouter'> = ['google', 'openai', 'openrouter'];
+  const order = params.preferredProvider
+    ? [params.preferredProvider, ...defaultOrder.filter((p) => p !== params.preferredProvider)]
+    : defaultOrder;
+
+  const transcribePrompt =
+    'Automatically detect the spoken language(s) and transcribe this audio verbatim in its exact original language without translating or adding commentary. Output only the spoken transcript. If there is only silence or background noise with no speech, output an empty string.';
+
+  let lastErr: unknown = new Error('No audio transcription provider is configured on the server.');
+
+  for (const prov of order) {
+    if (prov === 'google' && hasGemini) {
+      try {
+        const res = await transcribeAudioWithGemini({
+          audioBase64: params.audioBase64,
+          mimeType: params.mimeType,
+        });
+        return { transcript: res.transcript, provider: 'google' };
+      } catch (err) {
+        lastErr = err;
+      }
+    } else if (prov === 'openai' && hasOpenAi) {
+      try {
+        const res = await transcribeAudioWithOpenAI({
+          audioBase64: params.audioBase64,
+          mimeType: params.mimeType,
+          fileName: params.fileName,
+        });
+        return { transcript: res.transcript, provider: 'openai' };
+      } catch (err) {
+        lastErr = err;
+      }
+    } else if (prov === 'openrouter' && hasOpenRouter) {
+      try {
+        const res = await transcribeAudioViaOpenRouter({
+          audioBase64: params.audioBase64,
+          mimeType: params.mimeType,
+          prompt: transcribePrompt,
+        });
+        return { transcript: res.transcript, provider: 'openrouter' };
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+  }
+
+  throw lastErr instanceof Error ? lastErr : new Error(formatProviderError(lastErr));
+}
+
 export async function synthesizeSpeechWithGemini(params: {
   text: string;
   voiceName?: GeminiVoiceName;
@@ -2754,6 +3443,8 @@ export interface ToolTurnParams {
   systemInstruction: string;
   tools: AgentToolDefinition[];
   maxOutputTokens: number;
+  reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh';
+  thinkingBudgetTokens?: number;
   maxRetries: number;
   signal: AbortSignal;
 }
@@ -3002,13 +3693,17 @@ async function completeOpenAiWithTools(
       stream: false,
     };
     const usesCompletionTokensParam =
-      params.providerSlug === 'openai' && /^(o1|o3|o4|gpt-5)/i.test(effectiveModelKey);
+      params.providerSlug === 'openai' && /^(o1|o3|o4|gpt-5|gpt-6)/i.test(effectiveModelKey);
     if (!omitToolMaxTokens) {
       if (usesCompletionTokensParam) {
         body.max_completion_tokens = effectiveTokenCap;
       } else {
         body.max_tokens = effectiveTokenCap;
       }
+    }
+    if (usesCompletionTokensParam && params.reasoningEffort) {
+      body.reasoning_effort =
+        params.reasoningEffort === 'xhigh' ? 'high' : params.reasoningEffort;
     }
     if (useNativeTools && params.tools.length > 0) {
       body.tools = params.tools.map((t) => ({
@@ -3251,15 +3946,24 @@ async function completeAnthropicWithTools(
       return { role: 'assistant', content: blocks };
     }
     const textAttachments = (m.attachments ?? [])
-      .filter((a) => a.kind === 'text' && a.textContent)
+      .filter((a) => (a.kind === 'text' || (a.kind === 'pdf' && !a.dataBase64) || a.kind === 'audio') && a.textContent)
       .map((a) => `[Attached file: ${a.name}]\n${a.textContent?.slice(0, 30000)}`)
       .join('\n\n');
     const combinedText = [textAttachments, m.content].filter(Boolean).join('\n\n');
     const imageAttachments = (m.attachments ?? []).filter((a) => a.kind === 'image' && a.dataBase64);
-    if (imageAttachments.length > 0) {
+    const pdfAttachments = (m.attachments ?? []).filter((a) => a.kind === 'pdf' && a.dataBase64);
+    if (imageAttachments.length > 0 || pdfAttachments.length > 0) {
       return {
         role: m.role,
         content: [
+          ...pdfAttachments.map((pdf) => ({
+            type: 'document',
+            source: {
+              type: 'base64',
+              media_type: 'application/pdf',
+              data: pdf.dataBase64,
+            },
+          })),
           ...imageAttachments.map((img) => ({
             type: 'image',
             source: {
@@ -3268,37 +3972,70 @@ async function completeAnthropicWithTools(
               data: img.dataBase64,
             },
           })),
-          { type: 'text', text: combinedText || 'Inspect attached image.' },
+          { type: 'text', text: combinedText || 'Inspect attached document or image.' },
         ],
       };
     }
     return { role: m.role, content: combinedText };
   });
 
-  const resp = await fetch(endpoint, {
+  const toolThinkingBudget = isAnthropicThinkingCapableModel(params.modelKey)
+    ? resolveAnthropicThinkingBudget(params.reasoningEffort, params.thinkingBudgetTokens)
+    : undefined;
+  const resolvedToolMaxTokens = toolThinkingBudget
+    ? Math.max(params.maxOutputTokens, toolThinkingBudget + 1024)
+    : params.maxOutputTokens;
+
+  const anthropicBody: Record<string, unknown> = {
+    model: params.modelKey,
+    system: params.systemInstruction,
+    messages: formattedMessages,
+    max_tokens: resolvedToolMaxTokens,
+    ...(toolThinkingBudget
+      ? { thinking: { type: 'enabled', budget_tokens: toolThinkingBudget } }
+      : {}),
+    ...(params.tools.length > 0
+      ? {
+          tools: params.tools.map((t) => ({
+            name: t.name,
+            description: t.description,
+            input_schema: t.parameters,
+          })),
+        }
+      : {}),
+  };
+
+  let resp = await fetch(endpoint, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       'x-api-key': apiKey,
       'anthropic-version': '2023-06-01',
     },
-    body: JSON.stringify({
-      model: params.modelKey,
-      system: params.systemInstruction,
-      messages: formattedMessages,
-      max_tokens: params.maxOutputTokens,
-      ...(params.tools.length > 0
-        ? {
-            tools: params.tools.map((t) => ({
-              name: t.name,
-              description: t.description,
-              input_schema: t.parameters,
-            })),
-          }
-        : {}),
-    }),
+    body: JSON.stringify(anthropicBody),
     signal: params.signal,
   });
+
+  if (!resp.ok && resp.status === 400 && anthropicBody.thinking) {
+    const errText = await resp.text().catch(() => '');
+    if (/thinking|budget_tokens/i.test(errText)) {
+      delete anthropicBody.thinking;
+      anthropicBody.max_tokens = params.maxOutputTokens;
+      resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': apiKey,
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify(anthropicBody),
+        signal: params.signal,
+      });
+    } else {
+      console.error(`[AI Router] Agent Anthropic HTTP ${resp.status}:`, errText.slice(0, 400));
+      throw new Error(parseFriendlyProviderError(errText || `HTTP ${resp.status}`, 'chat'));
+    }
+  }
 
   if (!resp.ok) {
     const errText = await resp.text().catch(() => '');
@@ -3391,7 +4128,11 @@ async function completeGeminiWithTools(params: ToolTurnParams): Promise<ToolTurn
     for (const att of m.attachments ?? []) {
       if (att.kind === 'image' && att.dataBase64) {
         parts.push({ inlineData: { mimeType: att.mimeType, data: att.dataBase64 } });
-      } else if (att.kind === 'text' && att.textContent) {
+      } else if (att.kind === 'pdf' && att.dataBase64) {
+        parts.push({ inlineData: { mimeType: 'application/pdf', data: att.dataBase64 } });
+      } else if (att.kind === 'audio' && att.dataBase64) {
+        parts.push({ inlineData: { mimeType: att.mimeType || 'audio/mpeg', data: att.dataBase64 } });
+      } else if (att.textContent) {
         parts.push({ text: `[Attached file: ${att.name}]\n${att.textContent.slice(0, 40000)}` });
       }
     }
@@ -3420,6 +4161,12 @@ async function completeGeminiWithTools(params: ToolTurnParams): Promise<ToolTurn
   for (let i = 0; i < candidateModels.length; i++) {
     const modelToTry = candidateModels[i];
     const isGemini4 = /^gemini-4-/i.test(modelToTry);
+    const toolThinkingConfig = buildGeminiThinkingConfig(
+      modelToTry,
+      params.reasoningEffort,
+      params.thinkingBudgetTokens,
+      false
+    );
     try {
       const response = await ai.models.generateContent({
         model: modelToTry,
@@ -3429,6 +4176,7 @@ async function completeGeminiWithTools(params: ToolTurnParams): Promise<ToolTurn
           ...(!isGemini4 && Number.isFinite(params.maxOutputTokens) && params.maxOutputTokens >= 1024
             ? { maxOutputTokens: Math.floor(params.maxOutputTokens) }
             : {}),
+          ...(toolThinkingConfig ? { thinkingConfig: toolThinkingConfig } : {}),
           ...(functionDeclarations.length > 0
             ? { tools: [{ functionDeclarations }] }
             : {}),
@@ -3617,6 +4365,293 @@ export async function completeTurnWithTools(params: ToolTurnParams): Promise<Too
     throw err;
   }
 }
+
+export interface StructuredJsonParams {
+  providerSlug: ProviderSlug;
+  baseUrl: string;
+  envKeyName: string;
+  modelKey: string;
+  prompt: string;
+  systemInstruction?: string;
+  structuredOutput: StructuredOutputConfig;
+  maxOutputTokens?: number;
+  reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh';
+  signal?: AbortSignal;
+}
+
+export interface StructuredJsonResult<T = Record<string, unknown>> {
+  data: T;
+  rawJson: string;
+  inputTokens: number;
+  outputTokens: number;
+  actualProviderSlug: ProviderSlug;
+  actualModelKey: string;
+}
+
+function extractJsonPayload<T>(rawText: string): { data: T; rawJson: string } {
+  const cleaned = (rawText || '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  const parsed = JSON.parse(cleaned) as T;
+  return { data: parsed, rawJson: cleaned };
+}
+
+/**
+ * Generates schema-enforced structured JSON across Google Gemini (Interactions API response_format
+ * with generateContent responseJsonSchema fallback), OpenAI/OpenRouter/FreeModel (response_format
+ * json_schema with json_object fallback), and Anthropic Claude (forced tool_choice input_schema).
+ */
+export async function generateStructuredJson<T = Record<string, unknown>>(
+  params: StructuredJsonParams
+): Promise<StructuredJsonResult<T>> {
+  const maxOutputTokens = Math.max(256, Math.floor(params.maxOutputTokens ?? 4096));
+  const systemInstruction =
+    params.systemInstruction ||
+    'Return strictly valid JSON matching the requested schema with no markdown or extra commentary.';
+  const schemaName =
+    params.structuredOutput.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'structured_output';
+
+  // 1. Direct Google Gemini (Interactions API response_format -> generateContent responseJsonSchema fallback)
+  if (params.providerSlug === 'google') {
+    const ai = getGeminiClient();
+    const modelKey = normalizeDirectGeminiTextModel(params.modelKey);
+    try {
+      const interaction = (await ai.interactions.create(
+        {
+          model: modelKey,
+          input: params.prompt,
+          system_instruction: systemInstruction,
+          store: false,
+          ...(params.reasoningEffort
+            ? {
+                generation_config: {
+                  thinking_level:
+                    params.reasoningEffort === 'xhigh' &&
+                    (modelKey === 'gemini-4-hydrogen' || modelKey === 'gemini-4-neon')
+                      ? 'xhigh'
+                      : params.reasoningEffort === 'xhigh'
+                        ? 'high'
+                        : params.reasoningEffort,
+                },
+              }
+            : {}),
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: params.structuredOutput.schema,
+          },
+        } as unknown as Parameters<typeof ai.interactions.create>[0],
+        { signal: params.signal }
+      )) as unknown as {
+        output_text?: string;
+        usage?: { total_input_tokens?: number; total_output_tokens?: number };
+      };
+      if (interaction.output_text?.trim()) {
+        const { data, rawJson } = extractJsonPayload<T>(interaction.output_text);
+        return {
+          data,
+          rawJson,
+          inputTokens:
+            interaction.usage?.total_input_tokens ?? estimateTokenCount(systemInstruction + params.prompt),
+          outputTokens: interaction.usage?.total_output_tokens ?? estimateTokenCount(rawJson),
+          actualProviderSlug: 'google',
+          actualModelKey: modelKey,
+        };
+      }
+    } catch {
+      // Fall through to models.generateContent with responseMimeType + responseJsonSchema
+    }
+
+    const thinkingConfig = buildGeminiThinkingConfig(modelKey, params.reasoningEffort);
+    const response = await ai.models.generateContent({
+      model: modelKey,
+      contents: params.prompt,
+      config: {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        responseJsonSchema: params.structuredOutput.schema,
+        ...(thinkingConfig ? { thinkingConfig } : {}),
+      } as Parameters<typeof ai.models.generateContent>[0]['config'],
+    });
+    const rawText = response.text ?? '';
+    const { data, rawJson } = extractJsonPayload<T>(rawText);
+    return {
+      data,
+      rawJson,
+      inputTokens:
+        response.usageMetadata?.promptTokenCount ?? estimateTokenCount(systemInstruction + params.prompt),
+      outputTokens: response.usageMetadata?.candidatesTokenCount ?? estimateTokenCount(rawJson),
+      actualProviderSlug: 'google',
+      actualModelKey: modelKey,
+    };
+  }
+
+  // 2. Direct Anthropic Claude (forced tool_choice with input_schema guarantees schema-valid JSON)
+  if (params.providerSlug === 'anthropic') {
+    const apiKey = resolveProviderApiKey(params.envKeyName || 'ANTHROPIC_API_KEY');
+    if (!apiKey) {
+      throw new Error(parseFriendlyProviderError('ANTHROPIC_API_KEY is not configured on the server.', 'chat'));
+    }
+    const endpoint = `${params.baseUrl.replace(/\/$/, '')}/messages`;
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: params.modelKey,
+        system: systemInstruction,
+        max_tokens: maxOutputTokens,
+        messages: [{ role: 'user', content: params.prompt }],
+        tools: [
+          {
+            name: schemaName,
+            description:
+              params.structuredOutput.description ||
+              'Return the structured JSON result strictly matching this schema.',
+            input_schema: params.structuredOutput.schema,
+          },
+        ],
+        tool_choice: { type: 'tool', name: schemaName },
+      }),
+      signal: params.signal,
+    });
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      throw new ProviderHttpError(parseFriendlyProviderError(errText || `HTTP ${resp.status}`, 'chat'), resp.status, errText);
+    }
+    const json = (await resp.json()) as {
+      content?: Array<{ type?: string; name?: string; input?: unknown; text?: string }>;
+      usage?: { input_tokens?: number; output_tokens?: number };
+    };
+    const toolBlock = (json.content || []).find((b) => b.type === 'tool_use' && b.input !== undefined);
+    if (toolBlock && toolBlock.input !== undefined) {
+      const rawJson = JSON.stringify(toolBlock.input);
+      return {
+        data: toolBlock.input as T,
+        rawJson,
+        inputTokens: json.usage?.input_tokens ?? estimateTokenCount(systemInstruction + params.prompt),
+        outputTokens: json.usage?.output_tokens ?? estimateTokenCount(rawJson),
+        actualProviderSlug: 'anthropic',
+        actualModelKey: params.modelKey,
+      };
+    }
+    const textBlock = (json.content || []).find((b) => b.type === 'text' && b.text);
+    const { data, rawJson } = extractJsonPayload<T>(textBlock?.text || '{}');
+    return {
+      data,
+      rawJson,
+      inputTokens: json.usage?.input_tokens ?? estimateTokenCount(systemInstruction + params.prompt),
+      outputTokens: json.usage?.output_tokens ?? estimateTokenCount(rawJson),
+      actualProviderSlug: 'anthropic',
+      actualModelKey: params.modelKey,
+    };
+  }
+
+  // 3. OpenAI, OpenRouter, FreeModel, or OpenAI-compatible provider (response_format json_schema -> json_object fallback)
+  const apiKey = resolveProviderApiKey(params.envKeyName);
+  if (!apiKey) {
+    throw new Error(parseFriendlyProviderError(`${params.envKeyName} is not configured on the server.`, 'chat'));
+  }
+  const endpoint = `${normalizeProviderBaseUrl(params.baseUrl, params.providerSlug)}/chat/completions`;
+  const effectiveModelKey =
+    params.providerSlug === 'freemodel'
+      ? mapModelKeyToFreeModel(params.modelKey)
+      : params.providerSlug === 'openrouter'
+        ? normalizeOpenRouterModelKey(params.modelKey)
+        : params.modelKey;
+  const usesCompletionTokens =
+    params.providerSlug === 'openai' && /^(o1|o3|o4|gpt-5|gpt-6)/i.test(effectiveModelKey);
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${apiKey}`,
+  };
+  if (params.providerSlug === 'openrouter') {
+    headers['HTTP-Referer'] = process.env.APP_URL || 'http://localhost:3000';
+    headers['X-Title'] = 'SostaAI';
+  }
+
+  const sendStructuredOpenAi = async (mode: 'json_schema' | 'json_object') => {
+    const body: Record<string, unknown> = {
+      model: effectiveModelKey,
+      stream: false,
+      messages: [
+        {
+          role: 'system',
+          content:
+            mode === 'json_object'
+              ? `${systemInstruction}\n\nRespond ONLY with valid JSON matching this schema:\n${JSON.stringify(params.structuredOutput.schema)}`
+              : systemInstruction,
+        },
+        { role: 'user', content: params.prompt },
+      ],
+      response_format:
+        mode === 'json_schema'
+          ? {
+              type: 'json_schema',
+              json_schema: {
+                name: schemaName,
+                ...(params.structuredOutput.description
+                  ? { description: params.structuredOutput.description }
+                  : {}),
+                schema: params.structuredOutput.schema,
+                strict: params.structuredOutput.strict ?? true,
+              },
+            }
+          : { type: 'json_object' },
+    };
+    if (usesCompletionTokens) {
+      body.max_completion_tokens = maxOutputTokens;
+      if (params.reasoningEffort) {
+        body.reasoning_effort =
+          params.reasoningEffort === 'xhigh' ? 'high' : params.reasoningEffort;
+      }
+    } else {
+      body.max_tokens = maxOutputTokens;
+    }
+    return fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: params.signal,
+    });
+  };
+
+  let resp = await sendStructuredOpenAi('json_schema');
+  if (!resp.ok && (resp.status === 400 || resp.status === 422)) {
+    const errText = await resp.text().catch(() => '');
+    if (/json_schema|response_format|schema/i.test(errText)) {
+      resp = await sendStructuredOpenAi('json_object');
+    } else {
+      throw new ProviderHttpError(parseFriendlyProviderError(errText || `HTTP ${resp.status}`, 'chat'), resp.status, errText);
+    }
+  }
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new ProviderHttpError(parseFriendlyProviderError(errText || `HTTP ${resp.status}`, 'chat'), resp.status, errText);
+  }
+
+  const payload = (await resp.json()) as {
+    choices?: Array<{ message?: { content?: string | null } }>;
+    usage?: { prompt_tokens?: number; completion_tokens?: number };
+  };
+  const rawText = extractTextFromChoiceContent(payload.choices?.[0]?.message?.content);
+  const { data, rawJson } = extractJsonPayload<T>(rawText);
+  return {
+    data,
+    rawJson,
+    inputTokens: payload.usage?.prompt_tokens ?? estimateTokenCount(systemInstruction + params.prompt),
+    outputTokens: payload.usage?.completion_tokens ?? estimateTokenCount(rawJson),
+    actualProviderSlug: params.providerSlug,
+    actualModelKey: effectiveModelKey,
+  };
+}
+
 
 
 

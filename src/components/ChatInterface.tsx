@@ -15,16 +15,19 @@ import {
   AudioLines,
   Bookmark,
   Bot,
+  Brain,
   Check,
   ChevronDown,
   Clapperboard,
   Code2,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   FileText,
   Film,
   FolderArchive,
+  Globe,
   GripVertical,
   Image as ImageIcon,
   Layers,
@@ -41,7 +44,7 @@ import {
   SquarePen,
   X,
 } from 'lucide-react';
-import { isChatCapableModel, isGuestEligibleModel } from '../../shared/billingLogic';
+import { isChatCapableModel, isGuestEligibleModel, isSafeHttpUrl } from '../../shared/billingLogic';
 import { detectUnifiedChatIntent } from '../../shared/unifiedChatIntent';
 import { CreatingImageCard } from './CreatingImageCard';
 import type {
@@ -55,7 +58,9 @@ import type {
   ChatMessage,
   Conversation,
   GeneratedMediaItem,
+  GroundingSource,
   McpWorkspaceStatus,
+  ReasoningEffortLevel,
   UserProfile,
   WorkspaceMode,
 } from '../../shared/types';
@@ -376,10 +381,15 @@ export function ChatInterface({
 
   // Mode-specific controls
   const [codingAgentMode, setCodingAgentMode] = useState<CodingAgentMode>('trio');
+  const [webSearchEnabled, setWebSearchEnabled] = useState(false);
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffortLevel>('off');
   const [agentStages, setAgentStages] = useState<AgentStageEvent[]>([]);
   const [agentSteps, setAgentSteps] = useState<AgentStepEvent[]>([]);
   const streamStartedAtRef = useRef<number>(Date.now());
   const [streamingMedia, setStreamingMedia] = useState<GeneratedMediaItem[]>([]);
+  const [streamingReasoning, setStreamingReasoning] = useState('');
+  const [streamingReasoningOpen, setStreamingReasoningOpen] = useState(true);
+  const [streamingGrounding, setStreamingGrounding] = useState<GroundingSource[]>([]);
   const [canvasOpen, setCanvasOpen] = useState(false);
   const [canvasExpanded, setCanvasExpanded] = useState(false);
   const [canvasWidthPct, setCanvasWidthPct] = useState(58);
@@ -1029,9 +1039,11 @@ export function ChatInterface({
       for (const file of files.slice(0, 5 - attachments.length)) {
         const lowerName = file.name.toLowerCase();
         const isImage = file.type.startsWith('image/');
-        const isBinaryDoc =
-          file.type === 'application/pdf' ||
-          lowerName.endsWith('.pdf') ||
+        const isAudio =
+          file.type.startsWith('audio/') ||
+          /\.(mp3|wav|m4a|ogg|webm|aac|flac)$/i.test(lowerName);
+        const isPdf = file.type === 'application/pdf' || lowerName.endsWith('.pdf');
+        const isDocx =
           file.type ===
             'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
           lowerName.endsWith('.docx');
@@ -1047,13 +1059,57 @@ export function ChatInterface({
               kind: 'image',
               dataBase64: base64,
             });
-          } else if (isBinaryDoc) {
+          } else if (isAudio) {
+            const base64 = await readFileAsBase64(file);
+            const resolvedAudioMime =
+              file.type ||
+              (lowerName.endsWith('.wav')
+                ? 'audio/wav'
+                : lowerName.endsWith('.ogg')
+                  ? 'audio/ogg'
+                  : lowerName.endsWith('.m4a')
+                    ? 'audio/mp4'
+                    : lowerName.endsWith('.webm')
+                      ? 'audio/webm'
+                      : lowerName.endsWith('.flac')
+                        ? 'audio/flac'
+                        : 'audio/mpeg');
+            parsedList.push({
+              id: crypto.randomUUID(),
+              name: file.name,
+              mimeType: resolvedAudioMime,
+              sizeBytes: file.size,
+              kind: 'audio',
+              dataBase64: base64,
+            });
+          } else if (isPdf) {
+            const base64 = await readFileAsBase64(file);
+            let extractedText = '';
+            let pageCount: number | null = null;
+            try {
+              const extracted = await api.extractFileText({
+                fileName: file.name,
+                mimeType: 'application/pdf',
+                dataBase64: base64,
+              });
+              extractedText = extracted.text || '';
+              pageCount = extracted.pageCount ?? null;
+            } catch {
+              // Keep native base64 PDF payload even if text layer extraction fails (e.g. scanned PDF)
+            }
+            parsedList.push({
+              id: crypto.randomUUID(),
+              name: pageCount ? `${file.name} (${pageCount}p)` : file.name,
+              mimeType: 'application/pdf',
+              sizeBytes: file.size,
+              kind: 'pdf',
+              dataBase64: base64,
+              ...(extractedText ? { textContent: extractedText } : {}),
+            });
+          } else if (isDocx) {
             const base64 = await readFileAsBase64(file);
             const resolvedMime =
-              file.type ||
-              (lowerName.endsWith('.pdf')
-                ? 'application/pdf'
-                : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+              'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
             const extracted = await api.extractFileText({
               fileName: file.name,
               mimeType: resolvedMime,
@@ -1061,9 +1117,7 @@ export function ChatInterface({
             });
             parsedList.push({
               id: crypto.randomUUID(),
-              name: extracted.pageCount
-                ? `${file.name} (${extracted.pageCount}p)`
-                : file.name,
+              name: file.name,
               mimeType: resolvedMime,
               sizeBytes: file.size,
               kind: 'text',
@@ -1142,6 +1196,9 @@ export function ChatInterface({
     setAgentStages([]);
     setAgentSteps([]);
     setStreamingMedia([]);
+    setStreamingReasoning('');
+    setStreamingReasoningOpen(true);
+    setStreamingGrounding([]);
 
     const historySnapshot = (
       opts.regenerate && messages.length > 0 && messages[messages.length - 1].role === 'assistant'
@@ -1181,7 +1238,9 @@ export function ChatInterface({
     }
 
     let accumulated = '';
+    let accumulatedReasoning = '';
     let collectedSteps: AgentStepEvent[] = [];
+    let collectedGrounding: GroundingSource[] = [];
 
     try {
       await streamGuestChatRequest(
@@ -1192,6 +1251,8 @@ export function ChatInterface({
           mode: mode === 'writing' || mode === 'coding' ? mode : 'chat',
           agentMode: mode === 'coding' || mode === 'chat' ? codingAgentMode : 'single',
           agentEnabled: mode === 'coding' ? true : undefined,
+          webSearchEnabled: webSearchEnabled || undefined,
+          reasoningEffort: reasoningEffort !== 'off' ? reasoningEffort : undefined,
           isVoiceMode: opts.isVoiceMode,
           history: opts.regenerate ? historySnapshot.slice(0, -1) : historySnapshot,
         },
@@ -1209,6 +1270,22 @@ export function ChatInterface({
               collectedSteps = next;
               return next;
             });
+          },
+          onReasoning: (delta) => {
+            accumulatedReasoning += delta;
+            setStreamingReasoning(accumulatedReasoning);
+          },
+          onGrounding: (sources) => {
+            const seen = new Set(collectedGrounding.map((s) => s.url));
+            const merged = [...collectedGrounding];
+            for (const s of sources) {
+              if (s?.url && !seen.has(s.url)) {
+                seen.add(s.url);
+                merged.push(s);
+              }
+            }
+            collectedGrounding = merged;
+            setStreamingGrounding(merged);
           },
           onChunk: (delta) => {
             accumulated += delta;
@@ -1242,6 +1319,13 @@ export function ChatInterface({
                       durationMs: elapsedMs,
                     },
                   ];
+            const finalReasoning = (summary.reasoningText || accumulatedReasoning).trim() || undefined;
+            const finalGrounding =
+              summary.groundingSources && summary.groundingSources.length > 0
+                ? summary.groundingSources
+                : collectedGrounding.length > 0
+                  ? collectedGrounding
+                  : undefined;
             onMessagesChange((prev) => [
               ...prev,
               {
@@ -1255,6 +1339,8 @@ export function ChatInterface({
                 outputTokens: summary.outputTokens,
                 creditsCharged: 0,
                 agentSteps: finalSteps,
+                reasoningText: finalReasoning,
+                groundingSources: finalGrounding,
                 createdAt: new Date().toISOString(),
               },
             ]);
@@ -1265,6 +1351,8 @@ export function ChatInterface({
               allowed: summary.allowed,
             });
             setStreamingText('');
+            setStreamingReasoning('');
+            setStreamingGrounding([]);
             setIsStreaming(false);
             notifyVoiceReply(accumulated);
           },
@@ -1281,6 +1369,8 @@ export function ChatInterface({
               allowed: false,
             });
             setStreamingText('');
+            setStreamingReasoning('');
+            setStreamingGrounding([]);
             setIsStreaming(false);
             onOpenAuth('register', msg);
           },
@@ -1289,6 +1379,8 @@ export function ChatInterface({
             setError(msg);
             setIsStreaming(false);
             setStreamingText('');
+            setStreamingReasoning('');
+            setStreamingGrounding([]);
           },
         },
         controller.signal
@@ -1354,6 +1446,9 @@ export function ChatInterface({
     setAgentStages([]);
     setAgentSteps([]);
     setStreamingMedia([]);
+    setStreamingReasoning('');
+    setStreamingReasoningOpen(true);
+    setStreamingGrounding([]);
 
     const optimisticUserId = 'temp-user-' + Date.now();
     if (opts.replaceFromMessageId) {
@@ -1405,8 +1500,10 @@ export function ChatInterface({
     let resolvedConvId = conversation?.id || '';
     let serverAccepted = false;
     let accumulated = '';
+    let accumulatedReasoning = '';
     let collectedSteps: AgentStepEvent[] = [];
     let collectedMedia: GeneratedMediaItem[] = [];
+    let collectedGrounding: GroundingSource[] = [];
 
     const rollbackUnsentOptimistic = () => {
       if (!serverAccepted && !opts.regenerate && !opts.replaceFromMessageId) {
@@ -1427,6 +1524,8 @@ export function ChatInterface({
           mode,
           agentMode: mode === 'coding' || mode === 'chat' ? codingAgentMode : 'single',
           agentEnabled: mode === 'coding' ? true : undefined,
+          webSearchEnabled: webSearchEnabled || undefined,
+          reasoningEffort: reasoningEffort !== 'off' ? reasoningEffort : undefined,
           mcpServerIds:
             !isGuest &&
             (mcpStatus !== null
@@ -1469,6 +1568,24 @@ export function ChatInterface({
             collectedMedia = [...collectedMedia, media];
             setStreamingMedia(collectedMedia);
           },
+          onReasoning: (delta) => {
+            serverAccepted = true;
+            accumulatedReasoning += delta;
+            setStreamingReasoning(accumulatedReasoning);
+          },
+          onGrounding: (sources) => {
+            serverAccepted = true;
+            const seen = new Set(collectedGrounding.map((s) => s.url));
+            const merged = [...collectedGrounding];
+            for (const s of sources) {
+              if (s?.url && !seen.has(s.url)) {
+                seen.add(s.url);
+                merged.push(s);
+              }
+            }
+            collectedGrounding = merged;
+            setStreamingGrounding(merged);
+          },
           onChunk: (delta) => {
             serverAccepted = true;
             accumulated += delta;
@@ -1508,6 +1625,13 @@ export function ChatInterface({
               summary.generatedMedia && summary.generatedMedia.length > 0
                 ? summary.generatedMedia
                 : collectedMedia;
+            const finalReasoning = (summary.reasoningText || accumulatedReasoning).trim() || undefined;
+            const finalGrounding =
+              summary.groundingSources && summary.groundingSources.length > 0
+                ? summary.groundingSources
+                : collectedGrounding.length > 0
+                  ? collectedGrounding
+                  : undefined;
             onMessagesChange((prev) => [
               ...prev,
               {
@@ -1522,11 +1646,15 @@ export function ChatInterface({
                 creditsCharged: summary.creditsUsed,
                 agentSteps: finalSteps,
                 generatedMedia: finalMedia,
+                reasoningText: finalReasoning,
+                groundingSources: finalGrounding,
                 createdAt: new Date().toISOString(),
               },
             ]);
             setStreamingText('');
             setStreamingMedia([]);
+            setStreamingReasoning('');
+            setStreamingGrounding([]);
             setIsStreaming(false);
             onConversationSynced(
               summary.conversationId,
@@ -1541,6 +1669,8 @@ export function ChatInterface({
             setError(msg);
             setIsStreaming(false);
             setStreamingText('');
+            setStreamingReasoning('');
+            setStreamingGrounding([]);
           },
         },
         controller.signal
@@ -1809,6 +1939,8 @@ export function ChatInterface({
             >
               {att.kind === 'image' ? (
                 <ImageIcon className="w-3.5 h-3.5 text-amber-500" />
+              ) : att.kind === 'audio' ? (
+                <AudioLines className="w-3.5 h-3.5 text-emerald-500" />
               ) : (
                 <FileText className="w-3.5 h-3.5 text-[#7C5CFF]" />
               )}
@@ -1831,7 +1963,7 @@ export function ChatInterface({
           ref={fileInputRef}
           type="file"
           multiple
-          accept="image/*,.pdf,.docx,.txt,.md,.json,.csv,.ts,.tsx,.js,.jsx,.py,.sql,.html,.css,.xml"
+          accept="image/*,audio/*,.mp3,.wav,.m4a,.ogg,.webm,.aac,.flac,.pdf,.docx,.txt,.md,.json,.csv,.ts,.tsx,.js,.jsx,.py,.sql,.html,.css,.xml"
           onChange={handleFileSelect}
           className="hidden"
         />
@@ -2024,6 +2156,64 @@ export function ChatInterface({
                     disabled={isStreaming}
                   />
                 )}
+
+                {/* Native Web Search Grounding Toggle (Gemini googleSearch / OpenAI web search / Claude web_search) */}
+                <button
+                  type="button"
+                  onClick={() => setWebSearchEnabled((prev) => !prev)}
+                  disabled={isStreaming}
+                  aria-pressed={webSearchEnabled}
+                  aria-label={webSearchEnabled ? 'Disable Web Search grounding' : 'Enable Web Search grounding'}
+                  title={
+                    webSearchEnabled
+                      ? 'Web Search grounding ON (live sources)'
+                      : 'Search the web for live sources'
+                  }
+                  className={`h-8 px-2.5 rounded-full inline-flex items-center gap-1.5 text-xs font-medium shrink-0 transition-all active:scale-95 disabled:opacity-40 ${
+                    webSearchEnabled
+                      ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/40'
+                      : 'text-[#5C5C5C] dark:text-[#A1A1AA] hover:bg-[#F3F3F3] dark:hover:bg-[#333333] border border-transparent'
+                  }`}
+                >
+                  <Globe className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">Search</span>
+                </button>
+
+                {/* Thinking / Reasoning Effort Selector (Gemini thinkingConfig / OpenAI reasoning_effort / Claude Extended Thinking) */}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setReasoningEffort((prev) =>
+                      prev === 'off'
+                        ? 'low'
+                        : prev === 'low'
+                          ? 'medium'
+                          : prev === 'medium'
+                            ? 'high'
+                            : 'off'
+                    )
+                  }
+                  disabled={isStreaming}
+                  aria-pressed={reasoningEffort !== 'off'}
+                  aria-label={`Thinking mode: ${reasoningEffort}`}
+                  title={`Thinking / Reasoning mode: ${
+                    reasoningEffort === 'off'
+                      ? 'Off (click to enable Low / Medium / High)'
+                      : `${reasoningEffort.toUpperCase()} (click to cycle)`
+                  }`}
+                  className={`h-8 px-2.5 rounded-full inline-flex items-center gap-1.5 text-xs font-medium shrink-0 transition-all active:scale-95 disabled:opacity-40 ${
+                    reasoningEffort !== 'off'
+                      ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/40'
+                      : 'text-[#5C5C5C] dark:text-[#A1A1AA] hover:bg-[#F3F3F3] dark:hover:bg-[#333333] border border-transparent'
+                  }`}
+                >
+                  <Brain className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">
+                    {reasoningEffort === 'off'
+                      ? 'Think'
+                      : `Think: ${reasoningEffort.charAt(0).toUpperCase()}${reasoningEffort.slice(1)}`}
+                  </span>
+                </button>
 
                 {/* Inline Model Switcher (filtered strictly by top-bar AI provider selection) */}
                 <div className="min-w-0 flex-1 @[480px]:flex-initial">
@@ -2770,6 +2960,31 @@ export function ChatInterface({
                         startedAt={streamStartedAtRef.current}
                         isGeneratingTokens={Boolean(streamingText)}
                       />
+                      {streamingReasoning && (
+                        <div className="rounded-2xl border border-[#E5E5E5] dark:border-[#343434] bg-[#FAFAFA] dark:bg-[#222222] overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => setStreamingReasoningOpen((prev) => !prev)}
+                            aria-expanded={streamingReasoningOpen}
+                            className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:bg-[#F2F2F2] dark:hover:bg-[#2B2B2B] transition-colors"
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              <Brain className="w-3.5 h-3.5 text-amber-500 animate-pulse shrink-0" />
+                              <span>{streamingText ? 'Thought process' : 'Thinking...'}</span>
+                            </span>
+                            <ChevronDown
+                              className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                                streamingReasoningOpen ? 'rotate-180' : ''
+                              }`}
+                            />
+                          </button>
+                          {streamingReasoningOpen && (
+                            <div className="px-3.5 pb-3 pt-1 text-[13px] leading-relaxed text-[#52525B] dark:text-[#A1A1AA] whitespace-pre-wrap break-words border-t border-[#ECECEC] dark:border-[#303030] max-h-60 overflow-y-auto">
+                              {streamingReasoning}
+                            </div>
+                          )}
+                        </div>
+                      )}
                       <AnimatePresence mode="wait" initial={false}>
                       {streamingText ? (
                         <motion.div
@@ -2785,6 +3000,30 @@ export function ChatInterface({
                               collapseCodeBlocks={showArtifactCanvas}
                             />
                           </div>
+                          {streamingGrounding.filter((s) => s?.url && isSafeHttpUrl(s.url)).length > 0 && (
+                            <div className="mt-3 pt-2.5 border-t border-[#EFEFEF] dark:border-[#2E2E2E]">
+                              <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#6B7280] dark:text-[#9CA3AF] mb-1.5">
+                                <Globe className="w-3.5 h-3.5 text-amber-500" />
+                                <span>Sources</span>
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {streamingGrounding
+                                  .filter((s) => s?.url && isSafeHttpUrl(s.url))
+                                  .map((src, idx) => (
+                                    <a
+                                      key={`${src.url}-${idx}`}
+                                      href={src.url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1.5 max-w-[240px] px-2.5 py-1 rounded-lg border border-[#E5E5E5] dark:border-[#363636] bg-[#FAFAFA] dark:bg-[#242424] hover:border-amber-500/60 text-[11.5px] text-[#27272A] dark:text-[#D4D4D8] transition-colors"
+                                    >
+                                      <span className="truncate">{src.title || src.url}</span>
+                                      <ExternalLink className="w-3 h-3 shrink-0 opacity-60" />
+                                    </a>
+                                  ))}
+                              </div>
+                            </div>
+                          )}
                           <ThinkingStatusIndicator
                             mode={mode}
                             prompt={thinkingContext.prompt}
