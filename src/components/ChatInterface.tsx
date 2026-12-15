@@ -42,6 +42,8 @@ import {
   X,
 } from 'lucide-react';
 import { isChatCapableModel, isGuestEligibleModel } from '../../shared/billingLogic';
+import { detectUnifiedChatIntent } from '../../shared/unifiedChatIntent';
+import { CreatingImageCard } from './CreatingImageCard';
 import type {
   AgentStageEvent,
   AgentStepEvent,
@@ -2791,15 +2793,29 @@ export function ChatInterface({
                             isStreamingTokens
                           />
                         </motion.div>
-                      ) : (
-                        <ThinkingStatusIndicator
-                          key="waiting-status"
-                          mode={mode}
-                          prompt={thinkingContext.prompt}
-                          hasAttachments={thinkingContext.hasAttachments}
-                          isRegenerating={thinkingContext.isRegenerating}
-                        />
-                      )}
+                      ) : (() => {
+                        const streamingIntent = detectUnifiedChatIntent({
+                          prompt: thinkingContext.prompt,
+                          mode,
+                        });
+                        if (streamingIntent.kind === 'image' && streamingMedia.length === 0) {
+                          return (
+                            <CreatingImageCard
+                              key="creating-image-card"
+                              aspectRatio={streamingIntent.imageAspectRatio}
+                            />
+                          );
+                        }
+                        return (
+                          <ThinkingStatusIndicator
+                            key="waiting-status"
+                            mode={mode}
+                            prompt={thinkingContext.prompt}
+                            hasAttachments={thinkingContext.hasAttachments}
+                            isRegenerating={thinkingContext.isRegenerating}
+                          />
+                        );
+                      })()}
                     </AnimatePresence>
                     </>
                   )}

@@ -1993,26 +1993,48 @@ export async function routeImageGeneration(params: {
       console.error('[AI Router] OPENAI_API_KEY is not configured on the server.');
       throw new Error(parseFriendlyProviderError('OPENAI_API_KEY is not configured on the server.', 'image'));
     }
-    const sizeMap: Record<string, string> = {
-      '1:1': '1024x1024',
-      '16:9': '1792x1024',
-      '9:16': '1024x1792',
-      '4:3': '1024x1024',
-      '3:4': '1024x1024',
+    const requestedModel = (params.modelKey || '').trim() || 'gpt-image-1';
+    const isGptImage = /^gpt-image/i.test(requestedModel);
+    const sizeMap: Record<string, string> = isGptImage
+      ? {
+          '1:1': '1024x1024',
+          '16:9': '1536x1024',
+          '9:16': '1024x1536',
+          '4:3': '1536x1024',
+          '3:4': '1024x1536',
+        }
+      : {
+          '1:1': '1024x1024',
+          '16:9': '1792x1024',
+          '9:16': '1024x1792',
+          '4:3': '1024x1024',
+          '3:4': '1024x1024',
+        };
+    const openaiBody: Record<string, unknown> = {
+      model: requestedModel,
+      prompt: params.prompt,
+      n: 1,
+      size: sizeMap[params.aspectRatio] || '1024x1024',
     };
+    if (!isGptImage) {
+      openaiBody.response_format = 'b64_json';
+    } else {
+      const cleanPrompt = params.prompt.trim();
+      const needsMediumQuality =
+        cleanPrompt.length >= 120 ||
+        /[\u0980-\u09FF]/.test(cleanPrompt) ||
+        /\b(poster|thumbnail|banner|flyer|logo|card|infographic|invitation|certificate|menu|brochure|typography|headline|quote|text|4k|8k|hd|ultra|detailed|photorealistic|studio|product|portrait|cinematic|luxury|professional|পোস্টার|থাম্বনেইল|ব্যানার|লোগো|কার্ড|অফার|ডিসকাউন্ট|ডিজাইন|লিখ)\b/i.test(
+          cleanPrompt
+        );
+      openaiBody.quality = needsMediumQuality ? 'medium' : 'low';
+    }
     const res = await fetch('https://api.openai.com/v1/images/generations', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify({
-        model: 'dall-e-3',
-        prompt: params.prompt,
-        n: 1,
-        size: sizeMap[params.aspectRatio] || '1024x1024',
-        response_format: 'b64_json',
-      }),
+      body: JSON.stringify(openaiBody),
     });
     if (!res.ok) {
       const txt = await res.text().catch(() => '');

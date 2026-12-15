@@ -205,3 +205,40 @@ test('detectUnifiedChatIntent routes thumbnails, posters, and banners to image w
   assert.equal(bnPoster.imageStyle, 'poster');
 });
 
+test('detectUnifiedChatIntent handles casual Banglish doc, word, xl, and proposal pdf requests', () => {
+  const xl = detectUnifiedChatIntent({
+    prompt: 'maseer khoroch er hisab ekta xl a banai dau',
+    mode: 'chat',
+  });
+  assert.equal(xl.kind, 'file');
+  assert.equal(xl.fileFormat, 'xlsx');
+
+  const word = detectUnifiedChatIntent({
+    prompt: 'amk ekta job application word a kore dau',
+    mode: 'chat',
+  });
+  assert.equal(word.kind, 'file');
+  assert.equal(word.fileFormat, 'docx');
+
+  const doc = detectUnifiedChatIntent({
+    prompt: 'Make a doc for our weekly team meeting notes',
+    mode: 'chat',
+  });
+  assert.equal(doc.kind, 'file');
+  assert.equal(doc.fileFormat, 'docx');
+
+  const proposalPdf = detectUnifiedChatIntent({
+    prompt: 'Create a website proposal in pdf for an ecommerce client',
+    mode: 'chat',
+  });
+  assert.equal(proposalPdf.kind, 'file');
+  assert.equal(proposalPdf.fileFormat, 'pdf');
+
+  // Explicit file-tool app requests still route to coding
+  const pdfConverterApp = detectUnifiedChatIntent({
+    prompt: 'Build a pdf converter web app in React',
+    mode: 'chat',
+  });
+  assert.equal(pdfConverterApp.kind, 'coding');
+});
+

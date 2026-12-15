@@ -2265,37 +2265,11 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         }
 
         const stepList: AgentStepEvent[] = [];
-        const pushImgStep = (ev: AgentStepEvent) => {
-          const idx = stepList.findIndex((s) => s.id === ev.id);
-          if (idx === -1) stepList.push(ev);
-          else stepList[idx] = ev;
-          sendEvent('agent_step', ev);
-        };
 
         const safeAr = (['1:1', '16:9', '9:16', '4:3', '3:4'].includes(authIntent.imageAspectRatio)
           ? authIntent.imageAspectRatio
           : '1:1') as '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
         const chosenStyle = authIntent.imageStyle || 'auto';
-
-        const planStepId = `step-img-plan-${crypto.randomUUID().slice(0, 6)}`;
-        pushImgStep({
-          id: planStepId,
-          iteration: 0,
-          kind: 'plan',
-          title: `Designing ${safeAr} visual (${chosenStyle === 'auto' ? 'Smart Hybrid' : chosenStyle})`,
-          detail: safeAr,
-          status: 'done',
-        });
-
-        const buildStepId = `step-img-gen-${crypto.randomUUID().slice(0, 6)}`;
-        const buildStartedAt = Date.now();
-        pushImgStep({
-          id: buildStepId,
-          iteration: 1,
-          kind: 'tool',
-          title: `Rendering ${safeAr} image`,
-          status: 'running',
-        });
 
         try {
           const generatedItem = await generateFileStudioAsset({
@@ -2306,16 +2280,6 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
             imageStyle: chosenStyle,
             config: fileStudioCfg,
             signal: abortController.signal,
-          });
-
-          pushImgStep({
-            id: buildStepId,
-            iteration: 1,
-            kind: 'tool',
-            title: `Visual ready (${generatedItem.engineLabel})`,
-            detail: `${(generatedItem.sizeBytes / 1024).toFixed(1)} KB`,
-            status: 'done',
-            durationMs: Date.now() - buildStartedAt,
           });
 
           const isSmallSvg = generatedItem.mimeType === 'image/svg+xml' && generatedItem.sizeBytes <= 65_000;
@@ -2346,12 +2310,12 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
             url: isSmallSvg ? liveDataUrl : '',
           };
 
-          const proseSummary = isBanglaOrBanglishPrompt
-            ? `আপনার **${generatedItem.title}** তৈরি হয়ে গেছে। নিচ থেকে প্রিভিউ দেখে সরাসরি PNG বা JPG ফরম্যাটে ডাউনলোড করতে পারবেন।`
-            : `Your **${generatedItem.title}** is ready. You can preview it above and download it as PNG or JPG.`;
+          const proseSummary = '';
 
           sendEvent('media', liveMediaItem);
-          sendEvent('chunk', { text: proseSummary });
+          if (proseSummary) {
+            sendEvent('chunk', { text: proseSummary });
+          }
 
           const latencyMs = Date.now() - startedAt;
           const assistantMsgId = 'msg-' + crypto.randomUUID();

@@ -165,13 +165,7 @@ export const FILE_STUDIO_IMAGE_MODE_OPTIONS: Array<{
     id: 'hybrid',
     label: 'Hybrid Smart (Recommended)',
     description:
-      'Design/poster/Bangla prompts use Built-in AI Design Engine; photos use Free Keyless Flux AI (or Paid API if enabled) with automatic backup.',
-  },
-  {
-    id: 'free-only',
-    label: '100% Free ($0 Extra Cost)',
-    description:
-      'Strictly uses Free Keyless Flux AI + Built-in Design Engine. Never calls paid image APIs.',
+      'Design/poster/Bangla prompts use Built-in AI Design Engine; photos use configured Paid Image API with Built-in Design Engine backup.',
   },
   {
     id: 'design-only',
@@ -183,7 +177,7 @@ export const FILE_STUDIO_IMAGE_MODE_OPTIONS: Array<{
     id: 'paid-first',
     label: 'Paid Image API First',
     description:
-      'Uses configured Paid Image API first, falling back to Free Keyless Flux AI and Built-in Design Engine if unavailable.',
+      'Uses configured Paid Image API first, falling back to Built-in Design Engine if unavailable.',
   },
 ];
 
@@ -206,10 +200,10 @@ export interface FileStudioAdminConfig {
 export const DEFAULT_FILE_STUDIO_CONFIG: FileStudioAdminConfig = {
   enabled: true,
   modelId: 'auto',
-  imageMode: 'hybrid',
-  enableFreeKeylessImage: true,
+  imageMode: 'paid-first',
+  enableFreeKeylessImage: false,
   enableBuiltInDesignEngine: true,
-  enablePaidImageApi: false,
+  enablePaidImageApi: true,
   enabledFormats: [...FILE_STUDIO_FORMAT_IDS],
   fileCreditCost: 1,
   imageCreditCost: 2,
@@ -284,14 +278,15 @@ export function normalizeFileStudioConfig(raw: unknown): FileStudioAdminConfig {
     };
   }
 
-  const rawImageMode = String(obj.imageMode || 'hybrid');
+  const rawImageMode = String(obj.imageMode || DEFAULT_FILE_STUDIO_CONFIG.imageMode);
   const imageMode: FileStudioImageMode =
-    rawImageMode === 'free-only' ||
-    rawImageMode === 'design-only' ||
-    rawImageMode === 'paid-first' ||
-    rawImageMode === 'hybrid'
-      ? rawImageMode
-      : 'hybrid';
+    rawImageMode === 'free-only'
+      ? 'design-only'
+      : rawImageMode === 'design-only' ||
+          rawImageMode === 'paid-first' ||
+          rawImageMode === 'hybrid'
+        ? rawImageMode
+        : DEFAULT_FILE_STUDIO_CONFIG.imageMode;
 
   const enabledFormats: FileStudioFormat[] = Array.isArray(obj.enabledFormats)
     ? Array.from(
@@ -323,7 +318,7 @@ export function normalizeFileStudioConfig(raw: unknown): FileStudioAdminConfig {
     enabled: obj.enabled !== false,
     modelId: typeof obj.modelId === 'string' && obj.modelId.trim() ? obj.modelId.trim() : 'auto',
     imageMode,
-    enableFreeKeylessImage: obj.enableFreeKeylessImage !== false,
+    enableFreeKeylessImage: false,
     enableBuiltInDesignEngine: obj.enableBuiltInDesignEngine !== false,
     enablePaidImageApi: Boolean(obj.enablePaidImageApi),
     enabledFormats,

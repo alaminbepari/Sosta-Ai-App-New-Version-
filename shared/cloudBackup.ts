@@ -7,6 +7,7 @@ import type {
   PromoCampaignConfig,
 } from './types';
 import type { MotionVideoAdminConfig } from './motionVideo';
+import type { FileStudioAdminConfig } from './fileStudio';
 import type { TrioAgentConfig, VisualBrowserConfig } from './agentPipeline';
 import type { ProviderFamilyBrandingMap, ProviderFamilyVisibilityMap } from './providerFamilies';
 import type { PlanQuotaLimits } from './quotaPolicy';
@@ -91,6 +92,7 @@ export interface CloudPlatformSettingsPayload {
   trioAgentConfig: TrioAgentConfig;
   visualBrowserConfig: VisualBrowserConfig;
   motionVideoConfig: MotionVideoAdminConfig;
+  fileStudioConfig?: FileStudioAdminConfig;
   mcpGlobalConfig: McpGlobalConfig;
   modelCount: number;
   planCount: number;

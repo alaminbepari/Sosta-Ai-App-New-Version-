@@ -30,7 +30,7 @@ const MEDIA_ACTION_RE =
   /(?:\b(?:generate|create|make|draw|paint|render|sketch|design|produce|prepare|show\s+me|turn\s+into|give\s+me|banau|banao|baniye|ako|kore\s*dau|kore\s*dao|kore\s*de|kore\s*den|toiri|tairi|chai|lagbe|dorkar|dao|dau)\b|বানাও|বানিয়ে|বানিয়ে|আঁকো|আঁক|এঁকে|তৈরি|করে\s*দাও|দাও|দিন|চাই|লাগবে|দরকার)/i;
 
 const FILE_ACTION_RE =
-  /(?:\b(?:generate|create|make|prepare|write|export|convert|build|give\s+me|download|save\s+as|banau|banao|baniye|likhe|kore\s*(?:dau|dao|de|den)|toiri|tairi|format\s*a|formate|file\s*a|chai|lagbe|dorkar|dao|dau|din)\b|বানাও|বানিয়ে|বানিয়ে|করে\s*দাও|লিখে\s*দাও|তৈরি|ফরম্যাটে|ফাইলে|দাও|দিন|চাই|লাগবে|দরকার)/i;
+  /(?:\b(?:generate|create|make|prepare|write|draft|compose|export|convert|build|design|give\s+me|send\s+me|download|save\s+as|need|want|banau|banao|banai|baniye|banie|likhe|kore\s*(?:dau|dao|de|den)|koro|kor|toiri|tairi|form[ae]t\s*(?:a|e|te)?|file\s*(?:a|e|te)?|chai|lagbe|dorkar|dao|dau|din)\b|বানাও|বানিয়ে|বানিয়ে|করে\s*দাও|লিখে\s*দাও|তৈরি|ফরম্যাটে|ফাইলে|দাও|দিন|চাই|লাগবে|দরকার)/i;
 
 const NON_GENERATION_QUESTION_RE =
   /^\s*(?:what\s+is|what\s+are|what\s+does|explain|how\s+does|how\s+do|how\s+to|why\s+|tell\s+me\s+about|compare|difference\s+between|search\s+|define\s+|who\s+is|when\s+did|kivabe|ki\s+vabe|কিভাবে|কীভাবে|কেন\s+)/i;
@@ -52,11 +52,11 @@ const FILE_FORMAT_PATTERNS: Array<{ format: FileStudioFormat; regex: RegExp }> =
   { format: 'pdf', regex: /(?:\bpdf\b|\.\s*pdf\b|পিডিএফ)/i },
   {
     format: 'docx',
-    regex: /(?:\b(?:docx|ms\s*word|word\s+(?:file|doc|document|format)|doc\s+(?:file|format)|\.docx?)\b|ওয়ার্ড\s*(?:ফাইল|ডক|ফরম্যাট)|ওয়ার্ড\s*(?:ফাইল|ডক|ফরম্যাট)|ডক\s*ফাইল)/i,
+    regex: /(?:\b(?:docx|ms\s*word|word(?:\s+(?:file|doc|document|form[ae]t|a|e|te))?|(?:a|an|in|into|as|to)\s+doc\b|\bdoc\s+(?:file|form[ae]t|a|e|te)\b|\.docx?)\b|ওয়ার্ড(?:\s*(?:ফাইল|ডক|ফরম্যাট))?|ওয়ার্ড(?:\s*(?:ফাইল|ডক|ফরম্যাট))?|ডক\s*ফাইল)/i,
   },
   {
     format: 'xlsx',
-    regex: /(?:\b(?:xlsx|xls|excel(?:\s+(?:file|sheet|spreadsheet|format))?|spreadsheet\s+(?:file|format))\b|এক্সেল(?:\s*(?:ফাইল|শিট|ফরম্যাট))?)/i,
+    regex: /(?:\b(?:xlsx|xlxs|xls|xl|excel(?:\s+(?:file|sheet|spreadsheet|form[ae]t|a|e|te))?|spreadsheet(?:\s+(?:file|form[ae]t))?)\b|এক্সেল(?:\s*(?:ফাইল|শিট|ফরম্যাট))?)/i,
   },
   {
     format: 'pptx',
@@ -261,16 +261,16 @@ export function detectUnifiedChatIntent(params: {
   }
 
   // Background document/file generation (PDF, Word/DOCX, Excel/XLSX, PowerPoint/PPTX, XML, CSV, etc.)
-  // Skip if user is clearly asking to build a web app/converter tool (e.g. "build a pdf converter app")
+  // Skip only if user is explicitly asking to build a file-tool/converter/viewer web app
   const isBuildingSoftwareAboutFiles =
-    /\b(?:app|web\s*app|webapp|website|tool|converter\s+app|editor\s+app|viewer\s+app|react|next\.?js|component|dashboard|software|platform)\b/i.test(
+    /\b(?:(?:pdf|word|docx|excel|xlsx|xl|csv|json|xml|markdown|html)\s+(?:converter|viewer|editor|reader|parser|generator)\s+(?:app|web\s*app|webapp|website|tool|component)|(?:react|next\.?js)\s+(?:pdf|word|excel|csv)\s+(?:app|component|viewer|editor))\b/i.test(
       prompt
     );
   if (
     !isPureInformationalQuestion &&
     requestedFileFormats.length > 0 &&
     !isBuildingSoftwareAboutFiles &&
-    (hasFileAction || /\b(?:for|er\s+jonno|জন্য)\b/i.test(prompt))
+    (hasFileAction || /\b(?:for|er\s+jonno|জন্য|about|on|of|in|as|a|e|te)\b/i.test(prompt))
   ) {
     const [primaryFormat, ...restFormats] = requestedFileFormats;
     const secondary = restFormats.filter(

@@ -27,6 +27,7 @@ import {
 } from '../shared/agentPipeline';
 import { DEFAULT_MANUAL_BDT_RATE, normalizeBdMobileNumber } from '../shared/manualPaymentLogic';
 import { normalizeMotionVideoConfig } from '../shared/motionVideo';
+import { normalizeFileStudioConfig } from '../shared/fileStudio';
 import {
   parseProviderFamilyBranding,
   parseProviderFamilyVisibility,
@@ -40,6 +41,7 @@ import {
   getManualPaymentConfig,
   getMcpGlobalConfig,
   getMotionVideoConfig,
+  getFileStudioConfig,
   getPromoCampaignConfig,
   getProviderFamilyBranding,
   getProviderFamilyVisibility,
@@ -53,6 +55,7 @@ import {
   saveManualPaymentConfig,
   saveMcpGlobalConfig,
   saveMotionVideoConfig,
+  saveFileStudioConfig,
   savePromoCampaignConfig,
   saveTrioAgentConfig,
   saveVisualBrowserConfig,
@@ -258,6 +261,7 @@ export function exportAdminCloudSnapshot(): AdminCloudSnapshot {
     trioAgentConfig: getTrioAgentConfig(),
     visualBrowserConfig: getVisualBrowserConfig(),
     motionVideoConfig: getMotionVideoConfig(),
+    fileStudioConfig: getFileStudioConfig(),
     mcpGlobalConfig: getMcpGlobalConfig(),
     modelCount: models.length,
     planCount: plans.length,
@@ -733,6 +737,10 @@ export function restoreFromCloudSnapshot(
     }
     if (s.motionVideoConfig && typeof s.motionVideoConfig === 'object') {
       saveMotionVideoConfig(normalizeMotionVideoConfig(s.motionVideoConfig));
+      settingsChanged = true;
+    }
+    if (s.fileStudioConfig && typeof s.fileStudioConfig === 'object') {
+      saveFileStudioConfig(normalizeFileStudioConfig(s.fileStudioConfig));
       settingsChanged = true;
     }
     if (s.mcpGlobalConfig && typeof s.mcpGlobalConfig === 'object') {

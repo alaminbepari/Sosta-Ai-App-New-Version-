@@ -115,7 +115,7 @@ export function getHybridImageProvidersReadiness(): {
 } {
   const paidRow = findConfiguredPaidImageModel();
   return {
-    freeKeyless: true,
+    freeKeyless: false,
     builtInDesign: true,
     paidImageApi: Boolean(paidRow),
     paidModelName: paidRow ? paidRow.displayName : null,
@@ -128,6 +128,15 @@ function findConfiguredPaidImageModel(): {
   providerSlug: ProviderSlug;
   baseUrl: string;
 } | null {
+  if (isProviderEnvConfigured('OPENAI_API_KEY')) {
+    return {
+      displayName: 'GPT Image 1',
+      modelKey: 'gpt-image-1',
+      providerSlug: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+    };
+  }
+
   const rows = db
     .prepare(
       `SELECT m.display_name, m.model_key, m.capabilities_json,
@@ -138,18 +147,32 @@ function findConfiguredPaidImageModel(): {
     )
     .all() as Array<Record<string, unknown>>;
 
-  for (const r of rows) {
-    const caps = String(r.capabilities_json || '');
-    const envKey = String(r.env_key_name || '');
-    if (caps.includes('"image"') && isProviderEnvConfigured(envKey)) {
-      return {
-        displayName: String(r.display_name),
-        modelKey: String(r.model_key),
-        providerSlug: String(r.provider_slug) as ProviderSlug,
-        baseUrl: String(r.base_url || ''),
-      };
-    }
+  const configuredRows = rows
+    .filter((r) => String(r.capabilities_json || '').includes('"image"') && isProviderEnvConfigured(String(r.env_key_name || '')))
+    .map((r) => ({
+      displayName: String(r.display_name),
+      modelKey: String(r.model_key),
+      providerSlug: String(r.provider_slug) as ProviderSlug,
+      baseUrl: String(r.base_url || ''),
+    }));
+
+  const preferredGptImage =
+    configuredRows.find((r) => /gpt-image|gpt-5.*image/i.test(r.modelKey)) ||
+    configuredRows[0];
+
+  if (preferredGptImage) {
+    return preferredGptImage;
   }
+
+  if (isProviderEnvConfigured('OPENROUTER_API_KEY')) {
+    return {
+      displayName: 'GPT Image 1 (OpenRouter)',
+      modelKey: 'openai/gpt-image-1',
+      providerSlug: 'openrouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+    };
+  }
+
   return null;
 }
 
@@ -270,8 +293,8 @@ function buildFallbackSvgGraphic(title: string, width: number, height: number): 
   <circle cx="${Math.round(width * 0.18)}" cy="${Math.round(height * 0.8)}" r="${Math.round(Math.min(width, height) * 0.24)}" fill="#F59E0B" opacity="0.14"/>
   <rect x="${Math.round(width * 0.08)}" y="${Math.round(height * 0.1)}" width="${Math.round(width * 0.84)}" height="${Math.round(height * 0.8)}" rx="28" fill="#0B1120" fill-opacity="0.55" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="2"/>
   <rect x="${Math.round(width * 0.14)}" y="${Math.round(height * 0.42)}" width="96" height="8" rx="4" fill="url(#acc)"/>
-  <text x="${Math.round(width * 0.14)}" y="${Math.round(height * 0.52)}" fill="#FFFFFF" font-family="system-ui, -apple-system, sans-serif" font-size="${Math.round(Math.min(width, height) * 0.055)}" font-weight="700">${safeTitle}</text>
-  <text x="${Math.round(width * 0.14)}" y="${Math.round(height * 0.6)}" fill="#94A3B8" font-family="system-ui, -apple-system, sans-serif" font-size="${Math.round(Math.min(width, height) * 0.028)}">Generated with Built-in AI Design Engine</text>
+  <text x="${Math.round(width * 0.14)}" y="${Math.round(height * 0.52)}" fill="#FFFFFF" font-family="'Inter', 'Noto Serif Bengali', -apple-system, BlinkMacSystemFont, sans-serif" font-size="${Math.round(Math.min(width, height) * 0.055)}" font-weight="700">${safeTitle}</text>
+  <text x="${Math.round(width * 0.14)}" y="${Math.round(height * 0.6)}" fill="#94A3B8" font-family="'Inter', 'Noto Serif Bengali', -apple-system, BlinkMacSystemFont, sans-serif" font-size="${Math.round(Math.min(width, height) * 0.028)}">Generated with SostaAI Design Engine</text>
 </svg>`;
 }
 
@@ -311,53 +334,6 @@ export function shouldPreferBuiltInDesign(
   return false;
 }
 
-async function fetchFreeKeylessImage(params: {
-  prompt: string;
-  aspectRatio: FileStudioAspectRatio;
-  signal?: AbortSignal;
-}): Promise<{ base64: string; mimeType: string; sizeBytes: number }> {
-  const { width, height } = getDimensionsForAspectRatio(params.aspectRatio);
-  const seed = crypto.randomInt(1000, 999999);
-  const encodedPrompt = encodeURIComponent(params.prompt.trim().slice(0, 650));
-  // Strict allowlisted HTTPS endpoint (zero user-controlled host -> SSRF-safe)
-  const targetUrl = `https://image.pollinations.ai/prompt/${encodedPrompt}?width=${width}&height=${height}&model=flux&nologo=true&seed=${seed}`;
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 24_000);
-  const onParentAbort = () => controller.abort();
-  params.signal?.addEventListener('abort', onParentAbort, { once: true });
-
-  try {
-    const res = await fetch(targetUrl, {
-      method: 'GET',
-      headers: {
-        Accept: 'image/png,image/jpeg,image/webp,*/*',
-        'User-Agent': 'SostaAI-HybridStudio/1.0',
-      },
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Free Flux image engine HTTP ${res.status}`);
-    }
-    const contentType = (res.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();
-    if (!contentType.startsWith('image/') || contentType === 'image/svg+xml') {
-      throw new Error(`Free Flux image engine returned non-raster content (${contentType || 'unknown'})`);
-    }
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length < 1024 || buf.length > 8 * 1024 * 1024) {
-      throw new Error(`Free Flux image size out of bounds (${buf.length} bytes)`);
-    }
-    return {
-      base64: buf.toString('base64'),
-      mimeType: contentType,
-      sizeBytes: buf.length,
-    };
-  } finally {
-    clearTimeout(timer);
-    params.signal?.removeEventListener('abort', onParentAbort);
-  }
-}
-
 async function generateBuiltInDesignSvg(params: {
   prompt: string;
   aspectRatio: FileStudioAspectRatio;
@@ -371,7 +347,7 @@ RULES:
 1. Output ONLY raw <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">...</svg> code. No explanations, no markdown outside SVG.
 2. NEVER use <script>, <foreignObject>, external image hrefs, or inline event handlers.
 3. Use rich layered gradients, subtle geometric depth, crisp typography, generous whitespace, balanced visual hierarchy, and tasteful accent highlights.
-4. If the prompt is in Bangla/Bengali, write clean Bengali headlines/subtitles using font-family="'Hind Siliguri', 'Noto Sans Bengali', system-ui, sans-serif" with generous line spacing and clear contrast.
+4. Use font-family="'Inter', 'Noto Serif Bengali', -apple-system, BlinkMacSystemFont, sans-serif" for all English and Bangla/Bengali text with generous line spacing and clear contrast.
 5. Style preference: ${params.style}.`;
 
   try {
@@ -416,20 +392,15 @@ export async function generateHybridImage(params: {
   const preferDesign = shouldPreferBuiltInDesign(cleanPrompt, params.style);
 
   const canPaid = params.config.enablePaidImageApi && params.config.imageMode !== 'free-only' && params.config.imageMode !== 'design-only';
-  const canFree = params.config.enableFreeKeylessImage && params.config.imageMode !== 'design-only';
-  const canDesign = params.config.enableBuiltInDesignEngine || params.config.imageMode === 'design-only';
+  const canDesign = params.config.enableBuiltInDesignEngine || params.config.imageMode === 'design-only' || params.config.imageMode === 'free-only';
 
-  type Tier = 'paid' | 'free' | 'design';
+  type Tier = 'paid' | 'design';
   let order: Tier[];
-  if (params.config.imageMode === 'design-only') {
+  if (params.config.imageMode === 'design-only' || params.config.imageMode === 'free-only') {
     order = ['design'];
-  } else if (params.config.imageMode === 'paid-first') {
-    order = ['paid', 'free', 'design'];
-  } else if (params.config.imageMode === 'free-only') {
-    order = preferDesign ? ['design', 'free'] : ['free', 'design'];
   } else {
-    // hybrid smart routing
-    order = preferDesign ? ['design', 'free', 'paid'] : ['paid', 'free', 'design'];
+    // Always prefer configured Paid Image API (gpt-image-1 / GPT Image) first, with Built-in Design Engine fallback
+    order = ['paid', 'design'];
   }
 
   let lastErr: unknown = null;
@@ -439,11 +410,14 @@ export async function generateHybridImage(params: {
       const paidModel = findConfiguredPaidImageModel();
       if (paidModel) {
         try {
+          const paidPrompt = preferDesign
+            ? `${cleanPrompt}\n\nTypography style: Use clean modern Inter-style geometric sans-serif for English text and crisp Noto Serif Bengali typography for any Bangla text, with strong visual hierarchy and zero garbled characters.`
+            : cleanPrompt;
           const out = await routeImageGeneration({
             providerSlug: paidModel.providerSlug,
             baseUrl: paidModel.baseUrl,
             modelKey: paidModel.modelKey,
-            prompt: cleanPrompt,
+            prompt: paidPrompt,
             aspectRatio: params.aspectRatio as ImageAspectRatio,
           });
           const dataMatch = out.imageDataUrl.match(/^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i);
@@ -467,59 +441,6 @@ export async function generateHybridImage(params: {
         } catch (err) {
           lastErr = err;
         }
-      }
-      continue;
-    }
-
-    if (tier === 'free' && canFree) {
-      try {
-        // Translate/expand non-English prompts briefly for sharper Flux photorealism if Bangla is detected
-        let imagePrompt = cleanPrompt;
-        if (/[\u0980-\u09FF]/.test(cleanPrompt)) {
-          try {
-            const translated = await runFileStudioLlm({
-              systemInstruction:
-                'Translate the user visual request into a concise, vivid English image generation prompt (max 35 words). Return ONLY the English prompt.',
-              userPrompt: cleanPrompt,
-              maxOutputTokens: 120,
-              signal: params.signal,
-            });
-            if (translated.text.length > 6) {
-              imagePrompt = translated.text.replace(/^["']|["']$/g, '');
-            }
-          } catch {
-            // Use original prompt
-          }
-        }
-        const styleSuffix =
-          params.style === 'photo'
-            ? ', photorealistic studio photography, sharp focus, natural lighting'
-            : params.style === 'illustration'
-            ? ', clean editorial digital illustration, rich colors'
-            : '';
-        const freeRes = await fetchFreeKeylessImage({
-          prompt: `${imagePrompt}${styleSuffix}`,
-          aspectRatio: params.aspectRatio,
-          signal: params.signal,
-        });
-        const ext = freeRes.mimeType.includes('jpeg')
-          ? '.jpg'
-          : freeRes.mimeType.includes('webp')
-          ? '.webp'
-          : '.png';
-        return {
-          title,
-          format: 'image',
-          mimeType: freeRes.mimeType,
-          fileName: sanitizeFileStudioFileName(title, ext),
-          sizeBytes: freeRes.sizeBytes,
-          engineLabel: 'Free Keyless Flux AI ($0)',
-          previewKind: 'image',
-          binaryBase64: freeRes.base64,
-          aspectRatio: params.aspectRatio,
-        };
-      } catch (err) {
-        lastErr = err;
       }
       continue;
     }

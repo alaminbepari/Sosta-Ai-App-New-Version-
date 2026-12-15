@@ -266,6 +266,27 @@ function getInitials(name: string): string {
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
+const GUEST_MODEL_STORAGE_KEY = 'sostaai_guest_model_id';
+
+function isChatGptModel(m: AIModelRecord): boolean {
+  return (
+    m.providerSlug === 'openai' ||
+    /\b(gpt|chatgpt)\b/i.test(m.modelKey) ||
+    /\b(gpt|chatgpt)\b/i.test(m.displayName)
+  );
+}
+
+function findDefaultChatGptModelId(list: AIModelRecord[], preferredId?: string): string {
+  const chatCapable = list.filter((m) => isChatCapableModel(m));
+  const pool = chatCapable.length > 0 ? chatCapable : list;
+  if (preferredId && pool.some((m) => m.id === preferredId)) {
+    return preferredId;
+  }
+  const gptModel = pool.find((m) => isChatGptModel(m));
+  if (gptModel) return gptModel.id;
+  return pool[0]?.id || 'mdl-or-gpt6-luna';
+}
+
 export function UserWorkspace({
   user,
   firebaseUid = null,
@@ -454,19 +475,24 @@ export function UserWorkspace({
         setModels(res.models);
         setSelectedModelId((prev) =>
           res.models.length > 0 && !res.models.some((m) => m.id === prev)
-            ? res.models.find((m) => m.id === 'mdl-or-gpt6-luna')?.id || res.models[0].id
+            ? findDefaultChatGptModelId(res.models, user?.defaultModelId)
             : prev
         );
       } else {
         setModels(catalog.models);
-        const preferredId = catalog.runtimeConfig?.defaultNewUserModelId || 'mdl-or-gpt6-luna';
-        const guestDefault =
-          catalog.models.find((m) => m.id === preferredId && isGuestEligibleModel(m))?.id ||
-          catalog.models.find((m) => m.id === 'mdl-or-gpt6-luna' && isGuestEligibleModel(m))?.id ||
-          catalog.models.find((m) => isGuestEligibleModel(m))?.id ||
-          catalog.models.find((m) => isChatCapableModel(m))?.id ||
-          catalog.models[0]?.id ||
-          'mdl-or-gpt6-luna';
+        let savedGuestId: string | undefined;
+        try {
+          savedGuestId = window.localStorage.getItem(GUEST_MODEL_STORAGE_KEY) || undefined;
+        } catch {
+          savedGuestId = undefined;
+        }
+        const preferredId =
+          savedGuestId || catalog.runtimeConfig?.defaultNewUserModelId || 'mdl-or-gpt6-luna';
+        const guestEligible = catalog.models.filter((m) => isGuestEligibleModel(m));
+        const guestDefault = findDefaultChatGptModelId(
+          guestEligible.length > 0 ? guestEligible : catalog.models,
+          preferredId
+        );
         setSelectedModelId(guestDefault);
       }
     } catch {
@@ -612,11 +638,41 @@ export function UserWorkspace({
         .then((quota) => setGuestQuota(quota))
         .catch(() => {});
     } else {
-      setSelectedModelId(userDefaultModelId || 'mdl-or-gpt6-luna');
+      setSelectedModelId((prev) => {
+        if (models.length > 0) {
+          return findDefaultChatGptModelId(models, userDefaultModelId || prev);
+        }
+        return userDefaultModelId || prev || 'mdl-or-gpt6-luna';
+      });
       // Clear ephemeral guest messages so authenticated chats start a fresh persisted conversation
       setMessages((prev) => (prev.some((m) => m.conversationId === 'guest') ? [] : prev));
     }
   }, [userId, userDefaultModelId]);
+
+  const handleSelectModel = useCallback(
+    (nextModelId: string) => {
+      if (!nextModelId) return;
+      setSelectedModelId(nextModelId);
+      if (user) {
+        if (user.defaultModelId !== nextModelId) {
+          onUserUpdated({ ...user, defaultModelId: nextModelId });
+          void api
+            .updateProfile({ defaultModelId: nextModelId })
+            .then((res) => {
+              onUserUpdated(res.user);
+            })
+            .catch(() => {});
+        }
+      } else {
+        try {
+          window.localStorage.setItem(GUEST_MODEL_STORAGE_KEY, nextModelId);
+        } catch {
+          // ignore storage restriction
+        }
+      }
+    },
+    [user, onUserUpdated]
+  );
 
   // Clean up consumed Android TWA shortcut / Share Target query params from URL
   useEffect(() => {
@@ -1045,7 +1101,7 @@ export function UserWorkspace({
               className="flex-1 min-w-0 flex items-center gap-3 text-left py-0.5"
             >
               {showBubbleIcon && (
-                <MessageCircle className="w-[17px] h-[17px] shrink-0 text-[#F59E0B] stroke-[1.8]" />
+                <MessageCircle className="w-4 h-4 shrink-0 text-[#F59E0B] stroke-[1.8]" />
               )}
               <span className="truncate">{conv.title}</span>
             </button>
@@ -1468,13 +1524,13 @@ export function UserWorkspace({
                           }}
                           placeholder="Project name..."
                           aria-label="New project name"
-                          className="min-w-0 flex-1 px-3 py-1.5 rounded-xl text-[14px] sm:text-xs bg-[#F7F7F7] dark:bg-[#212121] border border-[#D4D4D8] dark:border-[#3A3A3A] text-[#0D0D0D] dark:text-[#ECECEC] focus:outline-none focus:border-[#0D0D0D] dark:focus:border-white transition-colors"
+                          className="min-w-0 flex-1 px-3 py-1.5 rounded-xl text-[14px] sm:text-xs bg-[#F7F7F7] dark:bg-[#212121] border border-[#F59E0B]/75 dark:border-[#F59E0B]/75 text-[#0D0D0D] dark:text-[#ECECEC] focus:outline-none focus:border-[#F59E0B] dark:focus:border-[#F59E0B] transition-colors"
                         />
                         <button
                           type="submit"
                           aria-label="Save project"
                           disabled={!newProjectName.trim()}
-                          className="w-7 h-7 rounded-lg inline-flex items-center justify-center bg-[#0D0D0D] text-white dark:bg-white dark:text-[#0D0D0D] disabled:opacity-40 shrink-0"
+                          className="w-7 h-7 rounded-lg inline-flex items-center justify-center bg-[#F59E0B] text-white hover:bg-[#D97706] disabled:opacity-50 shrink-0 transition-colors"
                         >
                           <Check className="w-3.5 h-3.5" />
                         </button>
@@ -1609,121 +1665,135 @@ export function UserWorkspace({
               : q
                 ? motionSessions.filter((ms) => ms.title.toLowerCase().includes(q))
                 : motionSessions;
-            return (
-              <>
-                {filteredMotionSessions.length > 0 && (
-                  <div className="space-y-0.5 mb-1.5">
-                    {filteredMotionSessions.map((ms) => {
-                      const isMotionSelected =
-                        section === 'motion-video' && activeMotionSessionId === ms.id;
-                      return (
-                        <div
-                          key={ms.id}
-                          className={`group flex items-center gap-1 rounded-xl px-3 min-h-[40px] lg:min-h-[36px] py-1.5 text-[14px] lg:text-[13.5px] leading-snug transition-colors ${
-                            isMotionSelected
-                              ? 'bg-[#EFEFEF] dark:bg-[#2A2A2A] text-[#0D0D0D] dark:text-white font-medium'
-                              : 'text-[#0D0D0D] dark:text-[#ECECEC] hover:bg-[#EFEFEF] dark:hover:bg-[#262626]'
-                          }`}
-                        >
-                          {renamingMotionId === ms.id ? (
-                            <input
-                              type="text"
-                              autoFocus
-                              value={renameMotionDraft}
-                              onChange={(e) => setRenameMotionDraft(e.target.value)}
-                              onBlur={() => {
-                                if (renameMotionDraft.trim()) {
-                                  setMotionSessions(renameMotionSession(ms.id, renameMotionDraft));
-                                }
-                                setRenamingMotionId(null);
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  if (renameMotionDraft.trim()) {
-                                    setMotionSessions(
-                                      renameMotionSession(ms.id, renameMotionDraft)
-                                    );
-                                  }
-                                  setRenamingMotionId(null);
-                                }
-                                if (e.key === 'Escape') setRenamingMotionId(null);
-                              }}
-                              aria-label="Rename motion video chat"
-                              className="flex-1 min-w-0 bg-white dark:bg-[#171717] border border-[#F59E0B] rounded-lg px-2 py-1 text-[16px] sm:text-xs"
-                            />
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setMotionRequest({
-                                    mode: 'open',
-                                    sessionId: ms.id,
-                                    nonce: Date.now(),
-                                  });
-                                  setActiveMotionSessionId(ms.id);
-                                  setSection('motion-video');
-                                  setMobileMenuOpen(false);
-                                }}
-                                className="flex-1 min-w-0 flex items-center gap-2.5 text-left py-0.5"
-                              >
-                                {activeMotionJobSessionIds.includes(ms.id) ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500 shrink-0" />
-                                ) : (
-                                  <Clapperboard className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
-                                )}
-                                <span className="truncate flex-1">{ms.title}</span>
-                              </button>
-                              <div
-                                className={`flex items-center gap-0.5 shrink-0 transition-opacity ${
-                                  isMotionSelected
-                                    ? 'opacity-100'
-                                    : 'opacity-75 active:opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-within:opacity-100'
-                                }`}
-                              >
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setRenamingMotionId(ms.id);
-                                    setRenameMotionDraft(ms.title);
-                                  }}
-                                  aria-label={`Rename ${ms.title}`}
-                                  className="p-1.5 rounded-lg text-[#F59E0B]/80 hover:text-[#F59E0B]"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setMotionSessions(deleteMotionSession(ms.id));
-                                    if (activeMotionSessionId === ms.id) {
-                                      setActiveMotionSessionId(null);
-                                    }
-                                  }}
-                                  aria-label={`Delete ${ms.title}`}
-                                  className="p-1.5 rounded-lg text-[#F59E0B]/80 hover:text-red-500"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
 
-                {recentConversations.length > 0 ? (
-                  <div className="space-y-0.5">
-                    {recentConversations.map((conv) => renderConversationRow(conv, false))}
-                  </div>
-                ) : filteredMotionSessions.length === 0 ? (
-                  <p className="px-3 py-1 text-xs text-[#8E8E93]">No recent chats yet</p>
-                ) : null}
-              </>
+            type SidebarChatEntry =
+              | { kind: 'chat'; conv: Conversation; sortMs: number }
+              | { kind: 'motion'; ms: MotionChatSession; sortMs: number };
+
+            const unifiedEntries: SidebarChatEntry[] = [
+              ...recentConversations.map((conv) => ({
+                kind: 'chat' as const,
+                conv,
+                sortMs: Date.parse(conv.updatedAt) || 0,
+              })),
+              ...filteredMotionSessions.map((ms) => ({
+                kind: 'motion' as const,
+                ms,
+                sortMs: Number(ms.updatedAt) || 0,
+              })),
+            ].sort((a, b) => b.sortMs - a.sortMs);
+
+            if (unifiedEntries.length === 0) {
+              return <p className="px-3 py-1 text-xs text-[#8E8E93]">No recent chats yet</p>;
+            }
+
+            return (
+              <div className="space-y-0.5">
+                {unifiedEntries.map((entry) => {
+                  if (entry.kind === 'chat') {
+                    return renderConversationRow(entry.conv, true);
+                  }
+                  const ms = entry.ms;
+                  const isMotionSelected =
+                    section === 'motion-video' && activeMotionSessionId === ms.id;
+                  return (
+                    <div
+                      key={ms.id}
+                      className={`group flex items-center gap-1 rounded-xl px-3 min-h-[40px] lg:min-h-[36px] py-1.5 text-[14px] lg:text-[13.5px] leading-snug transition-colors ${
+                        isMotionSelected
+                          ? 'bg-[#EFEFEF] dark:bg-[#2A2A2A] text-[#0D0D0D] dark:text-white font-medium'
+                          : 'text-[#0D0D0D] dark:text-[#ECECEC] hover:bg-[#EFEFEF] dark:hover:bg-[#262626]'
+                      }`}
+                    >
+                      {renamingMotionId === ms.id ? (
+                        <input
+                          type="text"
+                          autoFocus
+                          value={renameMotionDraft}
+                          onChange={(e) => setRenameMotionDraft(e.target.value)}
+                          onBlur={() => {
+                            if (renameMotionDraft.trim()) {
+                              setMotionSessions(renameMotionSession(ms.id, renameMotionDraft));
+                            }
+                            setRenamingMotionId(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              if (renameMotionDraft.trim()) {
+                                setMotionSessions(
+                                  renameMotionSession(ms.id, renameMotionDraft)
+                                );
+                              }
+                              setRenamingMotionId(null);
+                            }
+                            if (e.key === 'Escape') setRenamingMotionId(null);
+                          }}
+                          aria-label="Rename motion video chat"
+                          className="flex-1 min-w-0 bg-white dark:bg-[#171717] border border-[#F59E0B] rounded-lg px-2 py-1 text-[16px] sm:text-xs"
+                        />
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMotionRequest({
+                                mode: 'open',
+                                sessionId: ms.id,
+                                nonce: Date.now(),
+                              });
+                              setActiveMotionSessionId(ms.id);
+                              setSection('motion-video');
+                              setMobileMenuOpen(false);
+                            }}
+                            className="flex-1 min-w-0 flex items-center gap-2.5 text-left py-0.5"
+                          >
+                            {activeMotionJobSessionIds.includes(ms.id) ? (
+                              <Loader2 className="w-4 h-4 animate-spin text-amber-500 shrink-0" />
+                            ) : (
+                              <Clapperboard className="w-4 h-4 text-[#F59E0B] shrink-0" />
+                            )}
+                            <span className="truncate flex-1">{ms.title}</span>
+                          </button>
+                          <div
+                            className={`flex items-center gap-0.5 shrink-0 transition-opacity ${
+                              isMotionSelected
+                                ? 'opacity-100'
+                                : 'opacity-75 active:opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-within:opacity-100'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setRenamingMotionId(ms.id);
+                                setRenameMotionDraft(ms.title);
+                              }}
+                              aria-label={`Rename ${ms.title}`}
+                              className="p-1.5 rounded-lg text-[#F59E0B]/80 hover:text-[#F59E0B]"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setMotionSessions(deleteMotionSession(ms.id));
+                                if (activeMotionSessionId === ms.id) {
+                                  setActiveMotionSessionId(null);
+                                }
+                              }}
+                              aria-label={`Delete ${ms.title}`}
+                              className="p-1.5 rounded-lg text-[#F59E0B]/80 hover:text-red-500"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             );
           })()}
         </div>
@@ -2049,7 +2119,7 @@ export function UserWorkspace({
                 mode={lastChatMode}
                 models={models}
                 selectedModelId={selectedModelId}
-                onSelectModel={setSelectedModelId}
+                onSelectModel={handleSelectModel}
                 conversation={activeConversation}
                 messages={messages}
                 onMessagesChange={setMessages}
@@ -2432,7 +2502,7 @@ export function UserWorkspace({
                                 }
                                 setSection('images');
                               } else {
-                                setSelectedModelId(m.id);
+                                handleSelectModel(m.id);
                                 handleNewChat('chat');
                               }
                             }}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   Check,
@@ -191,108 +192,64 @@ export function ChatFileArtifactCard({ media }: ChatFileArtifactCardProps) {
       <>
         <div
           data-testid="inline-media-image"
-          className="max-w-xl rounded-xl overflow-hidden border border-[#E5E7EB] dark:border-[#2E3038] bg-white dark:bg-[#191B20]"
+          className="group relative inline-block w-fit max-w-full sm:max-w-[440px] rounded-2xl overflow-hidden shadow-xs"
         >
-          <div className="relative bg-[#F5F6F8] dark:bg-[#111318] flex items-center justify-center min-h-[180px]">
-            {resolvedImageSrc ? (
-              <>
-                <img
-                  src={resolvedImageSrc}
-                  alt={media.prompt}
-                  loading="lazy"
-                  referrerPolicy="no-referrer"
-                  onClick={() => setLightboxOpen(true)}
-                  className="w-full max-h-[440px] object-contain cursor-zoom-in"
-                />
+          {resolvedImageSrc ? (
+            <>
+              <img
+                src={resolvedImageSrc}
+                alt={media.prompt}
+                loading="lazy"
+                referrerPolicy="no-referrer"
+                className="w-auto max-w-full max-h-[500px] h-auto block rounded-2xl"
+              />
+              {/* Bottom-left Edit / Preview pill (ChatGPT style) */}
+              <button
+                type="button"
+                onClick={() => setLightboxOpen(true)}
+                aria-label="Open image popup"
+                className="absolute bottom-3 left-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-black/55 hover:bg-black/75 text-white text-xs font-medium backdrop-blur-md transition-all shadow-sm"
+              >
+                <span>Edit</span>
+              </button>
+
+              {/* Bottom-right Download / Export button (ChatGPT style) */}
+              {isHybridImage ? (
                 <button
                   type="button"
-                  onClick={() => setLightboxOpen(true)}
-                  aria-label="Open full-size image preview"
-                  className="absolute top-2.5 right-2.5 p-2 rounded-lg bg-black/55 hover:bg-black/75 text-white backdrop-blur-xs transition-colors"
+                  disabled={downloadingKey !== null}
+                  onClick={() => void handleDownloadPrimary('png')}
+                  aria-label="Download image as PNG"
+                  className="absolute bottom-3 right-3 p-2.5 rounded-full bg-black/55 hover:bg-black/75 text-white backdrop-blur-md transition-all shadow-sm disabled:opacity-50"
                 >
-                  <Maximize2 className="w-3.5 h-3.5" />
-                </button>
-              </>
-            ) : loadingItem ? (
-              <div className="py-12 flex items-center gap-2 text-xs text-[#6B7280] dark:text-[#9CA3AF]">
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Loading image…</span>
-              </div>
-            ) : (
-              <div className="py-10 px-4 flex flex-col items-center gap-2 text-xs text-[#6B7280] dark:text-[#9CA3AF]">
-                <ImageIcon className="w-5 h-5 opacity-60" />
-                <span>Image preview unavailable</span>
-              </div>
-            )}
-          </div>
-
-          <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#ECEEF2] dark:border-[#262830]">
-            <div className="min-w-0 flex items-center gap-1.5 text-xs text-[#52525B] dark:text-[#A1A1AA]">
-              <span className="truncate font-medium text-[#18181B] dark:text-[#F4F4F5]">
-                {media.fileName || 'Generated Visual'}
-              </span>
-              {media.aspectRatio && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums whitespace-nowrap">{media.aspectRatio}</span>
-                </>
-              )}
-              {media.sizeBytes ? (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums whitespace-nowrap">{formatBytes(media.sizeBytes)}</span>
-                </>
-              ) : null}
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {isHybridImage ? (
-                <>
-                  <button
-                    type="button"
-                    disabled={downloadingKey !== null}
-                    onClick={() => void handleDownloadPrimary('png')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#18181B] text-white dark:bg-white dark:text-[#18181B] hover:opacity-90 disabled:opacity-50 transition-opacity whitespace-nowrap"
-                  >
-                    {downloadingKey === 'png' ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Download className="w-3.5 h-3.5" />
-                    )}
-                    <span>PNG</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={downloadingKey !== null}
-                    onClick={() => void handleDownloadPrimary('jpg')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[#E2E4E8] dark:border-[#32343A] bg-white dark:bg-[#23252C] text-[#18181B] dark:text-[#ECECEC] hover:border-[#4F6BFF]/60 disabled:opacity-50 transition-colors whitespace-nowrap"
-                  >
-                    {downloadingKey === 'jpg' ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
-                    <span>JPG</span>
-                  </button>
-                  {isSvgDesign && (
-                    <button
-                      type="button"
-                      disabled={downloadingKey !== null}
-                      onClick={() => void handleDownloadPrimary('svg')}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[#E2E4E8] dark:border-[#32343A] bg-white dark:bg-[#23252C] text-[#18181B] dark:text-[#ECECEC] hover:border-[#4F6BFF]/60 disabled:opacity-50 transition-colors whitespace-nowrap"
-                    >
-                      <span>SVG</span>
-                    </button>
+                  {downloadingKey === 'png' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Download className="w-4 h-4" />
                   )}
-                </>
+                </button>
               ) : (
                 <a
                   href={media.url}
                   download={`sostaai-image-${media.id}.png`}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#18181B] text-white dark:bg-white dark:text-[#18181B] text-xs font-medium hover:opacity-90 transition-opacity whitespace-nowrap"
+                  aria-label="Download image"
+                  className="absolute bottom-3 right-3 p-2.5 rounded-full bg-black/55 hover:bg-black/75 text-white backdrop-blur-md transition-all shadow-sm"
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Download</span>
+                  <Download className="w-4 h-4" />
                 </a>
               )}
+            </>
+          ) : loadingItem ? (
+            <div className="py-16 flex items-center justify-center gap-2 text-xs text-[#6B7280] dark:text-[#9CA3AF]">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>Loading image…</span>
             </div>
-          </div>
+          ) : (
+            <div className="py-12 px-4 flex flex-col items-center gap-2 text-xs text-[#6B7280] dark:text-[#9CA3AF]">
+              <ImageIcon className="w-5 h-5 opacity-60" />
+              <span>Image preview unavailable</span>
+            </div>
+          )}
 
           {errorMsg && (
             <div className="px-3.5 py-2 border-t border-rose-200 dark:border-rose-900/40 bg-rose-50 dark:bg-rose-950/30 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
@@ -302,35 +259,37 @@ export function ChatFileArtifactCard({ media }: ChatFileArtifactCardProps) {
           )}
         </div>
 
-        {lightboxOpen && resolvedImageSrc && (
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Image full preview"
-            onClick={() => setLightboxOpen(false)}
-            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
-          >
+        {lightboxOpen && resolvedImageSrc && typeof document !== 'undefined' &&
+          createPortal(
             <div
-              onClick={(e) => e.stopPropagation()}
-              className="relative max-w-4xl max-h-[90vh] flex flex-col items-center gap-3"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Image popup"
+              onClick={() => setLightboxOpen(false)}
+              className="fixed inset-0 z-[9999] bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
             >
-              <button
-                type="button"
-                onClick={() => setLightboxOpen(false)}
-                aria-label="Close preview"
-                className="self-end p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors"
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="relative inline-flex items-center justify-center max-w-[90vw] max-h-[85vh]"
               >
-                <X className="w-4 h-4" />
-              </button>
-              <img
-                src={resolvedImageSrc}
-                alt={media.prompt}
-                referrerPolicy="no-referrer"
-                className="max-w-full max-h-[80vh] rounded-xl object-contain bg-[#0F1117]"
-              />
-            </div>
-          </div>
-        )}
+                <img
+                  src={resolvedImageSrc}
+                  alt={media.prompt}
+                  referrerPolicy="no-referrer"
+                  className="w-auto h-auto max-w-[90vw] max-h-[85vh] rounded-2xl object-contain shadow-2xl block"
+                />
+                <button
+                  type="button"
+                  onClick={() => setLightboxOpen(false)}
+                  aria-label="Close image popup"
+                  className="absolute top-3 right-3 p-2 rounded-full bg-black/55 hover:bg-black/75 text-white backdrop-blur-md transition-colors shadow-sm"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>,
+            document.body
+          )}
       </>
     );
   }

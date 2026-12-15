@@ -365,7 +365,7 @@ export function AdminFileStudioPanel({ onSaved }: AdminFileStudioPanelProps) {
             <span>Hybrid Image Generator Engine ($0 Extra API Cost Ready)</span>
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Configure how images are routed across Free Keyless Flux AI, your Built-in AI Design Engine, and optional Paid Image APIs.
+            Configure how images are routed across your Built-in AI Design Engine and Paid Image APIs.
           </p>
         </div>
 
@@ -392,26 +392,7 @@ export function AdminFileStudioPanel({ onSaved }: AdminFileStudioPanelProps) {
           })}
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
-          <label className="flex items-start justify-between gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-[#242B3E] cursor-pointer">
-            <div>
-              <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                Free Keyless Flux AI
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                $0 API key · Photorealistic &amp; art
-              </p>
-            </div>
-            <input
-              type="checkbox"
-              checked={config.enableFreeKeylessImage}
-              onChange={(e) =>
-                setConfig((prev) => ({ ...prev, enableFreeKeylessImage: e.target.checked }))
-              }
-              className="mt-1 h-4 w-4 accent-[#4F6BFF]"
-            />
-          </label>
-
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
           <label className="flex items-start justify-between gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-[#242B3E] cursor-pointer">
             <div>
               <p className="text-xs font-semibold text-slate-900 dark:text-white">

@@ -53,16 +53,38 @@ export function hashSessionToken(token: string): string {
 export const ADMIN_SESSION_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours for admin sessions
 export const USER_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days for standard users
 
-let ephemeralSessionSigningKey: Buffer | null = null;
+let cachedSessionSigningKey: Buffer | null = null;
 function getSessionSigningKey(): Buffer {
   const configured = process.env.SESSION_SECRET?.trim();
   if (configured) {
     return crypto.createHash('sha256').update(configured).digest();
   }
-  if (!ephemeralSessionSigningKey) {
-    ephemeralSessionSigningKey = crypto.randomBytes(32);
+  if (cachedSessionSigningKey) {
+    return cachedSessionSigningKey;
   }
-  return ephemeralSessionSigningKey;
+  try {
+    const row = db
+      .prepare("SELECT value FROM system_settings WHERE key = 'session_signing_secret'")
+      .get() as { value: string } | undefined;
+    const existing = row?.value?.trim();
+    if (existing) {
+      cachedSessionSigningKey = crypto.createHash('sha256').update(existing).digest();
+      return cachedSessionSigningKey;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    db.prepare(
+      "INSERT OR IGNORE INTO system_settings (key, value, updated_at) VALUES ('session_signing_secret', ?, ?)"
+    ).run(generated, new Date().toISOString());
+    const storedRow = db
+      .prepare("SELECT value FROM system_settings WHERE key = 'session_signing_secret'")
+      .get() as { value: string } | undefined;
+    const finalSecret = storedRow?.value?.trim() || generated;
+    cachedSessionSigningKey = crypto.createHash('sha256').update(finalSecret).digest();
+    return cachedSessionSigningKey;
+  } catch {
+    cachedSessionSigningKey = crypto.randomBytes(32);
+    return cachedSessionSigningKey;
+  }
 }
 
 interface SignedSessionPayload {
