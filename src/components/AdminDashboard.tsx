@@ -367,12 +367,17 @@ export function AdminDashboard({
   const [revokingSessions, setRevokingSessions] = useState(false);
 
   const cloudSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inflightCloudSyncRef = useRef<Promise<{ ok: boolean; errorMessage?: string }> | null>(null);
+  const needsFollowUpSyncRef = useRef(false);
+  const lastServerCloudSyncedAtRef = useRef(0);
   const [firebaseAdminUser, setFirebaseAdminUser] = useState<FirebaseUser | null>(
     () => auth.currentUser
   );
   const [cloudSyncState, setCloudSyncState] = useState<
     'unconnected' | 'syncing' | 'synced' | 'error'
   >(() => (auth.currentUser?.emailVerified ? 'syncing' : 'unconnected'));
+  const cloudSyncStateRef = useRef(cloudSyncState);
+  cloudSyncStateRef.current = cloudSyncState;
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
   const [lastCloudSyncAt, setLastCloudSyncAt] = useState<string | null>(null);
   const [connectingCloudGoogle, setConnectingCloudGoogle] = useState(false);
@@ -404,40 +409,76 @@ export function AdminDashboard({
       setCloudSyncError(msg);
       return { ok: false, errorMessage: msg };
     }
-    setCloudSyncState('syncing');
-    setCloudSyncError(null);
-    try {
-      const snapshot = await api.adminCloudSnapshot();
-      const res = await saveFullCloudAdminBackups(
-        snapshot,
-        auth.currentUser?.email || user.email
-      );
-      if (res.ok) {
-        setCloudSyncState('synced');
-        setCloudSyncError(null);
-        setLastCloudSyncAt(new Date().toISOString());
-        return { ok: true };
-      }
-      setCloudSyncState('error');
-      const errMsg = res.errorMessage || `Cloud sync failed (${res.failedDocs.join(', ')}).`;
-      setCloudSyncError(errMsg);
-      return { ok: false, errorMessage: errMsg };
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : 'Cloud backup sync failed.';
-      setCloudSyncState('error');
-      setCloudSyncError(errMsg);
-      return { ok: false, errorMessage: errMsg };
+    if (inflightCloudSyncRef.current) {
+      needsFollowUpSyncRef.current = true;
+      return inflightCloudSyncRef.current;
     }
+
+    const runSync = async (): Promise<{ ok: boolean; errorMessage?: string }> => {
+      let lastResult: { ok: boolean; errorMessage?: string } = { ok: true };
+      do {
+        needsFollowUpSyncRef.current = false;
+        setCloudSyncState('syncing');
+        setCloudSyncError(null);
+        try {
+          const snapshot = await api.adminCloudSnapshot();
+          const res = await saveFullCloudAdminBackups(
+            snapshot,
+            auth.currentUser?.email || user.email
+          );
+          if (res.ok) {
+            setCloudSyncState('synced');
+            setCloudSyncError(null);
+            setLastCloudSyncAt(new Date().toISOString());
+            lastResult = { ok: true };
+          } else {
+            setCloudSyncState('error');
+            const errMsg =
+              res.errorMessage || `Cloud sync failed (${res.failedDocs.join(', ')}).`;
+            setCloudSyncError(errMsg);
+            lastResult = { ok: false, errorMessage: errMsg };
+          }
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : 'Cloud backup sync failed.';
+          setCloudSyncState('error');
+          setCloudSyncError(errMsg);
+          lastResult = { ok: false, errorMessage: errMsg };
+        }
+      } while (needsFollowUpSyncRef.current && auth.currentUser?.emailVerified);
+      return lastResult;
+    };
+
+    const promise = runSync().finally(() => {
+      if (inflightCloudSyncRef.current === promise) {
+        inflightCloudSyncRef.current = null;
+      }
+    });
+    inflightCloudSyncRef.current = promise;
+    return promise;
   }, [user.email]);
 
+  const syncCloudBackupNowRef = useRef(syncCloudBackupNow);
+  syncCloudBackupNowRef.current = syncCloudBackupNow;
+
   const scheduleCloudBackupSync = useCallback(
-    (delayMs = 350) => {
+    (delayMs = 50) => {
+      if (Date.now() - lastServerCloudSyncedAtRef.current < 1500) {
+        return;
+      }
       if (!auth.currentUser?.emailVerified) {
         setCloudSyncState('unconnected');
+        setCloudSyncError(
+          'Saved locally only — connect Google Cloud Sync above so changes survive Publish.'
+        );
         return;
       }
       if (cloudSyncTimerRef.current) {
         clearTimeout(cloudSyncTimerRef.current);
+      }
+      if (delayMs <= 0) {
+        cloudSyncTimerRef.current = null;
+        void syncCloudBackupNow();
+        return;
       }
       cloudSyncTimerRef.current = setTimeout(() => {
         cloudSyncTimerRef.current = null;
@@ -447,9 +488,41 @@ export function AdminDashboard({
     [syncCloudBackupNow]
   );
 
+  const flushPendingCloudSync = useCallback(async () => {
+    if (cloudSyncTimerRef.current) {
+      clearTimeout(cloudSyncTimerRef.current);
+      cloudSyncTimerRef.current = null;
+      return syncCloudBackupNowRef.current();
+    }
+    if (inflightCloudSyncRef.current) {
+      return inflightCloudSyncRef.current;
+    }
+    return { ok: true };
+  }, []);
+
+  const handleBackToWorkspace = useCallback(() => {
+    void Promise.race([
+      flushPendingCloudSync(),
+      new Promise((resolve) => setTimeout(resolve, 1500)),
+    ]).finally(() => {
+      onBackToWorkspace();
+    });
+  }, [flushPendingCloudSync, onBackToWorkspace]);
+
   useEffect(() => {
-    setOnAdminMutationHandler(() => {
-      scheduleCloudBackupSync(400);
+    setOnAdminMutationHandler((_path, meta) => {
+      if (meta?.serverCloudSynced) {
+        lastServerCloudSyncedAtRef.current = Date.now();
+        if (cloudSyncTimerRef.current) {
+          clearTimeout(cloudSyncTimerRef.current);
+          cloudSyncTimerRef.current = null;
+        }
+        setCloudSyncState('synced');
+        setCloudSyncError(null);
+        setLastCloudSyncAt(new Date().toISOString());
+        return;
+      }
+      scheduleCloudBackupSync(50);
     });
     return () => {
       setOnAdminMutationHandler(null);
@@ -457,12 +530,34 @@ export function AdminDashboard({
   }, [scheduleCloudBackupSync]);
 
   useEffect(() => {
-    return () => {
-      if (cloudSyncTimerRef.current) {
-        clearTimeout(cloudSyncTimerRef.current);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden' && cloudSyncTimerRef.current) {
+        void flushPendingCloudSync();
       }
     };
-  }, []);
+    const onPageHide = () => {
+      if (cloudSyncTimerRef.current) {
+        void flushPendingCloudSync();
+      }
+    };
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (cloudSyncTimerRef.current !== null || cloudSyncStateRef.current === 'syncing') {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      if (cloudSyncTimerRef.current) {
+        void flushPendingCloudSync();
+      }
+    };
+  }, [flushPendingCloudSync]);
 
   const loadTabData = useCallback(async () => {
     setError(null);
@@ -1508,7 +1603,7 @@ export function AdminDashboard({
       <div className="p-3 border-t border-slate-200 dark:border-[#1B2030] space-y-2">
         <button
           type="button"
-          onClick={onBackToWorkspace}
+          onClick={handleBackToWorkspace}
           className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg border border-slate-300 dark:border-[#242B3E] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#171C2C] transition-colors"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
@@ -1558,7 +1653,7 @@ export function AdminDashboard({
           </div>
           <button
             type="button"
-            onClick={onBackToWorkspace}
+            onClick={handleBackToWorkspace}
             className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#242B3E] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#171C2C] active:scale-[0.98] transition-all duration-150"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
@@ -2580,9 +2675,9 @@ export function AdminDashboard({
             {/* TRIO AGENT CONTROL TAB */}
             {tab === 'trio-agent' && (
               <AdminTrioAgentPanel
-                onSaved={(msg) => {
+                onSaved={(msg, opts) => {
                   scheduleCloudBackupSync();
-                  flashNotice(msg);
+                  if (!opts?.silent) flashNotice(msg);
                 }}
               />
             )}
@@ -2590,9 +2685,9 @@ export function AdminDashboard({
             {/* AI MOTION VIDEO STUDIO CONTROL TAB */}
             {tab === 'motion-video' && (
               <AdminMotionVideoPanel
-                onSaved={(msg) => {
+                onSaved={(msg, opts) => {
                   scheduleCloudBackupSync();
-                  flashNotice(msg);
+                  if (!opts?.silent) flashNotice(msg);
                 }}
               />
             )}
@@ -2600,9 +2695,9 @@ export function AdminDashboard({
             {/* FILE & IMAGE STUDIO CONTROL TAB */}
             {tab === 'file-studio' && (
               <AdminFileStudioPanel
-                onSaved={(msg) => {
+                onSaved={(msg, opts) => {
                   scheduleCloudBackupSync();
-                  flashNotice(msg);
+                  if (!opts?.silent) flashNotice(msg);
                 }}
               />
             )}
@@ -2610,9 +2705,9 @@ export function AdminDashboard({
             {/* MCP CONNECTORS CONTROL TAB */}
             {tab === 'mcp' && (
               <AdminMcpPanel
-                onSaved={(msg) => {
+                onSaved={(msg, opts) => {
                   scheduleCloudBackupSync();
-                  flashNotice(msg);
+                  if (!opts?.silent) flashNotice(msg);
                 }}
               />
             )}

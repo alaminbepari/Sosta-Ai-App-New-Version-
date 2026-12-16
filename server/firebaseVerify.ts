@@ -179,3 +179,177 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<DecodedFir
     picture: typeof payload.picture === 'string' ? payload.picture : undefined,
   };
 }
+
+// ============================================================================
+// RAM-Only Verified Admin Firebase ID Token Store (Never Persisted or Logged)
+// ============================================================================
+
+interface CachedAdminFirebaseToken {
+  idToken: string;
+  email: string;
+  uid: string;
+  expiresAtMs: number;
+  sessionTokenHash?: string;
+  userId?: string;
+}
+
+const MAX_RAM_ADMIN_TOKENS = 200;
+const MAX_ADMIN_FB_TOKEN_TTL_MS = 55 * 60 * 1000;
+const ADMIN_TOKEN_MIN_REMAINING_MS = 15 * 1000;
+
+const adminTokensBySessionHash = new Map<string, CachedAdminFirebaseToken>();
+const adminTokensByUserId = new Map<string, CachedAdminFirebaseToken>();
+
+function pruneExpiredAdminTokens(nowMs = Date.now()): void {
+  for (const [k, v] of adminTokensBySessionHash.entries()) {
+    if (v.expiresAtMs <= nowMs) {
+      adminTokensBySessionHash.delete(k);
+    }
+  }
+  for (const [k, v] of adminTokensByUserId.entries()) {
+    if (v.expiresAtMs <= nowMs) {
+      adminTokensByUserId.delete(k);
+    }
+  }
+}
+
+export function setAdminFirebaseToken(params: {
+  idToken: string;
+  decoded: DecodedFirebaseIdToken;
+  userId?: string;
+  sessionTokenHash?: string;
+}): void {
+  const email = (params.decoded.email || '').trim().toLowerCase();
+  if (!params.decoded.email_verified || !email) return;
+
+  const trimmedToken = (params.idToken || '').trim();
+  if (!trimmedToken) return;
+
+  const nowMs = Date.now();
+  const tokenExpMs = params.decoded.exp * 1000;
+  const expiresAtMs = Math.min(tokenExpMs, nowMs + MAX_ADMIN_FB_TOKEN_TTL_MS);
+  if (!Number.isFinite(expiresAtMs) || expiresAtMs <= nowMs + ADMIN_TOKEN_MIN_REMAINING_MS) {
+    return;
+  }
+
+  pruneExpiredAdminTokens(nowMs);
+  if (adminTokensBySessionHash.size >= MAX_RAM_ADMIN_TOKENS) {
+    const oldestKey = adminTokensBySessionHash.keys().next().value;
+    if (oldestKey) adminTokensBySessionHash.delete(oldestKey);
+  }
+  if (adminTokensByUserId.size >= MAX_RAM_ADMIN_TOKENS) {
+    const oldestKey = adminTokensByUserId.keys().next().value;
+    if (oldestKey) adminTokensByUserId.delete(oldestKey);
+  }
+
+  const entry: CachedAdminFirebaseToken = {
+    idToken: trimmedToken,
+    email,
+    uid: params.decoded.uid,
+    expiresAtMs,
+    sessionTokenHash: params.sessionTokenHash,
+    userId: params.userId,
+  };
+
+  if (params.sessionTokenHash) {
+    adminTokensBySessionHash.set(params.sessionTokenHash, entry);
+  }
+  if (params.userId) {
+    adminTokensByUserId.set(params.userId, entry);
+  }
+}
+
+export function getAdminFirebaseToken(params?: {
+  sessionTokenHash?: string;
+  userId?: string;
+}): { idToken: string; email: string; uid: string; expiresAtMs: number } | null {
+  const nowMs = Date.now();
+  pruneExpiredAdminTokens(nowMs);
+
+  const bySession = params?.sessionTokenHash
+    ? adminTokensBySessionHash.get(params.sessionTokenHash)
+    : undefined;
+  if (bySession && bySession.expiresAtMs > nowMs + ADMIN_TOKEN_MIN_REMAINING_MS) {
+    return {
+      idToken: bySession.idToken,
+      email: bySession.email,
+      uid: bySession.uid,
+      expiresAtMs: bySession.expiresAtMs,
+    };
+  }
+
+  const byUser = params?.userId ? adminTokensByUserId.get(params.userId) : undefined;
+  if (byUser && byUser.expiresAtMs > nowMs + ADMIN_TOKEN_MIN_REMAINING_MS) {
+    return {
+      idToken: byUser.idToken,
+      email: byUser.email,
+      uid: byUser.uid,
+      expiresAtMs: byUser.expiresAtMs,
+    };
+  }
+
+  return null;
+}
+
+export function getAnyActiveAdminFirebaseToken(): {
+  idToken: string;
+  email: string;
+  uid: string;
+  expiresAtMs: number;
+} | null {
+  const nowMs = Date.now();
+  pruneExpiredAdminTokens(nowMs);
+  for (const entry of adminTokensBySessionHash.values()) {
+    if (entry.expiresAtMs > nowMs + ADMIN_TOKEN_MIN_REMAINING_MS) {
+      return {
+        idToken: entry.idToken,
+        email: entry.email,
+        uid: entry.uid,
+        expiresAtMs: entry.expiresAtMs,
+      };
+    }
+  }
+  for (const entry of adminTokensByUserId.values()) {
+    if (entry.expiresAtMs > nowMs + ADMIN_TOKEN_MIN_REMAINING_MS) {
+      return {
+        idToken: entry.idToken,
+        email: entry.email,
+        uid: entry.uid,
+        expiresAtMs: entry.expiresAtMs,
+      };
+    }
+  }
+  return null;
+}
+
+export function clearAdminFirebaseTokenBySessionHash(sessionTokenHash?: string | null): void {
+  if (!sessionTokenHash) return;
+  const entry = adminTokensBySessionHash.get(sessionTokenHash);
+  adminTokensBySessionHash.delete(sessionTokenHash);
+  if (entry?.userId) {
+    const userEntry = adminTokensByUserId.get(entry.userId);
+    if (userEntry && userEntry.sessionTokenHash === sessionTokenHash) {
+      adminTokensByUserId.delete(entry.userId);
+    }
+  }
+}
+
+export function clearAdminFirebaseTokenByUser(
+  userId: string,
+  keepSessionTokenHash?: string
+): void {
+  if (!userId) return;
+  for (const [k, v] of adminTokensBySessionHash.entries()) {
+    if (v.userId === userId && (!keepSessionTokenHash || k !== keepSessionTokenHash)) {
+      adminTokensBySessionHash.delete(k);
+    }
+  }
+  const userEntry = adminTokensByUserId.get(userId);
+  if (
+    userEntry &&
+    (!keepSessionTokenHash || userEntry.sessionTokenHash !== keepSessionTokenHash)
+  ) {
+    adminTokensByUserId.delete(userId);
+  }
+}
+

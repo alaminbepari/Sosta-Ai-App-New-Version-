@@ -11,7 +11,8 @@ import {
   validateStrongAdminPassword,
 } from '../../shared/billingLogic';
 import type { UserProfile } from '../../shared/types';
-import { db, getRuntimeConfig, getSystemSettings } from '../db';
+import { db, getRuntimeConfig, getSystemSettings, removeDeletedUserEmail } from '../db';
+import { scheduleBackgroundAdminCloudSync } from '../cloudPersistence';
 import { refreshUserBillingCycleIfDue } from '../creditService';
 import { getUserQuotaStatus } from '../quotaService';
 import {
@@ -28,7 +29,11 @@ import {
   setSessionCookie,
   verifyPassword,
 } from '../security';
-import { verifyFirebaseIdToken } from '../firebaseVerify';
+import {
+  clearAdminFirebaseTokenBySessionHash,
+  setAdminFirebaseToken,
+  verifyFirebaseIdToken,
+} from '../firebaseVerify';
 import {
   createAndSendOtpChallenge,
   getOtpDeliveryStatus,
@@ -362,8 +367,17 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
       role: effectiveRole,
       revokeExisting: isAdminPortalRequest,
     });
+    if (effectiveRole === 'admin' || isOwnerAdmin) {
+      setAdminFirebaseToken({
+        idToken: parsed.data.idToken,
+        decoded,
+        userId: existingUser.id,
+        sessionTokenHash: hashSessionToken(session.token),
+      });
+    }
     const user = loadUserProfile(existingUser.id);
     setSessionCookie(req, res, session.token, session.maxAgeSec);
+    scheduleBackgroundAdminCloudSync(400);
     res.json({ token: session.token, expiresAt: session.expiresAt, user });
     return;
   }
@@ -430,12 +444,22 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
     `).run('ctx-' + crypto.randomUUID(), userId, defaultCredits, defaultCredits, `welcome:${userId}`, nowIso);
   });
   tx();
+  removeDeletedUserEmail(normalizedEmail);
 
   const session = createSession(userId, {
     role: isOwnerAdmin ? 'admin' : 'user',
   });
+  if (isOwnerAdmin) {
+    setAdminFirebaseToken({
+      idToken: parsed.data.idToken,
+      decoded,
+      userId,
+      sessionTokenHash: hashSessionToken(session.token),
+    });
+  }
   const user = loadUserProfile(userId);
   setSessionCookie(req, res, session.token, session.maxAgeSec);
+  scheduleBackgroundAdminCloudSync(400);
   res.status(201).json({ token: session.token, expiresAt: session.expiresAt, user });
 });
 
@@ -683,6 +707,8 @@ authRouter.post('/otp/verify', authRateLimit, (req, res) => {
   const session = createSession(userId, { role: isOwnerAdmin ? 'admin' : 'user' });
   const user = loadUserProfile(userId);
   setSessionCookie(req, res, session.token, session.maxAgeSec);
+  removeDeletedUserEmail(emailValue);
+  scheduleBackgroundAdminCloudSync(400);
   res.status(201).json({ token: session.token, expiresAt: session.expiresAt, user });
 });
 
@@ -945,6 +971,8 @@ authRouter.post('/register', authRateLimit, (req, res) => {
   const session = createSession(userId);
   const user = loadUserProfile(userId);
   setSessionCookie(req, res, session.token);
+  removeDeletedUserEmail(normalizedEmail);
+  scheduleBackgroundAdminCloudSync(400);
   res.status(201).json({ token: session.token, expiresAt: session.expiresAt, user });
 });
 
@@ -1247,6 +1275,8 @@ authRouter.post('/phone-register', authRateLimit, (req, res) => {
   const session = createSession(userId);
   const user = loadUserProfile(userId);
   setSessionCookie(req, res, session.token);
+  removeDeletedUserEmail(syntheticEmail);
+  scheduleBackgroundAdminCloudSync(400);
   res.status(201).json({ token: session.token, expiresAt: session.expiresAt, user });
 });
 
@@ -1339,8 +1369,10 @@ authRouter.post('/phone-login', authRateLimit, (req, res) => {
 authRouter.post('/logout', (req, res) => {
   const token = extractBearerToken(req);
   if (token) {
+    const tokenHash = hashSessionToken(token);
+    clearAdminFirebaseTokenBySessionHash(tokenHash);
     markTokenRevoked(token);
-    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashSessionToken(token));
+    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
   }
   clearSessionCookie(req, res);
   res.json({ ok: true });

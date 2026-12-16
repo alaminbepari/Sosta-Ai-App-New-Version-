@@ -68,6 +68,7 @@ import {
 import { runAgenticLoop } from '../agentEngine';
 import { runWritingAgentPipeline } from '../writingAgent';
 import { buildPreviewSession, getActivePreviewPort } from '../previewRuntime';
+import { scheduleBackgroundAdminCloudSync } from '../cloudPersistence';
 import { getClientIp } from '../adminSecurity';
 import {
   db,
@@ -914,9 +915,17 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
 
     const guestAutoWeb =
       effectiveGuestMode !== 'coding' && detectAutoWebResearch(parsed.data.content);
-    const guestWebSearchOn = parsed.data.webSearchEnabled ?? true;
+    const guestWebSearchOn =
+      typeof parsed.data.webSearchEnabled === 'boolean'
+        ? parsed.data.webSearchEnabled
+        : guestAutoWeb;
+    const guestSupportsNativeGrounding =
+      model.providerSlug === 'google' ||
+      model.providerSlug === 'openrouter' ||
+      model.providerSlug === 'anthropic';
     const guestUseNativeGrounding = Boolean(
       guestWebSearchOn &&
+        guestSupportsNativeGrounding &&
         !parsed.data.agentEnabled &&
         effectiveGuestMode === 'chat'
     );
@@ -925,9 +934,9 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
         ? parsed.data.agentEnabled !== false
         : guestUseNativeGrounding
           ? false
-          : Boolean(parsed.data.agentEnabled || guestAutoWeb);
+          : Boolean(parsed.data.agentEnabled || guestWebSearchOn);
     const guestWebTools = Boolean(
-      guestWebSearchOn || parsed.data.agentEnabled || guestAutoWeb || effectiveGuestMode === 'coding'
+      guestWebSearchOn || parsed.data.agentEnabled || effectiveGuestMode === 'coding'
     );
 
     const guestFullMaxOutput = Math.max(
@@ -2102,6 +2111,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
             completedIso
           );
           db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(completedIso, conversationId);
+          const usageLogId = 'usg-' + crypto.randomUUID();
           db.prepare(`
             INSERT OR IGNORE INTO usage_logs (
               id, user_id, conversation_id, model_id, provider_slug, mode,
@@ -2109,7 +2119,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
               status, error_message, idempotency_key, quota_weight, is_trio, created_at
             ) VALUES (?, ?, ?, ?, ?, 'file', ?, 0, ?, 0, ?, 'success', NULL, ?, 1, 0, ?)
           `).run(
-            'usg-' + crypto.randomUUID(),
+            usageLogId,
             userId,
             conversationId,
             effectiveModel.id,
@@ -2120,10 +2130,14 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
             idempotencyKey,
             completedIso
           );
+          scheduleBackgroundAdminCloudSync(2000);
 
           sendEvent('done', {
             conversationId,
             assistantMessageId: assistantMsgId,
+            usageLogId,
+            providerSlug: effectiveModel.providerSlug,
+            estimatedCostUsd: 0,
             inputTokens: 0,
             outputTokens: 0,
             creditsUsed: fileCreditCost,
@@ -2279,6 +2293,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
             completedIso
           );
           db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(completedIso, conversationId);
+          const usageLogId = 'usg-' + crypto.randomUUID();
           db.prepare(`
             INSERT OR IGNORE INTO usage_logs (
               id, user_id, conversation_id, model_id, provider_slug, mode,
@@ -2286,7 +2301,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
               status, error_message, idempotency_key, quota_weight, is_trio, created_at
             ) VALUES (?, ?, ?, ?, ?, 'image', ?, 0, ?, 0, ?, 'success', NULL, ?, 1, 0, ?)
           `).run(
-            'usg-' + crypto.randomUUID(),
+            usageLogId,
             userId,
             conversationId,
             effectiveModel.id,
@@ -2297,10 +2312,14 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
             idempotencyKey,
             completedIso
           );
+          scheduleBackgroundAdminCloudSync(2000);
 
           sendEvent('done', {
             conversationId,
             assistantMessageId: assistantMsgId,
+            usageLogId,
+            providerSlug: effectiveModel.providerSlug,
+            estimatedCostUsd: 0,
             inputTokens: 0,
             outputTokens: 0,
             creditsUsed: imgCreditCost,
@@ -2377,6 +2396,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         authIntent.kind === 'image'
           ? getImageQuotaWeight({ modelId: mediaRes.model.id, modelKey: mediaRes.model.modelKey })
           : 1;
+      const usageLogId = 'usg-' + crypto.randomUUID();
       db.prepare(`
         INSERT OR IGNORE INTO usage_logs (
           id, user_id, conversation_id, model_id, provider_slug, mode,
@@ -2384,7 +2404,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
           status, error_message, idempotency_key, quota_weight, is_trio, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'success', NULL, ?, ?, 0, ?)
       `).run(
-        'usg-' + crypto.randomUUID(),
+        usageLogId,
         userId,
         conversationId,
         mediaRes.model.id,
@@ -2398,10 +2418,14 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         mediaWeight,
         completedIso
       );
+      scheduleBackgroundAdminCloudSync(2000);
 
       sendEvent('done', {
         conversationId,
         assistantMessageId: assistantMsgId,
+        usageLogId,
+        providerSlug: mediaRes.model.providerSlug,
+        estimatedCostUsd: mediaRes.providerCostUsd,
         inputTokens: 0,
         outputTokens: 0,
         creditsUsed: mediaRes.creditsUsed,
@@ -2434,9 +2458,17 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
 
     const authAutoWeb =
       effectiveAuthMode !== 'coding' && detectAutoWebResearch(parsed.data.content);
-    const authWebSearchOn = parsed.data.webSearchEnabled ?? true;
+    const authWebSearchOn =
+      typeof parsed.data.webSearchEnabled === 'boolean'
+        ? parsed.data.webSearchEnabled
+        : authAutoWeb;
+    const authSupportsNativeGrounding =
+      effectiveModel.providerSlug === 'google' ||
+      effectiveModel.providerSlug === 'openrouter' ||
+      effectiveModel.providerSlug === 'anthropic';
     const authUseNativeGrounding = Boolean(
       authWebSearchOn &&
+        authSupportsNativeGrounding &&
         !parsed.data.agentEnabled &&
         !hasActiveMcp &&
         effectiveAuthMode === 'chat'
@@ -2448,11 +2480,11 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
           ? false
           : Boolean(
               parsed.data.agentEnabled ||
-                authAutoWeb ||
+                authWebSearchOn ||
                 hasActiveMcp
             );
     const authWebTools = Boolean(
-      authWebSearchOn || parsed.data.agentEnabled || authAutoWeb || effectiveAuthMode === 'coding'
+      authWebSearchOn || parsed.data.agentEnabled || effectiveAuthMode === 'coding'
     );
 
     const modelMaxOutput = Math.max(
@@ -2668,6 +2700,8 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
 
     db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(completedIso, conversationId);
 
+    const usageLogId = 'usg-' + crypto.randomUUID();
+    const chatStatus = abortController.signal.aborted ? 'aborted' : 'success';
     db.prepare(`
       INSERT OR IGNORE INTO usage_logs (
         id, user_id, conversation_id, model_id, provider_slug, mode,
@@ -2676,7 +2710,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         quota_weight, is_trio, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 1, ?, ?)
     `).run(
-      'usg-' + crypto.randomUUID(),
+      usageLogId,
       userId,
       conversationId,
       effectiveModel.id,
@@ -2687,15 +2721,19 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
       totalCharged,
       estimatedCostUsd,
       latencyMs,
-      abortController.signal.aborted ? 'aborted' : 'success',
+      chatStatus,
       idempotencyKey,
       isAuthTrio ? 1 : 0,
       completedIso
     );
+    scheduleBackgroundAdminCloudSync(2000);
 
     sendEvent('done', {
       conversationId,
       assistantMessageId: assistantMsgId,
+      usageLogId,
+      providerSlug: actualProviderSlug,
+      estimatedCostUsd,
       inputTokens: result.inputTokens,
       outputTokens: result.outputTokens,
       creditsUsed: totalCharged,
@@ -2736,6 +2774,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
       idempotencyKey,
       new Date().toISOString()
     );
+    scheduleBackgroundAdminCloudSync(2500);
 
     sendEvent('error', { error: safeMessage });
     res.end();
@@ -3346,6 +3385,8 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
       }
     }
 
+    const imageUsageLogId = 'usg-' + crypto.randomUUID();
+    const imageInputTokens = estimateTokenCount(parsed.data.prompt);
     db.prepare(`
       INSERT OR IGNORE INTO usage_logs (
         id, user_id, conversation_id, model_id, provider_slug, mode,
@@ -3353,11 +3394,11 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
         status, error_message, idempotency_key, quota_weight, is_trio, created_at
       ) VALUES (?, ?, NULL, ?, ?, 'image', ?, 0, ?, ?, ?, 'success', NULL, ?, ?, 0, ?)
     `).run(
-      'usg-' + crypto.randomUUID(),
+      imageUsageLogId,
       userId,
       model.id,
       model.providerSlug,
-      estimateTokenCount(parsed.data.prompt),
+      imageInputTokens,
       finalCreditsUsed,
       finalImageBilling.providerCostUsd,
       latencyMs,
@@ -3365,9 +3406,14 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
       imageWeight,
       nowIso
     );
+    scheduleBackgroundAdminCloudSync(2000);
 
     res.json({
       id: galleryId,
+      usageLogId: imageUsageLogId,
+      providerSlug: model.providerSlug,
+      estimatedCostUsd: finalImageBilling.providerCostUsd,
+      inputTokens: imageInputTokens,
       createdAt: nowIso,
       modelName: model.displayName,
       imageDataUrl: generated.imageDataUrl,
@@ -3399,6 +3445,7 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
       idempotencyKey,
       new Date().toISOString()
     );
+    scheduleBackgroundAdminCloudSync(2500);
     res.status(502).json({ error: safeMessage });
   }
 });
@@ -3645,6 +3692,8 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
       }
     }
 
+    const videoUsageLogId = 'usg-' + crypto.randomUUID();
+    const videoInputTokens = estimateTokenCount(parsed.data.prompt);
     db.prepare(`
       INSERT OR IGNORE INTO usage_logs (
         id, user_id, conversation_id, model_id, provider_slug, mode,
@@ -3652,20 +3701,25 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
         status, error_message, idempotency_key, quota_weight, is_trio, created_at
       ) VALUES (?, ?, NULL, ?, ?, 'video', ?, 0, ?, ?, ?, 'success', NULL, ?, 1, 0, ?)
     `).run(
-      'usg-' + crypto.randomUUID(),
+      videoUsageLogId,
       userId,
       model.id,
       model.providerSlug,
-      estimateTokenCount(parsed.data.prompt),
+      videoInputTokens,
       finalCreditsUsed,
       finalVideoBilling.providerCostUsd,
       latencyMs,
       idempotencyKey,
       nowIso
     );
+    scheduleBackgroundAdminCloudSync(2000);
 
     res.json({
       id: galleryId,
+      usageLogId: videoUsageLogId,
+      providerSlug: model.providerSlug,
+      estimatedCostUsd: finalVideoBilling.providerCostUsd,
+      inputTokens: videoInputTokens,
       createdAt: nowIso,
       modelName: model.displayName,
       duration: generated.duration,
@@ -3700,6 +3754,7 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
       idempotencyKey,
       new Date().toISOString()
     );
+    scheduleBackgroundAdminCloudSync(2500);
     if (abortController.signal.aborted || res.writableEnded) {
       return;
     }
@@ -6218,6 +6273,7 @@ function logMotionStudioUsage(params: {
       'motion-' + crypto.randomUUID(),
       new Date().toISOString()
     );
+    scheduleBackgroundAdminCloudSync(2500);
   } catch (err) {
     console.warn('[MotionVideo] Failed to log usage:', err instanceof Error ? err.message : String(err));
   }

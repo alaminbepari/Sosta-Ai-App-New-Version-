@@ -34,7 +34,11 @@ import {
 } from '../../shared/billingLogic';
 import { api } from '../lib/api';
 import { auth } from '../lib/firebase';
-import { deleteFirestoreImageRecord, saveFirestoreImageRecord } from '../lib/firestoreSync';
+import {
+  deleteFirestoreImageRecord,
+  saveFirestoreImageRecord,
+  saveFirestoreUsageLog,
+} from '../lib/firestoreSync';
 import { modalBackdropVariants, modalDialogVariants } from '../lib/motionConfig';
 import { formatElapsedTimer, getImageRenderStage } from '../lib/videoStudioUtils';
 import { CustomSelectDropdown, type CustomSelectOption } from './CustomSelectDropdown';
@@ -370,6 +374,18 @@ export function ImageStudio({
           aspectRatio: normalized.aspectRatio,
           imageSize: capabilities.supportsImageSize ? normalized.imageSize : '1K',
           creditsUsed: res.creditsUsed,
+        }).catch(() => {});
+        void saveFirestoreUsageLog(auth.currentUser.uid, {
+          id: res.usageLogId || `usg-${itemId}`,
+          modelId: activeModel.id,
+          providerSlug: res.providerSlug,
+          mode: 'image',
+          inputTokens: res.inputTokens || Math.max(1, Math.ceil(finalPrompt.length / 4)),
+          outputTokens: 0,
+          creditsCharged: res.creditsUsed,
+          estimatedCostUsd: res.estimatedCostUsd,
+          latencyMs: res.latencyMs,
+          status: 'success',
         }).catch(() => {});
       }
       onCreditsUpdated(res.creditsBalance, res.quotaStatus);

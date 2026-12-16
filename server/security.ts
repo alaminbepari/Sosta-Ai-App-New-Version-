@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { db } from './db';
+import { clearAdminFirebaseTokenByUser } from './firebaseVerify';
 
 export interface AuthenticatedUserRow {
   id: string;
@@ -150,6 +151,7 @@ export function markTokenRevoked(tokenOrHash: string, isHash = false): void {
 }
 
 export function revokeUserSessions(userId: string, keepTokenHash?: string): number {
+  clearAdminFirebaseTokenByUser(userId, keepTokenHash);
   if (keepTokenHash) {
     return db
       .prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?')

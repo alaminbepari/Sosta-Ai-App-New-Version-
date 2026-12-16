@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -24,7 +24,7 @@ import type { AIModelRecord } from '../../shared/types';
 import { api } from '../lib/api';
 
 interface AdminFileStudioPanelProps {
-  onSaved?: (message: string) => void;
+  onSaved?: (message: string, opts?: { silent?: boolean }) => void;
 }
 
 interface PlanSummary {
@@ -66,10 +66,30 @@ export function AdminFileStudioPanel({ onSaved }: AdminFileStudioPanelProps) {
     modelKey: string;
     providerSlug: string;
   } | null>(null);
+  const [editSeq, setEditSeq] = useState(0);
+
+  const latestConfigRef = useRef<FileStudioAdminConfig>(config);
+  latestConfigRef.current = config;
+  const latestEditSeqRef = useRef(0);
+  const hasPendingAutoSaveRef = useRef(false);
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onSavedRef = useRef(onSaved);
+  onSavedRef.current = onSaved;
+
+  const markEdited = useCallback(() => {
+    hasPendingAutoSaveRef.current = true;
+    latestEditSeqRef.current += 1;
+    setEditSeq(latestEditSeqRef.current);
+  }, []);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    hasPendingAutoSaveRef.current = false;
     try {
       const data = await api.adminGetFileStudio();
       setConfig({
@@ -93,23 +113,84 @@ export function AdminFileStudioPanel({ onSaved }: AdminFileStudioPanelProps) {
     void loadData();
   }, [loadData]);
 
-  const handleSave = async () => {
-    setSaving(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await api.adminUpdateFileStudio(config);
-      setConfig(res.config);
-      if (res.imageProvidersReady) setImageProvidersReady(res.imageProvidersReady);
-      setResolvedModel(res.resolvedModel || null);
-      const msg = 'File & Image Studio settings saved.';
-      setNotice(msg);
-      onSaved?.(msg);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save File & Image Studio settings.');
-    } finally {
-      setSaving(false);
+  const persistSnapshot = useCallback(
+    async (
+      snapshot: FileStudioAdminConfig,
+      opts?: { auto?: boolean; unmounting?: boolean }
+    ) => {
+      const targetSeq = latestEditSeqRef.current;
+      if (!opts?.unmounting) {
+        setSaving(true);
+        setError(null);
+        if (!opts?.auto) setNotice(null);
+      }
+      try {
+        const res = await api.adminUpdateFileStudio(snapshot);
+        if (latestEditSeqRef.current === targetSeq) {
+          hasPendingAutoSaveRef.current = false;
+        }
+        const msg = opts?.auto
+          ? 'File & Image Studio settings auto-saved.'
+          : 'File & Image Studio settings saved.';
+        if (!opts?.unmounting) {
+          if (latestEditSeqRef.current === targetSeq) {
+            setConfig(res.config);
+          }
+          if (res.imageProvidersReady) setImageProvidersReady(res.imageProvidersReady);
+          setResolvedModel(res.resolvedModel || null);
+          setNotice(msg);
+          window.setTimeout(() => setNotice(null), 2500);
+        }
+        onSavedRef.current?.(msg, { silent: Boolean(opts?.auto) });
+      } catch (err) {
+        if (!opts?.unmounting) {
+          setError(err instanceof Error ? err.message : 'Failed to save File & Image Studio settings.');
+        }
+      } finally {
+        if (!opts?.unmounting) {
+          setSaving(false);
+        }
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (editSeq === 0 || !hasPendingAutoSaveRef.current) return;
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
     }
+    autoSaveTimerRef.current = setTimeout(() => {
+      autoSaveTimerRef.current = null;
+      void persistSnapshot(latestConfigRef.current, { auto: true });
+    }, 320);
+    return () => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+    };
+  }, [editSeq, persistSnapshot]);
+
+  useEffect(() => {
+    return () => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      if (hasPendingAutoSaveRef.current) {
+        hasPendingAutoSaveRef.current = false;
+        void persistSnapshot(latestConfigRef.current, { auto: true, unmounting: true });
+      }
+    };
+  }, [persistSnapshot]);
+
+  const handleSave = async () => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    await persistSnapshot(latestConfigRef.current, { auto: false });
   };
 
   const handleTestHybridImage = async () => {
@@ -151,6 +232,7 @@ export function AdminFileStudioPanel({ onSaved }: AdminFileStudioPanelProps) {
         : [...prev.enabledFormats, formatId];
       return { ...prev, enabledFormats: next };
     });
+    markEdited();
   };
 
   const toggleAllowedPlan = (slug: string) => {
@@ -169,6 +251,7 @@ export function AdminFileStudioPanel({ onSaved }: AdminFileStudioPanelProps) {
         allowedPlanSlugs: next.length === 0 ? [FILE_STUDIO_NO_PLANS_SENTINEL] : next,
       };
     });
+    markEdited();
   };
 
   if (loading) {
@@ -247,7 +330,10 @@ export function AdminFileStudioPanel({ onSaved }: AdminFileStudioPanelProps) {
             type="button"
             role="switch"
             aria-checked={config.enabled}
-            onClick={() => setConfig((prev) => ({ ...prev, enabled: !prev.enabled }))}
+            onClick={() => {
+              setConfig((prev) => ({ ...prev, enabled: !prev.enabled }));
+              markEdited();
+            }}
             className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
               config.enabled ? 'bg-[#4F6BFF]' : 'bg-slate-300 dark:bg-slate-700'
             }`}
@@ -271,7 +357,10 @@ export function AdminFileStudioPanel({ onSaved }: AdminFileStudioPanelProps) {
             <select
               id="fs-ai-model"
               value={config.modelId}
-              onChange={(e) => setConfig((prev) => ({ ...prev, modelId: e.target.value }))}
+              onChange={(e) => {
+                setConfig((prev) => ({ ...prev, modelId: e.target.value }));
+                markEdited();
+              }}
               className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#242B3E] bg-slate-50 dark:bg-[#0B0E17] text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#4F6BFF]"
             >
               <option value="auto">
@@ -299,12 +388,13 @@ export function AdminFileStudioPanel({ onSaved }: AdminFileStudioPanelProps) {
               min={0}
               max={100}
               value={config.fileCreditCost}
-              onChange={(e) =>
+              onChange={(e) => {
                 setConfig((prev) => ({
                   ...prev,
                   fileCreditCost: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
-                }))
-              }
+                }));
+                markEdited();
+              }}
               className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#242B3E] bg-slate-50 dark:bg-[#0B0E17] text-xs font-mono tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-[#4F6BFF]"
             />
           </div>
@@ -322,12 +412,13 @@ export function AdminFileStudioPanel({ onSaved }: AdminFileStudioPanelProps) {
               min={0}
               max={100}
               value={config.imageCreditCost}
-              onChange={(e) =>
+              onChange={(e) => {
                 setConfig((prev) => ({
                   ...prev,
                   imageCreditCost: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
-                }))
-              }
+                }));
+                markEdited();
+              }}
               className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#242B3E] bg-slate-50 dark:bg-[#0B0E17] text-xs font-mono tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-[#4F6BFF]"
             />
           </div>
@@ -346,12 +437,13 @@ export function AdminFileStudioPanel({ onSaved }: AdminFileStudioPanelProps) {
             min={0}
             max={10000}
             value={config.maxDailyGenerations}
-            onChange={(e) =>
+            onChange={(e) => {
               setConfig((prev) => ({
                 ...prev,
                 maxDailyGenerations: Math.max(0, Math.min(10000, Number(e.target.value) || 0)),
-              }))
-            }
+              }));
+              markEdited();
+            }}
             className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#242B3E] bg-slate-50 dark:bg-[#0B0E17] text-xs font-mono tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-[#4F6BFF]"
           />
         </div>
@@ -376,7 +468,10 @@ export function AdminFileStudioPanel({ onSaved }: AdminFileStudioPanelProps) {
               <button
                 key={opt.id}
                 type="button"
-                onClick={() => setConfig((prev) => ({ ...prev, imageMode: opt.id as FileStudioImageMode }))}
+                onClick={() => {
+                  setConfig((prev) => ({ ...prev, imageMode: opt.id as FileStudioImageMode }));
+                  markEdited();
+                }}
                 className={`p-3.5 rounded-xl border text-left transition-colors ${
                   active
                     ? 'border-[#4F6BFF] bg-[#4F6BFF]/8 dark:bg-[#4F6BFF]/12'
@@ -405,9 +500,10 @@ export function AdminFileStudioPanel({ onSaved }: AdminFileStudioPanelProps) {
             <input
               type="checkbox"
               checked={config.enableBuiltInDesignEngine}
-              onChange={(e) =>
-                setConfig((prev) => ({ ...prev, enableBuiltInDesignEngine: e.target.checked }))
-              }
+              onChange={(e) => {
+                setConfig((prev) => ({ ...prev, enableBuiltInDesignEngine: e.target.checked }));
+                markEdited();
+              }}
               className="mt-1 h-4 w-4 accent-[#4F6BFF]"
             />
           </label>
@@ -426,9 +522,10 @@ export function AdminFileStudioPanel({ onSaved }: AdminFileStudioPanelProps) {
             <input
               type="checkbox"
               checked={config.enablePaidImageApi}
-              onChange={(e) =>
-                setConfig((prev) => ({ ...prev, enablePaidImageApi: e.target.checked }))
-              }
+              onChange={(e) => {
+                setConfig((prev) => ({ ...prev, enablePaidImageApi: e.target.checked }));
+                markEdited();
+              }}
               className="mt-1 h-4 w-4 accent-[#4F6BFF]"
             />
           </label>
@@ -485,16 +582,20 @@ export function AdminFileStudioPanel({ onSaved }: AdminFileStudioPanelProps) {
           <div className="flex items-center gap-2 text-xs">
             <button
               type="button"
-              onClick={() =>
-                setConfig((prev) => ({ ...prev, enabledFormats: [...FILE_STUDIO_FORMAT_IDS] }))
-              }
+              onClick={() => {
+                setConfig((prev) => ({ ...prev, enabledFormats: [...FILE_STUDIO_FORMAT_IDS] }));
+                markEdited();
+              }}
               className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#242B3E] text-slate-700 dark:text-slate-200 hover:border-[#4F6BFF]/50 font-medium"
             >
               Enable All
             </button>
             <button
               type="button"
-              onClick={() => setConfig((prev) => ({ ...prev, enabledFormats: [] }))}
+              onClick={() => {
+                setConfig((prev) => ({ ...prev, enabledFormats: [] }));
+                markEdited();
+              }}
               className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#242B3E] text-rose-600 dark:text-rose-400 hover:border-rose-400/50 font-medium"
             >
               Disable All
@@ -588,16 +689,20 @@ export function AdminFileStudioPanel({ onSaved }: AdminFileStudioPanelProps) {
         <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px]">
           <button
             type="button"
-            onClick={() => setConfig((prev) => ({ ...prev, allowedPlanSlugs: [] }))}
+            onClick={() => {
+              setConfig((prev) => ({ ...prev, allowedPlanSlugs: [] }));
+              markEdited();
+            }}
             className="font-medium text-[#3B5BFF] dark:text-[#8BA1FF] hover:underline underline-offset-4"
           >
             Allow all packages
           </button>
           <button
             type="button"
-            onClick={() =>
-              setConfig((prev) => ({ ...prev, allowedPlanSlugs: [FILE_STUDIO_NO_PLANS_SENTINEL] }))
-            }
+            onClick={() => {
+              setConfig((prev) => ({ ...prev, allowedPlanSlugs: [FILE_STUDIO_NO_PLANS_SENTINEL] }));
+              markEdited();
+            }}
             className="font-medium text-slate-500 hover:text-slate-900 dark:hover:text-white underline underline-offset-4"
           >
             Restrict to Admin only

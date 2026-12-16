@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   BookOpen,
@@ -18,7 +18,7 @@ import type { McpConnectorType, McpGlobalConfig, McpServerRecord } from '../../s
 import { api } from '../lib/api';
 
 interface AdminMcpPanelProps {
-  onSaved?: (message: string) => void;
+  onSaved?: (message: string, opts?: { silent?: boolean }) => void;
 }
 
 interface PlanSummary {
@@ -88,10 +88,30 @@ export function AdminMcpPanel({ onSaved }: AdminMcpPanelProps) {
   const [editAuthHeaderValue, setEditAuthHeaderValue] = useState('');
   const [editClearAuth, setEditClearAuth] = useState(false);
   const [savingEditId, setSavingEditId] = useState<string | null>(null);
+  const [policyEditSeq, setPolicyEditSeq] = useState(0);
+
+  const latestPolicyRef = useRef<McpGlobalConfig>(config);
+  latestPolicyRef.current = config;
+  const latestPolicySeqRef = useRef(0);
+  const hasPendingPolicySaveRef = useRef(false);
+  const policyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onSavedRef = useRef(onSaved);
+  onSavedRef.current = onSaved;
+
+  const markPolicyEdited = useCallback(() => {
+    hasPendingPolicySaveRef.current = true;
+    latestPolicySeqRef.current += 1;
+    setPolicyEditSeq(latestPolicySeqRef.current);
+  }, []);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
+    if (policyTimerRef.current) {
+      clearTimeout(policyTimerRef.current);
+      policyTimerRef.current = null;
+    }
+    hasPendingPolicySaveRef.current = false;
     try {
       const data = await api.adminGetMcp();
       setConfig(data.config);
@@ -109,21 +129,79 @@ export function AdminMcpPanel({ onSaved }: AdminMcpPanelProps) {
     loadData();
   }, [loadData]);
 
-  const handleSavePolicy = async () => {
-    setSavingConfig(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await api.adminSaveMcpConfig(config);
-      setConfig(res.config);
-      const msg = 'MCP global policy saved successfully.';
-      setNotice(msg);
-      onSaved?.(msg);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save MCP policy.');
-    } finally {
-      setSavingConfig(false);
+  const persistPolicy = useCallback(
+    async (snapshot: McpGlobalConfig, opts?: { auto?: boolean; unmounting?: boolean }) => {
+      const targetSeq = latestPolicySeqRef.current;
+      if (!opts?.unmounting) {
+        setSavingConfig(true);
+        setError(null);
+        if (!opts?.auto) setNotice(null);
+      }
+      try {
+        const res = await api.adminSaveMcpConfig(snapshot);
+        if (latestPolicySeqRef.current === targetSeq) {
+          hasPendingPolicySaveRef.current = false;
+        }
+        const msg = opts?.auto
+          ? 'MCP global policy auto-saved.'
+          : 'MCP global policy saved successfully.';
+        if (!opts?.unmounting) {
+          if (latestPolicySeqRef.current === targetSeq) {
+            setConfig(res.config);
+          }
+          setNotice(msg);
+          window.setTimeout(() => setNotice(null), 2500);
+        }
+        onSavedRef.current?.(msg, { silent: Boolean(opts?.auto) });
+      } catch (err) {
+        if (!opts?.unmounting) {
+          setError(err instanceof Error ? err.message : 'Failed to save MCP policy.');
+        }
+      } finally {
+        if (!opts?.unmounting) {
+          setSavingConfig(false);
+        }
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (policyEditSeq === 0 || !hasPendingPolicySaveRef.current) return;
+    if (policyTimerRef.current) {
+      clearTimeout(policyTimerRef.current);
     }
+    policyTimerRef.current = setTimeout(() => {
+      policyTimerRef.current = null;
+      void persistPolicy(latestPolicyRef.current, { auto: true });
+    }, 320);
+    return () => {
+      if (policyTimerRef.current) {
+        clearTimeout(policyTimerRef.current);
+        policyTimerRef.current = null;
+      }
+    };
+  }, [policyEditSeq, persistPolicy]);
+
+  useEffect(() => {
+    return () => {
+      if (policyTimerRef.current) {
+        clearTimeout(policyTimerRef.current);
+        policyTimerRef.current = null;
+      }
+      if (hasPendingPolicySaveRef.current) {
+        hasPendingPolicySaveRef.current = false;
+        void persistPolicy(latestPolicyRef.current, { auto: true, unmounting: true });
+      }
+    };
+  }, [persistPolicy]);
+
+  const handleSavePolicy = async () => {
+    if (policyTimerRef.current) {
+      clearTimeout(policyTimerRef.current);
+      policyTimerRef.current = null;
+    }
+    await persistPolicy(latestPolicyRef.current, { auto: false });
   };
 
   const toggleGlobalPlanSlug = (slug: string) => {
@@ -136,6 +214,7 @@ export function AdminMcpPanel({ onSaved }: AdminMcpPanelProps) {
           : [...prev.allowedPlanSlugs, slug],
       };
     });
+    markPolicyEdited();
   };
 
   const handleCreateGlobalServer = async (e: FormEvent) => {
@@ -185,6 +264,10 @@ export function AdminMcpPanel({ onSaved }: AdminMcpPanelProps) {
     try {
       const res = await api.adminUpdateMcpServer(srv.id, { isEnabled: !srv.enabled });
       setServers((prev) => prev.map((item) => (item.id === srv.id ? res.server : item)));
+      onSaved?.(
+        `${srv.name} ${res.server.enabled ? 'enabled' : 'disabled'}.`,
+        { silent: true }
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update MCP server.');
     } finally {
@@ -202,6 +285,7 @@ export function AdminMcpPanel({ onSaved }: AdminMcpPanelProps) {
     try {
       const res = await api.adminUpdateMcpServer(srv.id, { allowedPlanSlugs: nextSlugs });
       setServers((prev) => prev.map((item) => (item.id === srv.id ? res.server : item)));
+      onSaved?.(`Updated plan access for ${srv.name}.`, { silent: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update connector plan access.');
     } finally {
@@ -235,7 +319,9 @@ export function AdminMcpPanel({ onSaved }: AdminMcpPanelProps) {
       await api.adminDeleteMcpServer(srv.id);
       setServers((prev) => prev.filter((item) => item.id !== srv.id));
       setConfirmDeleteId(null);
-      setNotice(`Removed "${srv.name}".`);
+      const msg = `Removed "${srv.name}".`;
+      setNotice(msg);
+      onSaved?.(msg);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to delete MCP server.');
     } finally {
@@ -552,7 +638,10 @@ export function AdminMcpPanel({ onSaved }: AdminMcpPanelProps) {
             <input
               type="checkbox"
               checked={config.enabled}
-              onChange={(e) => setConfig((prev) => ({ ...prev, enabled: e.target.checked }))}
+              onChange={(e) => {
+                setConfig((prev) => ({ ...prev, enabled: e.target.checked }));
+                markPolicyEdited();
+              }}
               className="mt-1 h-4 w-4 accent-[#4F6BFF]"
             />
           </label>
@@ -569,9 +658,10 @@ export function AdminMcpPanel({ onSaved }: AdminMcpPanelProps) {
             <input
               type="checkbox"
               checked={config.allowCustomUserServers}
-              onChange={(e) =>
-                setConfig((prev) => ({ ...prev, allowCustomUserServers: e.target.checked }))
-              }
+              onChange={(e) => {
+                setConfig((prev) => ({ ...prev, allowCustomUserServers: e.target.checked }));
+                markPolicyEdited();
+              }}
               className="mt-1 h-4 w-4 accent-[#4F6BFF]"
             />
           </label>
@@ -585,12 +675,13 @@ export function AdminMcpPanel({ onSaved }: AdminMcpPanelProps) {
               min={0}
               max={25}
               value={config.maxCustomServersPerUser}
-              onChange={(e) =>
+              onChange={(e) => {
                 setConfig((prev) => ({
                   ...prev,
                   maxCustomServersPerUser: Math.max(0, Math.min(25, Number(e.target.value) || 0)),
-                }))
-              }
+                }));
+                markPolicyEdited();
+              }}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-[#252C40] bg-white dark:bg-[#0B0E17] text-xs text-slate-900 dark:text-white tabular-nums"
             />
           </div>
@@ -604,12 +695,13 @@ export function AdminMcpPanel({ onSaved }: AdminMcpPanelProps) {
               min={1}
               max={16}
               value={config.maxToolCallsPerTurn}
-              onChange={(e) =>
+              onChange={(e) => {
                 setConfig((prev) => ({
                   ...prev,
                   maxToolCallsPerTurn: Math.max(1, Math.min(16, Number(e.target.value) || 1)),
-                }))
-              }
+                }));
+                markPolicyEdited();
+              }}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-[#252C40] bg-white dark:bg-[#0B0E17] text-xs text-slate-900 dark:text-white tabular-nums"
             />
           </div>
@@ -622,7 +714,10 @@ export function AdminMcpPanel({ onSaved }: AdminMcpPanelProps) {
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={() => setConfig((prev) => ({ ...prev, allowedPlanSlugs: [] }))}
+              onClick={() => {
+                setConfig((prev) => ({ ...prev, allowedPlanSlugs: [] }));
+                markPolicyEdited();
+              }}
               className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
                 config.allowedPlanSlugs.length === 0
                   ? 'border-[#4F6BFF] bg-[#4F6BFF]/12 text-[#3B5BFF] dark:text-[#8BA1FF]'

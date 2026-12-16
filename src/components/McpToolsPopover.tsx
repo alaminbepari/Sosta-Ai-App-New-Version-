@@ -416,7 +416,7 @@ export function McpToolsPopover({
         }
         title={
           isOnlyWebActive
-            ? 'Web Search & Fetch active (Auto) — click to manage connectors'
+            ? 'Web Search & Fetch active — click to manage connectors'
             : activeCount > 0
             ? `${activeCount} connectors active — click to manage`
             : 'Connect live tools & apps'

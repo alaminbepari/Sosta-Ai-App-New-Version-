@@ -7,6 +7,7 @@ import {
   generateClaudeMotionArtifact,
 } from './claudeMotionArtifactService';
 import { synthesizeMotionTtsClip } from './motionVideoService';
+import { scheduleBackgroundAdminCloudSync } from './cloudPersistence';
 
 export type MotionJobStatus =
   | 'queued'
@@ -190,6 +191,7 @@ function logAutonomousUsage(params: {
       'motion-job-' + crypto.randomUUID(),
       new Date().toISOString()
     );
+    scheduleBackgroundAdminCloudSync(2500);
   } catch (err) {
     console.warn('[MotionJobRunner] Usage log skipped:', err instanceof Error ? err.message : String(err));
   }

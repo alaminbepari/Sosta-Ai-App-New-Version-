@@ -795,7 +795,14 @@ export function UserWorkspace({
   const handleConversationSynced = async (
     conversationId: string,
     newCreditsBalance?: number,
-    newQuotaStatus?: UserQuotaStatus
+    newQuotaStatus?: UserQuotaStatus,
+    usageSummary?: {
+      usageLogId?: string;
+      providerSlug?: string;
+      estimatedCostUsd?: number;
+      latencyMs?: number;
+      mode?: WorkspaceMode;
+    }
   ) => {
     if (!user) return;
     if (typeof newCreditsBalance === 'number' || newQuotaStatus) {
@@ -816,12 +823,16 @@ export function UserWorkspace({
         const lastAssistant = [...res.messages].reverse().find((m) => m.role === 'assistant');
         if (lastAssistant) {
           void saveFirestoreUsageLog(firebaseUid, {
-            id: `log-${lastAssistant.id}`,
+            id: usageSummary?.usageLogId || `log-${lastAssistant.id}`,
             modelId: lastAssistant.modelId || res.conversation.modelId,
-            mode: res.conversation.mode,
+            providerSlug: usageSummary?.providerSlug,
+            mode: usageSummary?.mode || res.conversation.mode,
             inputTokens: lastAssistant.inputTokens || 0,
             outputTokens: lastAssistant.outputTokens || 0,
             creditsCharged: lastAssistant.creditsCharged || 0,
+            estimatedCostUsd: usageSummary?.estimatedCostUsd,
+            latencyMs: usageSummary?.latencyMs,
+            status: 'success',
           }).catch(() => {});
         }
       }

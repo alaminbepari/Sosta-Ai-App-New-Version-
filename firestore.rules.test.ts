@@ -70,6 +70,8 @@ test('Bootstrapped Firestore admin email matches project owner and excludes stal
 test('AppConfig and AdminVault enforce validation helpers and strict admin isolation', () => {
   assert.ok(rulesText.includes('function isValidAppConfigDoc('));
   assert.ok(rulesText.includes('function isValidAdminVaultDoc('));
+  assert.ok(rulesText.includes('function isValidUsageLog('));
+  assert.ok(rulesText.includes("docId == 'usage'"));
   assert.match(rulesText, /match\s+\/adminVault\/\{docId\}\s*\{[\s\S]*?allow\s+get:\s*if\s+isValidId\(docId\)[\s\S]*?isAdmin\(\);/);
   assert.match(rulesText, /match\s+\/adminVault\/\{docId\}\s*\{[\s\S]*?allow\s+list:\s*if\s+false;/);
 });

@@ -424,12 +424,18 @@ export interface McpServerRecord {
   updatedAt: string;
 }
 
+export interface McpBuiltinConnectorState {
+  isEnabled: boolean;
+  allowedPlanSlugs: string[];
+}
+
 export interface McpGlobalConfig {
   enabled: boolean;
   allowCustomUserServers: boolean;
   allowedPlanSlugs: string[];
   maxCustomServersPerUser: number;
   maxToolCallsPerTurn: number;
+  builtinConnectorStates?: Record<string, McpBuiltinConnectorState>;
 }
 
 export interface McpWorkspaceStatus {

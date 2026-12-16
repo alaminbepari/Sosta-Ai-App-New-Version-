@@ -30,17 +30,22 @@ import type {
   AdminCloudSnapshot,
   CloudAdminAccountsPayload,
   CloudAdminSecurityPayload,
+  CloudAdminUsagePayload,
   CloudCatalogPayload,
   CloudMcpServerBackupItem,
   CloudPlatformSettingsPayload,
   CloudRestorePayload,
+  CloudUsageLogBackupItem,
+  CloudUserBackupItem,
 } from '../../shared/cloudBackup';
+import { isOwnerAdminEmail } from '../../shared/billingLogic';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import {
   isBrowserOffline,
   isFirestoreOfflineError,
   normalizeUsageLogMode,
   shouldReportFirestoreError,
+  stripUndefinedDeep,
 } from './firestoreErrorUtils';
 
 const verifiedUserProfileUids = new Set<string>();
@@ -760,10 +765,14 @@ export async function saveFirestoreUsageLog(
   entry: {
     id: string;
     modelId: string;
-    mode: 'chat' | 'writing' | 'coding' | 'file' | 'image' | 'video';
+    providerSlug?: string;
+    mode: 'chat' | 'writing' | 'coding' | 'file' | 'image' | 'video' | 'motion-video';
     inputTokens: number;
     outputTokens: number;
     creditsCharged: number;
+    estimatedCostUsd?: number;
+    latencyMs?: number;
+    status?: 'success' | 'error' | 'aborted';
   }
 ): Promise<void> {
   const safeUid = sanitizeId(uid, 'usr');
@@ -782,6 +791,20 @@ export async function saveFirestoreUsageLog(
     return;
   }
 
+  const cleanProviderSlug = clampString(entry.providerSlug, 80, '');
+  const cleanCost =
+    typeof entry.estimatedCostUsd === 'number' && Number.isFinite(entry.estimatedCostUsd)
+      ? Math.max(0, Math.min(10000, entry.estimatedCostUsd))
+      : undefined;
+  const cleanLatency =
+    typeof entry.latencyMs === 'number' && Number.isFinite(entry.latencyMs)
+      ? Math.max(0, Math.min(600000, Math.round(entry.latencyMs)))
+      : undefined;
+  const cleanStatus =
+    entry.status === 'success' || entry.status === 'error' || entry.status === 'aborted'
+      ? entry.status
+      : undefined;
+
   try {
     // usageLogs is append-only (allow update: if false) — skip if already logged
     const existingSnap = await getDoc(ref);
@@ -793,10 +816,14 @@ export async function saveFirestoreUsageLog(
       id: safeId,
       userId: safeUid,
       modelId: clampString(entry.modelId, 100, 'mdl-or-gpt6-luna'),
+      ...(cleanProviderSlug ? { providerSlug: cleanProviderSlug } : {}),
       mode: normalizeUsageLogMode(entry.mode),
       inputTokens: Math.max(0, Math.min(2000000, Number(entry.inputTokens) || 0)),
       outputTokens: Math.max(0, Math.min(2000000, Number(entry.outputTokens) || 0)),
       creditsCharged: Math.max(0, Math.min(1000000, Number(entry.creditsCharged) || 0)),
+      ...(cleanCost !== undefined ? { estimatedCostUsd: cleanCost } : {}),
+      ...(cleanLatency !== undefined ? { latencyMs: cleanLatency } : {}),
+      ...(cleanStatus ? { status: cleanStatus } : {}),
       createdAt: serverTimestamp(),
     });
     pendingOnlineRetries.delete(path);
@@ -978,27 +1005,6 @@ export async function saveFirestorePaymentConfig(params: {
   }
 }
 
-function stripUndefinedDeep<T>(value: T): T {
-  if (value === null || value === undefined) {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value
-      .filter((item) => item !== undefined)
-      .map((item) => stripUndefinedDeep(item)) as unknown as T;
-  }
-  if (typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (v !== undefined) {
-        out[k] = stripUndefinedDeep(v);
-      }
-    }
-    return out as T;
-  }
-  return value;
-}
-
 function clampMapKeys<T extends Record<string, unknown>>(obj: T | undefined | null, maxKeys: number): T {
   if (!obj || typeof obj !== 'object') return {} as T;
   const entries = Object.entries(obj).slice(0, maxKeys);
@@ -1124,13 +1130,28 @@ function sanitizePaymentsForFirestore(
   });
 }
 
+function buildUsageLogFingerprint(
+  email: string,
+  modelId: string,
+  credits: number,
+  inputTokens: number,
+  createdAtIso: string
+): string {
+  const ms = Date.parse(createdAtIso);
+  const bucket10s = Number.isFinite(ms) ? Math.floor(ms / 10000) : 0;
+  return `${email.trim().toLowerCase()}|${modelId}|${Math.round(credits)}|${Math.round(inputTokens)}|${bucket10s}`;
+}
+
 export async function loadAllCloudAdminBackups(): Promise<
   CloudRestorePayload & { hasAnyCloudData: boolean }
 > {
   if (isBrowserOffline()) {
     return { hasAnyCloudData: false };
   }
-  const hasVerifiedAdminAuth = Boolean(auth.currentUser?.emailVerified);
+  const currentUser = auth.currentUser;
+  const hasVerifiedAdminAuth = Boolean(
+    currentUser?.emailVerified && (await hasFirestoreAdminPermission(currentUser))
+  );
 
   const safeGet = async (col: string, id: string) => {
     try {
@@ -1141,23 +1162,43 @@ export async function loadAllCloudAdminBackups(): Promise<
     }
   };
 
-  const [settingsData, catalogData, paymentsData, securityData, mcpData, accountsData] =
-    await Promise.all([
-      safeGet('appConfig', 'settings'),
-      safeGet('appConfig', 'catalog'),
-      safeGet('appConfig', 'payments'),
-      hasVerifiedAdminAuth ? safeGet('adminVault', 'security') : Promise.resolve(null),
-      hasVerifiedAdminAuth ? safeGet('adminVault', 'mcpServers') : Promise.resolve(null),
-      hasVerifiedAdminAuth ? safeGet('adminVault', 'accounts') : Promise.resolve(null),
-    ]);
+  const [
+    settingsData,
+    catalogData,
+    paymentsData,
+    securityData,
+    mcpData,
+    accountsData,
+    usageData,
+  ] = await Promise.all([
+    safeGet('appConfig', 'settings'),
+    safeGet('appConfig', 'catalog'),
+    safeGet('appConfig', 'payments'),
+    hasVerifiedAdminAuth ? safeGet('adminVault', 'security') : Promise.resolve(null),
+    hasVerifiedAdminAuth ? safeGet('adminVault', 'mcpServers') : Promise.resolve(null),
+    hasVerifiedAdminAuth ? safeGet('adminVault', 'accounts') : Promise.resolve(null),
+    hasVerifiedAdminAuth ? safeGet('adminVault', 'usage') : Promise.resolve(null),
+  ]);
 
-  const rawDocs = [settingsData, catalogData, paymentsData, securityData, mcpData, accountsData].filter(
-    Boolean
-  ) as Array<Record<string, unknown>>;
-
-  if (rawDocs.length === 0) {
-    return { hasAnyCloudData: false };
+  let firestoreUsersDocs: Array<{ id: string; data: Record<string, unknown> }> = [];
+  if (hasVerifiedAdminAuth) {
+    try {
+      const usersSnap = await getDocs(query(collection(db, 'users'), limit(500)));
+      firestoreUsersDocs = usersSnap.docs.map((d) => ({ id: d.id, data: d.data() }));
+    } catch {
+      firestoreUsersDocs = [];
+    }
   }
+
+  const rawDocs = [
+    settingsData,
+    catalogData,
+    paymentsData,
+    securityData,
+    mcpData,
+    accountsData,
+    usageData,
+  ].filter(Boolean) as Array<Record<string, unknown>>;
 
   const timestamps = rawDocs
     .map((d) => (d.updatedAt ? timestampToIso(d.updatedAt) : null))
@@ -1166,7 +1207,7 @@ export async function loadAllCloudAdminBackups(): Promise<
   const cloudUpdatedAt = timestamps.length > 0 ? timestamps[timestamps.length - 1] : null;
 
   const payload: CloudRestorePayload & { hasAnyCloudData: boolean } = {
-    hasAnyCloudData: true,
+    hasAnyCloudData: false,
     cloudUpdatedAt,
   };
 
@@ -1239,15 +1280,210 @@ export async function loadAllCloudAdminBackups(): Promise<
     payload.mcpServers = mcpData.servers as CloudMcpServerBackupItem[];
   }
 
-  if (accountsData) {
+  const deletedUserEmails = Array.isArray(accountsData?.deletedUserEmails)
+    ? accountsData.deletedUserEmails
+        .filter((e): e is string => typeof e === 'string' && e.trim().length > 0)
+        .map((e) => e.trim().toLowerCase())
+    : [];
+  const deletedSet = new Set(deletedUserEmails.filter((e) => !isOwnerAdminEmail(e)));
+
+  const mergedUsers: CloudUserBackupItem[] = Array.isArray(accountsData?.users)
+    ? ([...accountsData.users] as CloudUserBackupItem[])
+    : [];
+  const knownUserEmails = new Set(
+    mergedUsers.map((u) => String(u.email || '').trim().toLowerCase()).filter(Boolean)
+  );
+  const defaultFreeCredits =
+    typeof settingsData?.defaultFreeCredits === 'number' &&
+    Number.isFinite(settingsData.defaultFreeCredits)
+      ? Math.max(0, Math.round(settingsData.defaultFreeCredits))
+      : 150000;
+  const uidToEmail = new Map<string, string>();
+
+  for (const userDoc of firestoreUsersDocs) {
+    const d = userDoc.data;
+    const rawEmail = typeof d.email === 'string' ? d.email.trim().toLowerCase() : '';
+    const uid = sanitizeId(String(d.uid || userDoc.id), 'usr');
+    if (!rawEmail) continue;
+    uidToEmail.set(uid, rawEmail);
+    if (deletedSet.has(rawEmail) || knownUserEmails.has(rawEmail)) {
+      continue;
+    }
+    knownUserEmails.add(rawEmail);
+    const createdAt = timestampToIso(d.createdAt);
+    const updatedAt = timestampToIso(d.updatedAt);
+    const renewsAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
+    mergedUsers.push({
+      id: `usr-fb-${uid}`.slice(0, 80),
+      email: rawEmail,
+      name: clampString(
+        typeof d.displayName === 'string' ? d.displayName : rawEmail.split('@')[0],
+        100,
+        'SostaAI User'
+      ),
+      role: isOwnerAdminEmail(rawEmail) ? 'admin' : 'user',
+      status: 'active',
+      creditsBalance:
+        typeof d.creditsBalance === 'number' && Number.isFinite(d.creditsBalance)
+          ? Math.max(0, Math.round(d.creditsBalance))
+          : defaultFreeCredits,
+      planId: typeof d.planId === 'string' && d.planId ? d.planId : 'plan-free',
+      billingCycle: d.billingCycle === 'yearly' ? 'yearly' : 'monthly',
+      cycleRenewsAt: renewsAt,
+      defaultModelId:
+        typeof d.defaultModelId === 'string' && d.defaultModelId
+          ? d.defaultModelId
+          : 'mdl-or-gpt6-luna',
+      phone: null,
+      totpEnabled: false,
+      hasPassword: false,
+      createdAt,
+      updatedAt,
+      profileOnly: true,
+    });
+  }
+
+  if (accountsData || mergedUsers.length > 0) {
     payload.accounts = {
-      users: Array.isArray(accountsData.users) ? accountsData.users : [],
-      subscriptions: Array.isArray(accountsData.subscriptions) ? accountsData.subscriptions : [],
-      payments: Array.isArray(accountsData.payments) ? accountsData.payments : [],
+      users: mergedUsers,
+      subscriptions: Array.isArray(accountsData?.subscriptions) ? accountsData.subscriptions : [],
+      payments: Array.isArray(accountsData?.payments) ? accountsData.payments : [],
+      ...(deletedUserEmails.length > 0 ? { deletedUserEmails } : {}),
     } as Partial<CloudAdminAccountsPayload>;
   }
 
+  const vaultUsageLogs: CloudUsageLogBackupItem[] = Array.isArray(usageData?.usageLogs)
+    ? ([...usageData.usageLogs] as CloudUsageLogBackupItem[])
+    : [];
+  const seenLogIds = new Set(vaultUsageLogs.map((l) => l.id).filter(Boolean));
+  const seenFingerprints = new Set(
+    vaultUsageLogs.map((l) =>
+      buildUsageLogFingerprint(
+        l.userEmail || '',
+        l.modelId,
+        Number(l.creditsUsed) || 0,
+        Number(l.inputTokens) || 0,
+        l.createdAt || ''
+      )
+    )
+  );
+
+  // Also scan per-user Firestore /users/{uid}/usageLogs to capture any Gmail-user activity
+  // logged directly from the browser before the last admin cloud sync.
+  if (hasVerifiedAdminAuth && firestoreUsersDocs.length > 0) {
+    const recentUserDocs = [...firestoreUsersDocs]
+      .sort((a, b) => timestampToIso(b.data.updatedAt).localeCompare(timestampToIso(a.data.updatedAt)))
+      .slice(0, 60);
+    for (let i = 0; i < recentUserDocs.length; i += 8) {
+      const batch = recentUserDocs.slice(i, i + 8);
+      const batchResults = await Promise.allSettled(
+        batch.map(async (uDoc) => {
+          const uid = sanitizeId(String(uDoc.data.uid || uDoc.id), 'usr');
+          const email = uidToEmail.get(uid) || '';
+          if (!email || deletedSet.has(email)) return [] as CloudUsageLogBackupItem[];
+          const logsSnap = await getDocs(
+            query(collection(db, 'users', uid, 'usageLogs'), limit(100))
+          );
+          return logsSnap.docs.map((lDoc) => {
+            const d = lDoc.data();
+            const createdAt = timestampToIso(d.createdAt);
+            const id = String(d.id || lDoc.id);
+            const modelId = String(d.modelId || 'mdl-or-gpt6-luna');
+            const inputTokens = Math.max(0, Number(d.inputTokens) || 0);
+            const outputTokens = Math.max(0, Number(d.outputTokens) || 0);
+            const creditsUsed = Math.max(0, Number(d.creditsCharged) || 0);
+            const estimatedCostUsd =
+              typeof d.estimatedCostUsd === 'number' && Number.isFinite(d.estimatedCostUsd)
+                ? Math.max(0, d.estimatedCostUsd)
+                : 0;
+            const latencyMs =
+              typeof d.latencyMs === 'number' && Number.isFinite(d.latencyMs)
+                ? Math.max(0, Math.round(d.latencyMs))
+                : 0;
+            const status: 'success' | 'error' | 'aborted' =
+              d.status === 'error' || d.status === 'aborted' ? d.status : 'success';
+            return {
+              id,
+              userId: `usr-fb-${uid}`.slice(0, 80),
+              userEmail: email,
+              conversationId: null,
+              modelId,
+              providerSlug:
+                typeof d.providerSlug === 'string' && d.providerSlug.trim()
+                  ? d.providerSlug.trim().slice(0, 80)
+                  : 'unknown',
+              mode: typeof d.mode === 'string' ? d.mode : 'chat',
+              inputTokens,
+              outputTokens,
+              creditsUsed,
+              estimatedCostUsd,
+              latencyMs,
+              status,
+              errorMessage: null,
+              quotaWeight: 1,
+              isTrio: false,
+              createdAt,
+            } satisfies CloudUsageLogBackupItem;
+          });
+        })
+      );
+
+      for (const res of batchResults) {
+        if (res.status !== 'fulfilled') continue;
+        for (const item of res.value) {
+          const fp = buildUsageLogFingerprint(
+            item.userEmail || '',
+            item.modelId,
+            item.creditsUsed,
+            item.inputTokens,
+            item.createdAt
+          );
+          if (seenLogIds.has(item.id) || seenFingerprints.has(fp)) {
+            continue;
+          }
+          seenLogIds.add(item.id);
+          seenFingerprints.add(fp);
+          vaultUsageLogs.push(item);
+        }
+      }
+    }
+  }
+
+  const creditTransactions = Array.isArray(usageData?.creditTransactions)
+    ? usageData.creditTransactions
+    : [];
+  const usageRollups = Array.isArray(usageData?.usageRollups) ? usageData.usageRollups : [];
+
+  if (
+    usageData ||
+    vaultUsageLogs.length > 0 ||
+    creditTransactions.length > 0 ||
+    usageRollups.length > 0
+  ) {
+    payload.usage = {
+      usageLogs: vaultUsageLogs.slice(0, 800),
+      creditTransactions: creditTransactions.slice(0, 500),
+      usageRollups: usageRollups.slice(0, 300),
+    } as Partial<CloudAdminUsagePayload>;
+  }
+
+  payload.hasAnyCloudData =
+    rawDocs.length > 0 ||
+    Boolean(payload.accounts?.users && payload.accounts.users.length > 0) ||
+    Boolean(payload.usage?.usageLogs && payload.usage.usageLogs.length > 0);
+
   return payload;
+}
+
+async function hasFirestoreAdminPermission(currentUser: FirebaseUser): Promise<boolean> {
+  if (!currentUser.emailVerified) return false;
+  if (isOwnerAdminEmail(currentUser.email)) return true;
+  try {
+    const adminSnap = await getDoc(doc(db, 'admins', currentUser.uid));
+    return adminSnap.exists();
+  } catch {
+    return false;
+  }
 }
 
 export async function ensureFirestoreAdminRecord(): Promise<boolean> {
@@ -1258,6 +1494,7 @@ export async function ensureFirestoreAdminRecord(): Promise<boolean> {
     const adminRef = doc(db, 'admins', currentUser.uid);
     const existingSnap = await getDoc(adminRef);
     if (existingSnap.exists()) return true;
+    if (!isOwnerAdminEmail(currentUser.email)) return false;
     await setDoc(adminRef, {
       uid: currentUser.uid,
       email: clampString(currentUser.email.trim().toLowerCase(), 254, 'admin@sostaai.com'),
@@ -1288,6 +1525,16 @@ export async function saveFullCloudAdminBackups(
       savedCount: 0,
       failedDocs: ['unauthenticated'],
       errorMessage: 'Google Admin session not connected. Connect Google Cloud Sync to save permanently.',
+    };
+  }
+
+  const isAuthorizedAdmin = await hasFirestoreAdminPermission(currentUser);
+  if (!isAuthorizedAdmin) {
+    return {
+      ok: false,
+      savedCount: 0,
+      failedDocs: ['unauthorized'],
+      errorMessage: `Google account ${currentUser.email || 'signed in'} is not an authorized owner admin. Switch to your owner Google account to sync cloud settings.`,
     };
   }
 
@@ -1353,10 +1600,52 @@ export async function saveFullCloudAdminBackups(
         users: (snapshot.accounts?.users || []).slice(0, 500),
         subscriptions: (snapshot.accounts?.subscriptions || []).slice(0, 500),
         payments: (snapshot.accounts?.payments || []).slice(0, 500),
+        deletedUserEmails: (snapshot.accounts?.deletedUserEmails || []).slice(0, 200),
         updatedBy: effectiveUpdatedBy,
         updatedAt: serverTimestamp(),
       }),
     },
+    (() => {
+      let usageLogs = (snapshot.usage?.usageLogs || []).slice(0, 800).map((u) => ({
+        ...u,
+        errorMessage: u.errorMessage ? u.errorMessage.slice(0, 200) : null,
+      }));
+      let creditTransactions = (snapshot.usage?.creditTransactions || []).slice(0, 500).map((t) => ({
+        ...t,
+        description: t.description.slice(0, 200),
+      }));
+      const usageRollups = (snapshot.usage?.usageRollups || []).slice(0, 300);
+
+      // Keep adminVault/usage comfortably below Firestore's 1 MiB document size cap
+      for (const factor of [1, 0.7, 0.45, 0.25]) {
+        const logsSlice = factor === 1 ? usageLogs : usageLogs.slice(0, Math.floor(usageLogs.length * factor));
+        const txSlice = factor === 1 ? creditTransactions : creditTransactions.slice(0, Math.floor(creditTransactions.length * factor));
+        const approxBytes = JSON.stringify({
+          usageLogs: logsSlice,
+          creditTransactions: txSlice,
+          usageRollups,
+        }).length;
+        if (approxBytes <= 650_000 || factor === 0.25) {
+          usageLogs = logsSlice;
+          creditTransactions = txSlice;
+          break;
+        }
+      }
+
+      return {
+        key: 'adminVault/usage',
+        col: 'adminVault',
+        id: 'usage',
+        data: stripUndefinedDeep({
+          docType: 'usage',
+          usageLogs,
+          creditTransactions,
+          usageRollups,
+          updatedBy: effectiveUpdatedBy,
+          updatedAt: serverTimestamp(),
+        }),
+      };
+    })(),
   ];
 
   const results = await Promise.allSettled(
@@ -1429,6 +1718,12 @@ export async function reconcileAdminCloudState(params: {
       errorMessage: 'Connect your Google Admin account to enable Firestore cloud sync.',
     };
   }
+  if (!(await hasFirestoreAdminPermission(auth.currentUser))) {
+    return {
+      action: 'error',
+      errorMessage: `Google account ${auth.currentUser.email || 'signed in'} is not an authorized owner admin. Switch to your owner Google account to sync cloud settings.`,
+    };
+  }
   if (inflightCloudReconcile) {
     return inflightCloudReconcile;
   }
@@ -1485,11 +1780,41 @@ export async function reconcileAdminCloudState(params: {
         ? Date.parse(cloudBackup.cloudUpdatedAt)
         : Number.NaN;
 
+      const localEmails = new Set(
+        (localSnapshot.accounts?.users || []).map((u) => String(u.email || '').trim().toLowerCase())
+      );
+      const localDeletedEmails = new Set(
+        (localSnapshot.accounts?.deletedUserEmails || []).map((e) => e.trim().toLowerCase())
+      );
+      const localLogIds = new Set((localSnapshot.usage?.usageLogs || []).map((l) => l.id));
+      const localTxIds = new Set((localSnapshot.usage?.creditTransactions || []).map((t) => t.id));
+      const localRollupKeys = new Set(
+        (localSnapshot.usage?.usageRollups || []).map(
+          (r) => `${r.day}|${r.modelId}|${r.providerSlug}|${r.mode}`
+        )
+      );
+
+      const hasMissingCloudAccountsOrUsage =
+        (cloudBackup.accounts?.users || []).some((u) => {
+          const em = String(u.email || '').trim().toLowerCase();
+          return em && !localEmails.has(em) && (!localDeletedEmails.has(em) || isOwnerAdminEmail(em));
+        }) ||
+        (cloudBackup.usage?.usageLogs || []).some((l) => l.id && !localLogIds.has(l.id)) ||
+        (cloudBackup.usage?.creditTransactions || []).some((t) => t.id && !localTxIds.has(t.id)) ||
+        (cloudBackup.usage?.usageRollups || []).some(
+          (r) => !localRollupKeys.has(`${r.day}|${r.modelId}|${r.providerSlug}|${r.mode}`)
+        );
+
       // Also detect if server only had public appConfig restored at startup while adminVault
-      // (security / mcpServers / accounts) has not been hydrated yet.
+      // (security / mcpServers / accounts / usage) or newly signed-in Firestore users/usage have not been hydrated yet.
       const needsVaultHydration =
         !localSnapshot.hasLocalAdminChanges ||
+        hasMissingCloudAccountsOrUsage ||
         (Number.isFinite(cloudMs) && Number.isFinite(localMs) && cloudMs > localMs + 1500);
+
+      let workingSnapshot = localSnapshot;
+      let mergedFromCloud = false;
+      let restoredSections: string[] = [];
 
       if (needsVaultHydration) {
         const restoreRes = await params.restoreSnapshot({
@@ -1497,45 +1822,64 @@ export async function reconcileAdminCloudState(params: {
           force: false,
         });
         if (restoreRes.restored) {
-          const missingVaultAfterRestore =
-            !cloudBackup.security || !cloudBackup.mcpServers || !cloudBackup.accounts;
-          if (missingVaultAfterRestore) {
-            await saveFullCloudAdminBackups(restoreRes.snapshot, params.updatedBy);
-          }
-          return {
-            action: 'restored',
-            sections: restoreRes.sections,
-            snapshot: restoreRes.snapshot,
-            cloudUpdatedAt: cloudBackup.cloudUpdatedAt ?? new Date().toISOString(),
-          };
+          workingSnapshot = restoreRes.snapshot;
+          mergedFromCloud = true;
+          restoredSections = restoreRes.sections;
         }
       }
 
+      const cloudEmailsSet = new Set(
+        (cloudBackup.accounts?.users || []).map((u) => String(u.email || '').trim().toLowerCase())
+      );
+      const cloudLogIdsSet = new Set((cloudBackup.usage?.usageLogs || []).map((l) => l.id));
+      const hasLocalOnlyUsersOrUsage =
+        (workingSnapshot.accounts?.users || []).some(
+          (u) => !cloudEmailsSet.has(String(u.email || '').trim().toLowerCase())
+        ) ||
+        (workingSnapshot.usage?.usageLogs || []).some((l) => !cloudLogIdsSet.has(l.id));
+
       const missingVaultInCloud =
-        !cloudBackup.security || !cloudBackup.mcpServers || !cloudBackup.accounts;
-      if (
+        !cloudBackup.security ||
+        !cloudBackup.mcpServers ||
+        !cloudBackup.accounts ||
+        !cloudBackup.usage;
+
+      const shouldPushToCloud =
         missingVaultInCloud ||
-        (Number.isFinite(localMs) && (!Number.isFinite(cloudMs) || localMs > cloudMs + 1000))
-      ) {
-        const pushRes = await saveFullCloudAdminBackups(localSnapshot, params.updatedBy);
+        hasLocalOnlyUsersOrUsage ||
+        (Number.isFinite(localMs) && (!Number.isFinite(cloudMs) || localMs > cloudMs + 1000));
+
+      if (shouldPushToCloud) {
+        const pushRes = await saveFullCloudAdminBackups(workingSnapshot, params.updatedBy);
         if (!pushRes.ok) {
           return {
-            action: 'error',
-            snapshot: localSnapshot,
+            action: mergedFromCloud ? 'restored' : 'error',
+            ...(mergedFromCloud ? { sections: restoredSections } : {}),
+            snapshot: workingSnapshot,
             failedDocs: pushRes.failedDocs,
             errorMessage: pushRes.errorMessage,
           };
         }
         return {
-          action: 'backed_up',
-          snapshot: localSnapshot,
+          action: mergedFromCloud ? 'restored' : 'backed_up',
+          ...(mergedFromCloud ? { sections: restoredSections } : {}),
+          snapshot: workingSnapshot,
           cloudUpdatedAt: new Date().toISOString(),
+        };
+      }
+
+      if (mergedFromCloud) {
+        return {
+          action: 'restored',
+          sections: restoredSections,
+          snapshot: workingSnapshot,
+          cloudUpdatedAt: cloudBackup.cloudUpdatedAt ?? new Date().toISOString(),
         };
       }
 
       return {
         action: 'in_sync',
-        snapshot: localSnapshot,
+        snapshot: workingSnapshot,
         cloudUpdatedAt: cloudBackup.cloudUpdatedAt ?? null,
       };
     } catch (err) {

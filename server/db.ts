@@ -233,6 +233,20 @@ export function initDatabase(): void {
     );
     CREATE INDEX IF NOT EXISTS idx_usage_logs_user_date ON usage_logs(user_id, created_at DESC);
 
+    CREATE TABLE IF NOT EXISTS archived_usage_rollups (
+      day TEXT NOT NULL,
+      model_id TEXT NOT NULL,
+      provider_slug TEXT NOT NULL,
+      mode TEXT NOT NULL DEFAULT 'chat',
+      requests INTEGER NOT NULL DEFAULT 0,
+      input_tokens INTEGER NOT NULL DEFAULT 0,
+      output_tokens INTEGER NOT NULL DEFAULT 0,
+      credits_used INTEGER NOT NULL DEFAULT 0,
+      estimated_cost_usd REAL NOT NULL DEFAULT 0,
+      latency_ms_sum INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (day, model_id, provider_slug, mode)
+    );
+
     CREATE TABLE IF NOT EXISTS credit_transactions (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -3644,4 +3658,56 @@ export function loadDecryptedMcpServersByIds(params: {
 
   return result;
 }
+
+export function getDeletedUserEmails(): string[] {
+  const row = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'deletedUserEmailsJson' LIMIT 1")
+    .get() as { value?: string } | undefined;
+  if (!row?.value) return [];
+  try {
+    const parsed = JSON.parse(row.value);
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(
+      new Set(
+        parsed
+          .map((item) => String(item || '').trim().toLowerCase())
+          .filter((email) => email.includes('@') && email.length <= 254)
+      )
+    ).slice(0, 200);
+  } catch {
+    return [];
+  }
+}
+
+export function saveDeletedUserEmails(emails: string[]): void {
+  const normalized = Array.from(
+    new Set(
+      emails
+        .map((item) => String(item || '').trim().toLowerCase())
+        .filter((email) => email.includes('@') && email.length <= 254)
+    )
+  ).slice(0, 200);
+  db.prepare(
+    `INSERT INTO system_settings (key, value, updated_at)
+     VALUES ('deletedUserEmailsJson', ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+  ).run(JSON.stringify(normalized), new Date().toISOString());
+}
+
+export function recordDeletedUserEmail(email: string): void {
+  const clean = String(email || '').trim().toLowerCase();
+  if (!clean.includes('@')) return;
+  const current = getDeletedUserEmails().filter((item) => item !== clean);
+  current.unshift(clean);
+  saveDeletedUserEmails(current.slice(0, 200));
+}
+
+export function removeDeletedUserEmail(email: string): void {
+  const clean = String(email || '').trim().toLowerCase();
+  if (!clean.includes('@')) return;
+  const current = getDeletedUserEmails();
+  if (!current.includes(clean)) return;
+  saveDeletedUserEmails(current.filter((item) => item !== clean));
+}
+
 

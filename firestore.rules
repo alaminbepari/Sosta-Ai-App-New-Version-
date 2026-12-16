@@ -136,7 +136,7 @@ service cloud.firestore {
       ) || (
         docId == 'accounts'
         && data.keys().hasAll(['docType', 'users', 'subscriptions', 'payments', 'updatedAt'])
-        && data.keys().hasOnly(['docType', 'users', 'subscriptions', 'payments', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['docType', 'users', 'subscriptions', 'payments', 'deletedUserEmails', 'updatedBy', 'updatedAt'])
         && data.docType == 'accounts'
         && data.users is list && data.users.size() <= 500
         && (data.users.size() == 0 || data.users[0] is map)
@@ -144,6 +144,18 @@ service cloud.firestore {
         && (data.subscriptions.size() == 0 || data.subscriptions[0] is map)
         && data.payments is list && data.payments.size() <= 500
         && (data.payments.size() == 0 || data.payments[0] is map)
+        && (!('deletedUserEmails' in data) || (data.deletedUserEmails is list && data.deletedUserEmails.size() <= 200 && (data.deletedUserEmails.size() == 0 || data.deletedUserEmails[0] is string)))
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 254))
+      ) || (
+        docId == 'usage'
+        && data.keys().hasAll(['docType', 'usageLogs', 'creditTransactions', 'updatedAt'])
+        && data.keys().hasOnly(['docType', 'usageLogs', 'creditTransactions', 'usageRollups', 'updatedBy', 'updatedAt'])
+        && data.docType == 'usage'
+        && data.usageLogs is list && data.usageLogs.size() <= 800
+        && (data.usageLogs.size() == 0 || data.usageLogs[0] is map)
+        && data.creditTransactions is list && data.creditTransactions.size() <= 500
+        && (data.creditTransactions.size() == 0 || data.creditTransactions[0] is map)
+        && (!('usageRollups' in data) || (data.usageRollups is list && data.usageRollups.size() <= 300 && (data.usageRollups.size() == 0 || data.usageRollups[0] is map)))
         && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 254))
       );
     }
@@ -197,7 +209,7 @@ service cloud.firestore {
     }
 
     match /adminVault/{docId} {
-      allow get: if isValidId(docId) && docId in ['security', 'mcpServers', 'accounts'] && isAdmin();
+      allow get: if isValidId(docId) && docId in ['security', 'mcpServers', 'accounts', 'usage'] && isAdmin();
       allow list: if false;
       allow create: if isValidId(docId)
         && isValidAdminVaultDoc(docId, incoming())
@@ -209,7 +221,8 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'docType', 'adminPortalPath', 'adminGoogleOnly', 'servers',
-          'users', 'subscriptions', 'payments', 'updatedBy', 'updatedAt'
+          'users', 'subscriptions', 'payments', 'deletedUserEmails',
+          'usageLogs', 'creditTransactions', 'usageRollups', 'updatedBy', 'updatedAt'
         ]);
       allow delete: if false;
     }
@@ -369,14 +382,31 @@ service cloud.firestore {
     }
 
     match /users/{userId}/usageLogs/{logId} {
+      function isValidUsageLog(data) {
+        return data.keys().hasAll([
+            'id', 'userId', 'modelId', 'mode', 'inputTokens', 'outputTokens', 'creditsCharged', 'createdAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'userId', 'modelId', 'providerSlug', 'mode', 'inputTokens', 'outputTokens',
+            'creditsCharged', 'estimatedCostUsd', 'latencyMs', 'status', 'createdAt'
+          ])
+          && data.id == logId && data.userId == userId
+          && data.modelId is string && data.modelId.size() >= 1 && data.modelId.size() <= 100
+          && (!('providerSlug' in data) || (data.providerSlug is string && data.providerSlug.size() <= 80))
+          && data.mode in ['chat', 'writing', 'coding', 'file', 'image', 'video', 'motion-video']
+          && data.inputTokens is number && data.inputTokens >= 0 && data.inputTokens <= 2000000
+          && data.outputTokens is number && data.outputTokens >= 0 && data.outputTokens <= 2000000
+          && data.creditsCharged is number && data.creditsCharged >= 0 && data.creditsCharged <= 1000000
+          && (!('estimatedCostUsd' in data) || (data.estimatedCostUsd is number && data.estimatedCostUsd >= 0 && data.estimatedCostUsd <= 10000))
+          && (!('latencyMs' in data) || (data.latencyMs is number && data.latencyMs >= 0 && data.latencyMs <= 600000))
+          && (!('status' in data) || data.status in ['success', 'error', 'aborted']);
+      }
+
       allow get: if isValidId(logId) && ((request.auth != null && request.auth.uid == userId) || isAdmin());
-      allow list: if isVerifiedOwner(userId) && resource.data.userId == request.auth.uid;
+      allow list: if isVerifiedOwner(userId) && resource.data.userId == request.auth.uid || isAdmin();
       allow create: if isVerifiedOwner(userId)
         && isValidId(logId)
-        && request.resource.data.keys().hasOnly([
-          'id', 'userId', 'modelId', 'mode', 'inputTokens', 'outputTokens', 'creditsCharged', 'createdAt'
-        ])
-        && request.resource.data.id == logId && request.resource.data.userId == userId
+        && isValidUsageLog(request.resource.data)
         && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if false;

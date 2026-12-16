@@ -140,6 +140,8 @@ export interface CloudUserBackupItem {
   hasPassword: boolean;
   createdAt: string;
   updatedAt: string;
+  /** True when synthesized solely from Firestore /users/{uid} profile (no authoritative billing/role fields). */
+  profileOnly?: boolean;
 }
 
 export interface CloudSubscriptionBackupItem {
@@ -175,6 +177,58 @@ export interface CloudAdminAccountsPayload {
   users: CloudUserBackupItem[];
   subscriptions: CloudSubscriptionBackupItem[];
   payments: CloudPaymentBackupItem[];
+  deletedUserEmails?: string[];
+}
+
+export interface CloudUsageLogBackupItem {
+  id: string;
+  userId: string;
+  userEmail?: string;
+  conversationId: string | null;
+  modelId: string;
+  providerSlug: string;
+  mode: string;
+  inputTokens: number;
+  outputTokens: number;
+  creditsUsed: number;
+  estimatedCostUsd: number;
+  latencyMs: number;
+  status: 'success' | 'error' | 'aborted';
+  errorMessage: string | null;
+  quotaWeight: number;
+  isTrio: boolean;
+  createdAt: string;
+}
+
+export interface CloudUsageRollupItem {
+  day: string;
+  modelId: string;
+  providerSlug: string;
+  mode: string;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  creditsUsed: number;
+  estimatedCostUsd: number;
+  latencyMsSum: number;
+}
+
+export interface CloudCreditTransactionBackupItem {
+  id: string;
+  userId: string;
+  userEmail?: string;
+  amount: number;
+  balanceAfter: number;
+  type: 'usage' | 'cycle_reset' | 'admin_adjustment' | 'plan_upgrade' | 'refund';
+  description: string;
+  idempotencyKey: string | null;
+  createdAt: string;
+}
+
+export interface CloudAdminUsagePayload {
+  usageLogs: CloudUsageLogBackupItem[];
+  creditTransactions: CloudCreditTransactionBackupItem[];
+  usageRollups?: CloudUsageRollupItem[];
 }
 
 export interface AdminCloudSnapshot {
@@ -190,6 +244,7 @@ export interface AdminCloudSnapshot {
   security: CloudAdminSecurityPayload;
   mcpServers: CloudMcpServerBackupItem[];
   accounts: CloudAdminAccountsPayload;
+  usage: CloudAdminUsagePayload;
 }
 
 export interface CloudRestorePayload {
@@ -204,4 +259,6 @@ export interface CloudRestorePayload {
   security?: Partial<CloudAdminSecurityPayload> | null;
   mcpServers?: CloudMcpServerBackupItem[] | null;
   accounts?: Partial<CloudAdminAccountsPayload> | null;
+  usage?: Partial<CloudAdminUsagePayload> | null;
 }
+

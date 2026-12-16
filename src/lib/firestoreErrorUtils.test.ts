@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { serverTimestamp } from 'firebase/firestore';
 import {
   classifyFirestoreConfigProbeStatus,
   isBrowserOffline,
@@ -7,6 +8,7 @@ import {
   isFirestorePermissionError,
   normalizeUsageLogMode,
   shouldReportFirestoreError,
+  stripUndefinedDeep,
 } from './firestoreErrorUtils.ts';
 
 test('isFirestoreOfflineError detects client-offline and unavailable errors', () => {
@@ -95,4 +97,20 @@ test('classifyFirestoreConfigProbeStatus distinguishes valid, misconfigured, and
   assert.equal(classifyFirestoreConfigProbeStatus(503), 'transient');
   assert.equal(classifyFirestoreConfigProbeStatus(429), 'transient');
   assert.equal(classifyFirestoreConfigProbeStatus(0), 'transient');
+});
+
+test('stripUndefinedDeep removes undefined keys while preserving Firestore FieldValue instances like serverTimestamp()', () => {
+  const ts = serverTimestamp();
+  const payload = stripUndefinedDeep({
+    siteName: 'SostaAI',
+    optional: undefined,
+    nested: { a: 1, b: undefined, arr: [1, undefined, { x: 'ok', y: undefined }] },
+    updatedAt: ts,
+  });
+
+  assert.equal(payload.siteName, 'SostaAI');
+  assert.equal('optional' in payload, false);
+  assert.deepEqual(payload.nested, { a: 1, arr: [1, { x: 'ok' }] });
+  assert.equal(payload.updatedAt, ts);
+  assert.equal(Object.getPrototypeOf(payload.updatedAt), Object.getPrototypeOf(ts));
 });

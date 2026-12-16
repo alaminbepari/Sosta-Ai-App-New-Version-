@@ -41,12 +41,11 @@ test('encryptMcpSecret and decryptMcpSecret round-trip cleanly without storing p
   assert.equal(decryptMcpSecret(encrypted), token);
 });
 
-test('DEFAULT_AUTO_MCP_IDS includes Web Search and Context7 Live Docs by default, while Free plan defaults OFF', () => {
-  assert.ok(DEFAULT_AUTO_MCP_IDS.includes('mcp-builtin-web'));
-  assert.ok(DEFAULT_AUTO_MCP_IDS.includes('mcp-builtin-context7'));
+test('DEFAULT_AUTO_MCP_IDS and getDefaultMcpIdsForPlan default OFF across all plans', () => {
+  assert.deepEqual(DEFAULT_AUTO_MCP_IDS, []);
   assert.deepEqual(getDefaultMcpIdsForPlan('free'), []);
-  assert.deepEqual(getDefaultMcpIdsForPlan('starter'), ['mcp-builtin-web', 'mcp-builtin-context7']);
-  assert.deepEqual(getDefaultMcpIdsForPlan('pro'), ['mcp-builtin-web', 'mcp-builtin-context7']);
+  assert.deepEqual(getDefaultMcpIdsForPlan('starter'), []);
+  assert.deepEqual(getDefaultMcpIdsForPlan('pro'), []);
 });
 
 test('buildDynamicMcpToolBindings namespaces built-in and remote MCP tools without collisions and sanitizes schemas', () => {

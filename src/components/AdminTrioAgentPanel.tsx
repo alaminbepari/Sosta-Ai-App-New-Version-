@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Cpu,
@@ -40,7 +40,7 @@ type TrioPickerTarget =
   | { kind: 'plan'; plan: SubscriptionPlanRecord; stage: CodingAgentStageId };
 
 interface AdminTrioAgentPanelProps {
-  onSaved?: (message: string) => void;
+  onSaved?: (message: string, opts?: { silent?: boolean }) => void;
 }
 
 const STAGE_META: Record<
@@ -104,10 +104,38 @@ export function AdminTrioAgentPanel({ onSaved }: AdminTrioAgentPanelProps) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [localSuccess, setLocalSuccess] = useState<string | null>(null);
+  const [editSeq, setEditSeq] = useState(0);
+
+  const latestPayloadRef = useRef<{
+    config: TrioAgentConfig;
+    visualBrowserConfig: VisualBrowserConfig;
+    plans: SubscriptionPlanRecord[];
+  }>({
+    config,
+    visualBrowserConfig,
+    plans,
+  });
+  latestPayloadRef.current = { config, visualBrowserConfig, plans };
+  const latestEditSeqRef = useRef(0);
+  const hasPendingAutoSaveRef = useRef(false);
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onSavedRef = useRef(onSaved);
+  onSavedRef.current = onSaved;
+
+  const markEdited = useCallback(() => {
+    hasPendingAutoSaveRef.current = true;
+    latestEditSeqRef.current += 1;
+    setEditSeq(latestEditSeqRef.current);
+  }, []);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    hasPendingAutoSaveRef.current = false;
     try {
       const res = await api.adminGetTrioAgent();
       setModels(res.models);
@@ -143,6 +171,92 @@ export function AdminTrioAgentPanel({ onSaved }: AdminTrioAgentPanelProps) {
     void loadData();
   }, [loadData]);
 
+  const persistSnapshot = useCallback(
+    async (
+      snapshot: {
+        config: TrioAgentConfig;
+        visualBrowserConfig: VisualBrowserConfig;
+        plans: SubscriptionPlanRecord[];
+      },
+      opts?: { auto?: boolean; unmounting?: boolean }
+    ) => {
+      const targetSeq = latestEditSeqRef.current;
+      if (!opts?.unmounting) {
+        setSaving(true);
+        setError(null);
+        if (!opts?.auto) setLocalSuccess(null);
+      }
+      try {
+        const res = await api.adminSaveTrioAgent({
+          ...snapshot.config,
+          visualBrowserConfig: snapshot.visualBrowserConfig,
+        });
+        if (latestEditSeqRef.current === targetSeq) {
+          hasPendingAutoSaveRef.current = false;
+        }
+        const msg = opts?.auto
+          ? 'Trio Agent & Visual Browser changes auto-saved.'
+          : 'Trio Agent & Visual Browser configuration saved and applied live.';
+        if (!opts?.unmounting) {
+          if (latestEditSeqRef.current === targetSeq) {
+            const hydratedPolicies: Record<string, TrioPlanPolicy> = { ...res.config.planPolicies };
+            for (const plan of snapshot.plans) {
+              if (!hydratedPolicies[plan.id]) {
+                hydratedPolicies[plan.id] = resolvePlanTrioPolicy(res.config, plan);
+              }
+            }
+            setConfig({ ...res.config, planPolicies: hydratedPolicies });
+            if (res.visualBrowserConfig) {
+              setVisualBrowserConfig(normalizeVisualBrowserConfig(res.visualBrowserConfig));
+            }
+          }
+          setLocalSuccess(msg);
+          window.setTimeout(() => setLocalSuccess(null), 2500);
+        }
+        onSavedRef.current?.(msg, { silent: Boolean(opts?.auto) });
+      } catch (err) {
+        if (!opts?.unmounting) {
+          setError(err instanceof Error ? err.message : 'Failed to save Trio Agent configuration.');
+        }
+      } finally {
+        if (!opts?.unmounting) {
+          setSaving(false);
+        }
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (editSeq === 0 || !hasPendingAutoSaveRef.current) return;
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+    }
+    autoSaveTimerRef.current = setTimeout(() => {
+      autoSaveTimerRef.current = null;
+      void persistSnapshot(latestPayloadRef.current, { auto: true });
+    }, 320);
+    return () => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+    };
+  }, [editSeq, persistSnapshot]);
+
+  useEffect(() => {
+    return () => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      if (hasPendingAutoSaveRef.current) {
+        hasPendingAutoSaveRef.current = false;
+        void persistSnapshot(latestPayloadRef.current, { auto: true, unmounting: true });
+      }
+    };
+  }, [persistSnapshot]);
+
   const updateSlot = (
     stage: CodingAgentStageId,
     patch: Partial<TrioAgentConfig['slots'][CodingAgentStageId]>
@@ -157,6 +271,7 @@ export function AdminTrioAgentPanel({ onSaved }: AdminTrioAgentPanelProps) {
         },
       },
     }));
+    markEdited();
   };
 
   const getPlanPolicy = (plan: SubscriptionPlanRecord): TrioPlanPolicy =>
@@ -176,36 +291,15 @@ export function AdminTrioAgentPanel({ onSaved }: AdminTrioAgentPanelProps) {
         },
       };
     });
+    markEdited();
   };
 
   const handleSave = async () => {
-    setSaving(true);
-    setError(null);
-    setLocalSuccess(null);
-    try {
-      const res = await api.adminSaveTrioAgent({
-        ...config,
-        visualBrowserConfig,
-      });
-      const hydratedPolicies: Record<string, TrioPlanPolicy> = { ...res.config.planPolicies };
-      for (const plan of plans) {
-        if (!hydratedPolicies[plan.id]) {
-          hydratedPolicies[plan.id] = resolvePlanTrioPolicy(res.config, plan);
-        }
-      }
-      setConfig({ ...res.config, planPolicies: hydratedPolicies });
-      if (res.visualBrowserConfig) {
-        setVisualBrowserConfig(normalizeVisualBrowserConfig(res.visualBrowserConfig));
-      }
-      const msg = 'Trio Agent & Visual Browser configuration saved and applied live.';
-      setLocalSuccess(msg);
-      onSaved?.(msg);
-      window.setTimeout(() => setLocalSuccess(null), 3500);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save Trio Agent configuration.');
-    } finally {
-      setSaving(false);
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
     }
+    await persistSnapshot(latestPayloadRef.current, { auto: false });
   };
 
   const handleResetDefaults = () => {
@@ -226,6 +320,7 @@ export function AdminTrioAgentPanel({ onSaved }: AdminTrioAgentPanelProps) {
       ...DEFAULT_VISUAL_BROWSER_CONFIG,
       allowedPlanSlugs: [...DEFAULT_VISUAL_BROWSER_CONFIG.allowedPlanSlugs],
     });
+    markEdited();
   };
 
   const resolveDefaultSlotModelName = (stage: CodingAgentStageId): string => {
@@ -336,7 +431,10 @@ export function AdminTrioAgentPanel({ onSaved }: AdminTrioAgentPanelProps) {
                 type="checkbox"
                 data-testid="trio-global-enabled-toggle"
                 checked={config.enabled}
-                onChange={(e) => setConfig((prev) => ({ ...prev, enabled: e.target.checked }))}
+                onChange={(e) => {
+                  setConfig((prev) => ({ ...prev, enabled: e.target.checked }));
+                  markEdited();
+                }}
                 className="w-4 h-4 rounded accent-[#4F6BFF]"
               />
               <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
@@ -349,7 +447,10 @@ export function AdminTrioAgentPanel({ onSaved }: AdminTrioAgentPanelProps) {
                 type="checkbox"
                 data-testid="trio-allow-guests-toggle"
                 checked={config.allowGuests}
-                onChange={(e) => setConfig((prev) => ({ ...prev, allowGuests: e.target.checked }))}
+                onChange={(e) => {
+                  setConfig((prev) => ({ ...prev, allowGuests: e.target.checked }));
+                  markEdited();
+                }}
                 className="w-4 h-4 rounded accent-[#4F6BFF]"
               />
               <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -367,7 +468,10 @@ export function AdminTrioAgentPanel({ onSaved }: AdminTrioAgentPanelProps) {
                 key={opt.id}
                 type="button"
                 data-testid={`trio-activation-${opt.id}`}
-                onClick={() => setConfig((prev) => ({ ...prev, activationMode: opt.id }))}
+                onClick={() => {
+                  setConfig((prev) => ({ ...prev, activationMode: opt.id }));
+                  markEdited();
+                }}
                 className={`text-left rounded-xl border p-4 transition-colors ${
                   selected
                     ? 'border-[#4F6BFF] bg-[#4F6BFF]/[0.06] dark:bg-[#4F6BFF]/10'
@@ -633,9 +737,10 @@ export function AdminTrioAgentPanel({ onSaved }: AdminTrioAgentPanelProps) {
                 type="checkbox"
                 data-testid="visual-browser-enabled-toggle"
                 checked={visualBrowserConfig.enabled}
-                onChange={(e) =>
-                  setVisualBrowserConfig((prev) => ({ ...prev, enabled: e.target.checked }))
-                }
+                onChange={(e) => {
+                  setVisualBrowserConfig((prev) => ({ ...prev, enabled: e.target.checked }));
+                  markEdited();
+                }}
                 className="w-4 h-4 rounded accent-[#4F6BFF]"
               />
               <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
@@ -648,9 +753,10 @@ export function AdminTrioAgentPanel({ onSaved }: AdminTrioAgentPanelProps) {
                 type="checkbox"
                 data-testid="visual-browser-guests-toggle"
                 checked={visualBrowserConfig.allowGuests}
-                onChange={(e) =>
-                  setVisualBrowserConfig((prev) => ({ ...prev, allowGuests: e.target.checked }))
-                }
+                onChange={(e) => {
+                  setVisualBrowserConfig((prev) => ({ ...prev, allowGuests: e.target.checked }));
+                  markEdited();
+                }}
                 className="w-4 h-4 rounded accent-[#4F6BFF]"
               />
               <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -663,12 +769,13 @@ export function AdminTrioAgentPanel({ onSaved }: AdminTrioAgentPanelProps) {
               <select
                 data-testid="visual-browser-max-checks"
                 value={visualBrowserConfig.maxChecksPerTurn}
-                onChange={(e) =>
+                onChange={(e) => {
                   setVisualBrowserConfig((prev) => ({
                     ...prev,
                     maxChecksPerTurn: Number(e.target.value) || 4,
-                  }))
-                }
+                  }));
+                  markEdited();
+                }}
                 className="rounded-lg border border-slate-200 dark:border-[#242B3E] bg-white dark:bg-[#0D1018] px-2 py-1 text-xs font-medium text-slate-900 dark:text-white"
               >
                 {[1, 2, 3, 4, 5, 6, 8].map((n) => (
@@ -688,12 +795,13 @@ export function AdminTrioAgentPanel({ onSaved }: AdminTrioAgentPanelProps) {
             </span>
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
                 setVisualBrowserConfig((prev) => ({
                   ...prev,
                   allowedPlanSlugs: [...DEFAULT_VISUAL_BROWSER_CONFIG.allowedPlanSlugs],
-                }))
-              }
+                }));
+                markEdited();
+              }}
               className="text-[11px] font-medium text-[#4F6BFF] hover:underline"
             >
               Reset to Default (Pro+ only)
@@ -743,6 +851,7 @@ export function AdminTrioAgentPanel({ onSaved }: AdminTrioAgentPanelProps) {
                             next.length === 0 ? [VISUAL_BROWSER_NO_PLANS_SENTINEL] : next,
                         };
                       });
+                      markEdited();
                     }}
                     className="w-3.5 h-3.5 rounded accent-[#4F6BFF]"
                   />

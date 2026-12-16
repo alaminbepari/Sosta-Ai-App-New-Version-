@@ -136,7 +136,14 @@ interface ChatInterfaceProps {
   onConversationSynced: (
     conversationId: string,
     newCreditsBalance?: number,
-    quotaStatus?: UserQuotaStatus
+    quotaStatus?: UserQuotaStatus,
+    usageSummary?: {
+      usageLogId?: string;
+      providerSlug?: string;
+      estimatedCostUsd?: number;
+      latencyMs?: number;
+      mode?: WorkspaceMode;
+    }
   ) => void;
   onToggleSaveConversation: (conversation: Conversation) => void;
   onOpenUpgrade: () => void;
@@ -1249,7 +1256,6 @@ export function ChatInterface({
           mode: mode === 'writing' || mode === 'coding' ? mode : 'chat',
           agentMode: mode === 'coding' || mode === 'chat' ? codingAgentMode : 'single',
           agentEnabled: mode === 'coding' ? true : undefined,
-          webSearchEnabled: true,
           reasoningEffort,
           isVoiceMode: opts.isVoiceMode,
           history: opts.regenerate ? historySnapshot.slice(0, -1) : historySnapshot,
@@ -1522,7 +1528,6 @@ export function ChatInterface({
           mode,
           agentMode: mode === 'coding' || mode === 'chat' ? codingAgentMode : 'single',
           agentEnabled: mode === 'coding' ? true : undefined,
-          webSearchEnabled: true,
           reasoningEffort,
           mcpServerIds:
             !isGuest &&
@@ -1657,7 +1662,14 @@ export function ChatInterface({
             onConversationSynced(
               summary.conversationId,
               summary.creditsBalance,
-              summary.quotaStatus
+              summary.quotaStatus,
+              {
+                usageLogId: summary.usageLogId,
+                providerSlug: summary.providerSlug,
+                estimatedCostUsd: summary.estimatedCostUsd,
+                latencyMs: summary.latencyMs,
+                mode,
+              }
             );
             notifyVoiceReply(accumulated);
           },

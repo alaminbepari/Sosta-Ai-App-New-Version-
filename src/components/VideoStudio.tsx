@@ -29,7 +29,11 @@ import type { AIModelRecord, MediaGalleryItem, UserProfile } from '../../shared/
 import type { UserQuotaStatus } from '../../shared/quotaPolicy';
 import { api } from '../lib/api';
 import { auth } from '../lib/firebase';
-import { deleteFirestoreVideoRecord, saveFirestoreVideoRecord } from '../lib/firestoreSync';
+import {
+  deleteFirestoreVideoRecord,
+  saveFirestoreUsageLog,
+  saveFirestoreVideoRecord,
+} from '../lib/firestoreSync';
 import { modalBackdropVariants, modalDialogVariants } from '../lib/motionConfig';
 import {
   VIDEO_CAMERA_PRESETS,
@@ -459,6 +463,18 @@ export function VideoStudio({
           resolution,
           interactionId: res.interactionId,
           creditsUsed: res.creditsUsed,
+        }).catch(() => {});
+        void saveFirestoreUsageLog(auth.currentUser.uid, {
+          id: res.usageLogId || `usg-${itemId}`,
+          modelId: activeModel.id,
+          providerSlug: res.providerSlug,
+          mode: 'video',
+          inputTokens: res.inputTokens || Math.max(1, Math.ceil(finalPrompt.length / 4)),
+          outputTokens: 0,
+          creditsCharged: res.creditsUsed,
+          estimatedCostUsd: res.estimatedCostUsd,
+          latencyMs: res.latencyMs,
+          status: 'success',
         }).catch(() => {});
       }
 

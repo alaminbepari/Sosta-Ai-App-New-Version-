@@ -147,7 +147,7 @@
       "properties": {
         "docType": {
           "type": "string",
-          "enum": ["security", "mcpServers", "accounts"]
+          "enum": ["security", "mcpServers", "accounts", "usage"]
         },
         "adminPortalPath": {
           "type": "string",
@@ -167,6 +167,18 @@
           "type": "array"
         },
         "payments": {
+          "type": "array"
+        },
+        "deletedUserEmails": {
+          "type": "array"
+        },
+        "usageLogs": {
+          "type": "array"
+        },
+        "creditTransactions": {
+          "type": "array"
+        },
+        "usageRollups": {
           "type": "array"
         },
         "updatedBy": {
@@ -444,9 +456,13 @@
           "minLength": 1,
           "maxLength": 100
         },
+        "providerSlug": {
+          "type": "string",
+          "maxLength": 80
+        },
         "mode": {
           "type": "string",
-          "enum": ["chat", "writing", "coding", "file", "image", "video"]
+          "enum": ["chat", "writing", "coding", "file", "image", "video", "motion-video"]
         },
         "inputTokens": {
           "type": "number"
@@ -456,6 +472,16 @@
         },
         "creditsCharged": {
           "type": "number"
+        },
+        "estimatedCostUsd": {
+          "type": "number"
+        },
+        "latencyMs": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["success", "error", "aborted"]
         },
         "createdAt": {
           "type": "string",

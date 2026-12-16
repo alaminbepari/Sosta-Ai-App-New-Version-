@@ -18,6 +18,7 @@ import {
   logAdminActivity,
   mapMcpServerRow,
   markLocalAdminModified,
+  recordDeletedUserEmail,
   saveAutomatedGatewayConfig,
   saveFileStudioConfig,
   saveManualPaymentConfig,
@@ -116,7 +117,16 @@ import {
   validateBdMobileNumber,
 } from '../../shared/manualPaymentLogic';
 import type { CloudRestorePayload } from '../../shared/cloudBackup';
-import { exportAdminCloudSnapshot, restoreFromCloudSnapshot } from '../cloudPersistence';
+import {
+  exportAdminCloudSnapshot,
+  restoreFromCloudSnapshot,
+  syncAdminSnapshotToFirestoreRest,
+} from '../cloudPersistence';
+import {
+  getAdminFirebaseToken,
+  setAdminFirebaseToken,
+  verifyFirebaseIdToken,
+} from '../firebaseVerify';
 
 export const adminRouter = Router();
 adminRouter.use((_req, res, next) => {
@@ -126,22 +136,73 @@ adminRouter.use((_req, res, next) => {
   next();
 });
 adminRouter.use(requireAdmin);
-adminRouter.use((req, res, next) => {
+adminRouter.use(async (req, res, next) => {
+  const headerFbToken = req.get('x-firebase-id-token')?.trim();
+  if (headerFbToken && headerFbToken.length >= 20 && headerFbToken.length <= 8192 && req.authUser?.role === 'admin') {
+    try {
+      const decoded = await verifyFirebaseIdToken(headerFbToken);
+      const tokenEmail = (decoded.email || '').trim().toLowerCase();
+      const authEmail = (req.authUser.email || '').trim().toLowerCase();
+      if (decoded.email_verified && tokenEmail && (isOwnerAdminEmail(tokenEmail) || tokenEmail === authEmail)) {
+        setAdminFirebaseToken({
+          idToken: headerFbToken,
+          decoded,
+          userId: req.authUser.id,
+          sessionTokenHash: req.sessionTokenHash,
+        });
+      }
+    } catch {
+      // Ignore expired or invalid Firebase header token so valid admin session continues normally
+    }
+  }
+
   const method = req.method.toUpperCase();
   const isMutation = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
   const reqPath = req.path || '';
   const isReadOnlyOrRestoreAction =
     reqPath === '/cloud-restore' ||
+    reqPath === '/cloud-token' ||
     reqPath.endsWith('/test') ||
     reqPath.endsWith('/probe') ||
     reqPath.endsWith('/discover') ||
     reqPath.endsWith('/preview');
+
   if (isMutation && !isReadOnlyOrRestoreAction) {
-    res.on('finish', () => {
+    const origJson = res.json.bind(res);
+    res.json = ((body: unknown) => {
+      if (res.headersSent) {
+        return origJson(body);
+      }
       if (res.statusCode >= 200 && res.statusCode < 400) {
         markLocalAdminModified();
+        const cachedFb = getAdminFirebaseToken({
+          sessionTokenHash: req.sessionTokenHash,
+          userId: req.authUser?.id,
+        });
+        if (cachedFb) {
+          void syncAdminSnapshotToFirestoreRest({
+            firebaseIdToken: cachedFb.idToken,
+            updatedBy: cachedFb.email || req.authUser?.email,
+            timeoutMs: 3800,
+          })
+            .then((syncRes) => {
+              if (!res.headersSent) {
+                res.setHeader('X-Cloud-Synced', syncRes.ok ? '1' : '0');
+                origJson(body);
+              }
+            })
+            .catch(() => {
+              if (!res.headersSent) {
+                res.setHeader('X-Cloud-Synced', '0');
+                origJson(body);
+              }
+            });
+          return res;
+        }
+        res.setHeader('X-Cloud-Synced', '0');
       }
-    });
+      return origJson(body);
+    }) as typeof res.json;
   }
   next();
 });
@@ -165,12 +226,22 @@ adminRouter.get('/overview', (_req, res) => {
 
   const usageStats = db
     .prepare(
-      `SELECT COUNT(*) as total_requests,
+      `SELECT COALESCE(SUM(requests), 0) as total_requests,
               COALESCE(SUM(input_tokens), 0) as total_input_tokens,
               COALESCE(SUM(output_tokens), 0) as total_output_tokens,
               COALESCE(SUM(credits_used), 0) as total_credits_used,
               COALESCE(SUM(estimated_cost_usd), 0) as total_provider_cost_usd
-       FROM usage_logs`
+       FROM (
+         SELECT COUNT(*) as requests,
+                COALESCE(SUM(input_tokens), 0) as input_tokens,
+                COALESCE(SUM(output_tokens), 0) as output_tokens,
+                COALESCE(SUM(credits_used), 0) as credits_used,
+                COALESCE(SUM(estimated_cost_usd), 0) as estimated_cost_usd
+         FROM usage_logs
+         UNION ALL
+         SELECT requests, input_tokens, output_tokens, credits_used, estimated_cost_usd
+         FROM archived_usage_rollups
+       )`
     )
     .get() as {
     total_requests: number;
@@ -192,13 +263,28 @@ adminRouter.get('/overview', (_req, res) => {
     .prepare(
       `SELECT day, requests, credits, tokens, cost_usd
        FROM (
-         SELECT substr(created_at, 1, 10) as day,
-                COUNT(*) as requests,
+         SELECT day,
+                COALESCE(SUM(requests), 0) as requests,
                 COALESCE(SUM(credits_used), 0) as credits,
-                COALESCE(SUM(input_tokens + output_tokens), 0) as tokens,
+                COALESCE(SUM(tokens), 0) as tokens,
                 COALESCE(SUM(estimated_cost_usd), 0) as cost_usd
-         FROM usage_logs
-         GROUP BY substr(created_at, 1, 10)
+         FROM (
+           SELECT substr(created_at, 1, 10) as day,
+                  COUNT(*) as requests,
+                  COALESCE(SUM(credits_used), 0) as credits_used,
+                  COALESCE(SUM(input_tokens + output_tokens), 0) as tokens,
+                  COALESCE(SUM(estimated_cost_usd), 0) as estimated_cost_usd
+           FROM usage_logs
+           GROUP BY substr(created_at, 1, 10)
+           UNION ALL
+           SELECT day,
+                  requests,
+                  credits_used,
+                  (input_tokens + output_tokens) as tokens,
+                  estimated_cost_usd
+           FROM archived_usage_rollups
+         ) combined_daily
+         GROUP BY day
          ORDER BY day DESC
          LIMIT 30
        ) recent
@@ -208,20 +294,51 @@ adminRouter.get('/overview', (_req, res) => {
 
   const rawModelBreakdown = db
     .prepare(
-      `SELECT u.model_id,
-              COALESCE(m.display_name, u.model_id) as model_name,
-              u.provider_slug,
+      `SELECT agg.model_id,
+              COALESCE(m.display_name, agg.model_id) as model_name,
+              agg.provider_slug,
               p.name as provider_name,
-              COUNT(*) as requests,
-              COALESCE(SUM(u.input_tokens + u.output_tokens), 0) as tokens,
-              COALESCE(SUM(u.credits_used), 0) as credits,
-              COALESCE(SUM(u.estimated_cost_usd), 0) as cost_usd,
-              COALESCE(AVG(u.latency_ms), 0) as avg_latency_ms
-       FROM usage_logs u
-       LEFT JOIN ai_models m ON m.id = u.model_id
-       LEFT JOIN ai_providers p ON p.slug = u.provider_slug
-       GROUP BY u.model_id, u.provider_slug
-       ORDER BY requests DESC, cost_usd DESC`
+              agg.requests,
+              agg.tokens,
+              agg.credits,
+              agg.cost_usd,
+              agg.avg_latency_ms
+       FROM (
+         SELECT model_id,
+                provider_slug,
+                COALESCE(SUM(requests), 0) as requests,
+                COALESCE(SUM(tokens), 0) as tokens,
+                COALESCE(SUM(credits_used), 0) as credits,
+                COALESCE(SUM(estimated_cost_usd), 0) as cost_usd,
+                CASE WHEN COALESCE(SUM(requests), 0) > 0
+                  THEN CAST(COALESCE(SUM(latency_sum), 0) AS REAL) / SUM(requests)
+                  ELSE 0
+                END as avg_latency_ms
+         FROM (
+           SELECT model_id,
+                  provider_slug,
+                  COUNT(*) as requests,
+                  COALESCE(SUM(input_tokens + output_tokens), 0) as tokens,
+                  COALESCE(SUM(credits_used), 0) as credits_used,
+                  COALESCE(SUM(estimated_cost_usd), 0) as estimated_cost_usd,
+                  COALESCE(SUM(latency_ms), 0) as latency_sum
+           FROM usage_logs
+           GROUP BY model_id, provider_slug
+           UNION ALL
+           SELECT model_id,
+                  provider_slug,
+                  requests,
+                  (input_tokens + output_tokens) as tokens,
+                  credits_used,
+                  estimated_cost_usd,
+                  latency_ms_sum as latency_sum
+           FROM archived_usage_rollups
+         ) combined_models
+         GROUP BY model_id, provider_slug
+       ) agg
+       LEFT JOIN ai_models m ON m.id = agg.model_id
+       LEFT JOIN ai_providers p ON p.slug = agg.provider_slug
+       ORDER BY agg.requests DESC, agg.cost_usd DESC`
     )
     .all() as Array<{
     model_id: string;
@@ -242,17 +359,45 @@ adminRouter.get('/overview', (_req, res) => {
 
   const rawProviderBreakdown = db
     .prepare(
-      `SELECT u.provider_slug,
+      `SELECT agg.provider_slug,
               p.name as provider_name,
-              COUNT(*) as requests,
-              COALESCE(SUM(u.input_tokens + u.output_tokens), 0) as tokens,
-              COALESCE(SUM(u.credits_used), 0) as credits,
-              COALESCE(SUM(u.estimated_cost_usd), 0) as cost_usd,
-              COALESCE(AVG(u.latency_ms), 0) as avg_latency_ms
-       FROM usage_logs u
-       LEFT JOIN ai_providers p ON p.slug = u.provider_slug
-       GROUP BY u.provider_slug
-       ORDER BY cost_usd DESC, requests DESC`
+              agg.requests,
+              agg.tokens,
+              agg.credits,
+              agg.cost_usd,
+              agg.avg_latency_ms
+       FROM (
+         SELECT provider_slug,
+                COALESCE(SUM(requests), 0) as requests,
+                COALESCE(SUM(tokens), 0) as tokens,
+                COALESCE(SUM(credits_used), 0) as credits,
+                COALESCE(SUM(estimated_cost_usd), 0) as cost_usd,
+                CASE WHEN COALESCE(SUM(requests), 0) > 0
+                  THEN CAST(COALESCE(SUM(latency_sum), 0) AS REAL) / SUM(requests)
+                  ELSE 0
+                END as avg_latency_ms
+         FROM (
+           SELECT provider_slug,
+                  COUNT(*) as requests,
+                  COALESCE(SUM(input_tokens + output_tokens), 0) as tokens,
+                  COALESCE(SUM(credits_used), 0) as credits_used,
+                  COALESCE(SUM(estimated_cost_usd), 0) as estimated_cost_usd,
+                  COALESCE(SUM(latency_ms), 0) as latency_sum
+           FROM usage_logs
+           GROUP BY provider_slug
+           UNION ALL
+           SELECT provider_slug,
+                  requests,
+                  (input_tokens + output_tokens) as tokens,
+                  credits_used,
+                  estimated_cost_usd,
+                  latency_ms_sum as latency_sum
+           FROM archived_usage_rollups
+         ) combined_providers
+         GROUP BY provider_slug
+       ) agg
+       LEFT JOIN ai_providers p ON p.slug = agg.provider_slug
+       ORDER BY agg.cost_usd DESC, agg.requests DESC`
     )
     .all() as Array<{
     provider_slug: string;
@@ -524,6 +669,7 @@ adminRouter.delete('/users/:id', (req, res) => {
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(target.id);
     db.prepare('DELETE FROM users WHERE id = ?').run(target.id);
   })();
+  recordDeletedUserEmail(target.email);
 
   logAdminActivity({
     adminUserId: req.authUser!.id,
@@ -3309,6 +3455,15 @@ const cloudRestorePayloadSchema = z.object({
       users: z.array(z.record(z.string(), z.unknown())).max(500).optional(),
       subscriptions: z.array(z.record(z.string(), z.unknown())).max(500).optional(),
       payments: z.array(z.record(z.string(), z.unknown())).max(500).optional(),
+      deletedUserEmails: z.array(z.string().max(254)).max(200).optional(),
+    })
+    .nullable()
+    .optional(),
+  usage: z
+    .object({
+      usageLogs: z.array(z.record(z.string(), z.unknown())).max(800).optional(),
+      creditTransactions: z.array(z.record(z.string(), z.unknown())).max(500).optional(),
+      usageRollups: z.array(z.record(z.string(), z.unknown())).max(300).optional(),
     })
     .nullable()
     .optional(),
@@ -3316,6 +3471,50 @@ const cloudRestorePayloadSchema = z.object({
 
 adminRouter.get('/cloud-snapshot', (_req, res) => {
   res.json(exportAdminCloudSnapshot());
+});
+
+const cloudTokenSchema = z.object({
+  idToken: z.string().min(20).max(8192),
+});
+
+adminRouter.post('/cloud-token', async (req, res) => {
+  const parsed = cloudTokenSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'A valid Firebase ID token is required.' });
+    return;
+  }
+  try {
+    const decoded = await verifyFirebaseIdToken(parsed.data.idToken);
+    const tokenEmail = (decoded.email || '').trim().toLowerCase();
+    const authEmail = (req.authUser?.email || '').trim().toLowerCase();
+    if (!decoded.email_verified || !tokenEmail) {
+      res.status(403).json({ error: 'Verified Google account email required for Cloud Sync.' });
+      return;
+    }
+    if (!isOwnerAdminEmail(tokenEmail) && tokenEmail !== authEmail) {
+      res.status(403).json({ error: 'Google account does not match authorized administrator.' });
+      return;
+    }
+    setAdminFirebaseToken({
+      idToken: parsed.data.idToken,
+      decoded,
+      userId: req.authUser?.id,
+      sessionTokenHash: req.sessionTokenHash,
+    });
+    const stored = getAdminFirebaseToken({
+      sessionTokenHash: req.sessionTokenHash,
+      userId: req.authUser?.id,
+    });
+    res.json({
+      ok: true,
+      email: tokenEmail,
+      expiresAtMs: stored?.expiresAtMs ?? decoded.exp * 1000,
+    });
+  } catch (err) {
+    res.status(401).json({
+      error: err instanceof Error ? err.message : 'Unable to verify Firebase ID token.',
+    });
+  }
 });
 
 adminRouter.post('/cloud-restore', (req, res) => {

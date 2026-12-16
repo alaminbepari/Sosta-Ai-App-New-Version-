@@ -30,7 +30,7 @@ import type { AIModelRecord } from '../../shared/types';
 import { api } from '../lib/api';
 
 interface AdminMotionVideoPanelProps {
-  onSaved?: (message: string) => void;
+  onSaved?: (message: string, opts?: { silent?: boolean }) => void;
 }
 
 interface PlanSummary {
@@ -440,10 +440,30 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
     ok: boolean;
     message: string;
   } | null>(null);
+  const [editSeq, setEditSeq] = useState(0);
+
+  const latestConfigRef = useRef<MotionVideoAdminConfig>(config);
+  latestConfigRef.current = config;
+  const latestEditSeqRef = useRef(0);
+  const hasPendingAutoSaveRef = useRef(false);
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onSavedRef = useRef(onSaved);
+  onSavedRef.current = onSaved;
+
+  const markEdited = useCallback(() => {
+    hasPendingAutoSaveRef.current = true;
+    latestEditSeqRef.current += 1;
+    setEditSeq(latestEditSeqRef.current);
+  }, []);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    hasPendingAutoSaveRef.current = false;
     try {
       const data = await api.adminGetMotionVideo();
       setConfig({
@@ -569,6 +589,7 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
         },
       };
     });
+    markEdited();
   };
 
   const resetPackageToGlobalDefault = (slug: string) => {
@@ -580,6 +601,7 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
         planModelIds: nextMap,
       };
     });
+    markEdited();
   };
 
   const toggleUserVisibleModel = (modelId: string) => {
@@ -613,29 +635,90 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
     []
   );
 
-  const handleSave = async () => {
-    setSaving(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const payload: MotionVideoAdminConfig = {
-        ...config,
-        storyboardModelId: config.renderCodeModelId,
-      };
-      const res = await api.adminUpdateMotionVideo(payload);
-      setConfig(res.config);
-      if (res.voiceProvidersReady) {
-        setVoiceProvidersReady(res.voiceProvidersReady);
+  const persistSnapshot = useCallback(
+    async (
+      snapshot: MotionVideoAdminConfig,
+      opts?: { auto?: boolean; unmounting?: boolean }
+    ) => {
+      const targetSeq = latestEditSeqRef.current;
+      if (!opts?.unmounting) {
+        setSaving(true);
+        setError(null);
+        if (!opts?.auto) setNotice(null);
       }
-      setResolved(res.resolved);
-      const msg = 'Motion Video Duo AI & Voice Model settings saved.';
-      setNotice(msg);
-      onSaved?.(msg);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save Motion Video settings.');
-    } finally {
-      setSaving(false);
+      try {
+        const payload: MotionVideoAdminConfig = {
+          ...snapshot,
+          storyboardModelId: snapshot.renderCodeModelId,
+        };
+        const res = await api.adminUpdateMotionVideo(payload);
+        if (latestEditSeqRef.current === targetSeq) {
+          hasPendingAutoSaveRef.current = false;
+        }
+        const msg = opts?.auto
+          ? 'Motion Video settings auto-saved.'
+          : 'Motion Video Duo AI & Voice Model settings saved.';
+        if (!opts?.unmounting) {
+          if (latestEditSeqRef.current === targetSeq) {
+            setConfig(res.config);
+          }
+          if (res.voiceProvidersReady) {
+            setVoiceProvidersReady(res.voiceProvidersReady);
+          }
+          setResolved(res.resolved);
+          setNotice(msg);
+          window.setTimeout(() => setNotice(null), 2500);
+        }
+        onSavedRef.current?.(msg, { silent: Boolean(opts?.auto) });
+      } catch (err) {
+        if (!opts?.unmounting) {
+          setError(err instanceof Error ? err.message : 'Failed to save Motion Video settings.');
+        }
+      } finally {
+        if (!opts?.unmounting) {
+          setSaving(false);
+        }
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (editSeq === 0 || !hasPendingAutoSaveRef.current) return;
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
     }
+    autoSaveTimerRef.current = setTimeout(() => {
+      autoSaveTimerRef.current = null;
+      void persistSnapshot(latestConfigRef.current, { auto: true });
+    }, 320);
+    return () => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+    };
+  }, [editSeq, persistSnapshot]);
+
+  useEffect(() => {
+    return () => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      if (hasPendingAutoSaveRef.current) {
+        hasPendingAutoSaveRef.current = false;
+        void persistSnapshot(latestConfigRef.current, { auto: true, unmounting: true });
+      }
+    };
+  }, [persistSnapshot]);
+
+  const handleSave = async () => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    await persistSnapshot(latestConfigRef.current, { auto: false });
   };
 
   const handleTestVoice = async () => {
@@ -696,11 +779,12 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
       voiceProvider: 'auto',
       fallbackToAutoIfUnavailable: true,
     }));
+    markEdited();
 
     setNotice(
       `Recommended Duo selected: Story -> ${bestGpt?.displayName || 'Auto (GPT)'}, Animation -> ${
         bestClaude?.displayName || 'Auto (Claude)'
-      }. Click Save Changes to apply.`
+      }.`
     );
   };
 
@@ -720,6 +804,7 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
         allowedPlanSlugs: next.length === 0 ? [MOTION_NO_PLANS_SENTINEL] : next,
       };
     });
+    markEdited();
   };
 
   if (loading) {
@@ -818,7 +903,10 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
             type="button"
             role="switch"
             aria-checked={config.enabled}
-            onClick={() => setConfig((prev) => ({ ...prev, enabled: !prev.enabled }))}
+            onClick={() => {
+              setConfig((prev) => ({ ...prev, enabled: !prev.enabled }));
+              markEdited();
+            }}
             className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
               config.enabled ? 'bg-[#4F6BFF]' : 'bg-slate-300 dark:bg-slate-700'
             }`}
@@ -846,7 +934,10 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
             value={config.scriptModelId}
             models={sortedModels}
             icon={<FileText className="w-3.5 h-3.5 text-[#4F6BFF]" />}
-            onChange={(modelId) => setConfig((prev) => ({ ...prev, scriptModelId: modelId }))}
+            onChange={(modelId) => {
+              setConfig((prev) => ({ ...prev, scriptModelId: modelId }));
+              markEdited();
+            }}
           />
 
           <SearchableModelDropdown
@@ -862,13 +953,14 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
             value={config.renderCodeModelId}
             models={sortedModels}
             icon={<Sparkles className="w-3.5 h-3.5 text-[#4F6BFF]" />}
-            onChange={(modelId) =>
+            onChange={(modelId) => {
               setConfig((prev) => ({
                 ...prev,
                 renderCodeModelId: modelId,
                 storyboardModelId: modelId,
-              }))
-            }
+              }));
+              markEdited();
+            }}
           />
         </div>
 
@@ -886,12 +978,13 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
             type="button"
             role="switch"
             aria-checked={config.fallbackToAutoIfUnavailable}
-            onClick={() =>
+            onClick={() => {
               setConfig((prev) => ({
                 ...prev,
                 fallbackToAutoIfUnavailable: !prev.fallbackToAutoIfUnavailable,
-              }))
-            }
+              }));
+              markEdited();
+            }}
             className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
               config.fallbackToAutoIfUnavailable ? 'bg-[#4F6BFF]' : 'bg-slate-300 dark:bg-slate-700'
             }`}
@@ -1149,9 +1242,10 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
               type="button"
               role="switch"
               aria-checked={config.voiceoverEnabled}
-              onClick={() =>
-                setConfig((prev) => ({ ...prev, voiceoverEnabled: !prev.voiceoverEnabled }))
-              }
+              onClick={() => {
+                setConfig((prev) => ({ ...prev, voiceoverEnabled: !prev.voiceoverEnabled }));
+                markEdited();
+              }}
               className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
                 config.voiceoverEnabled ? 'bg-[#4F6BFF]' : 'bg-slate-300 dark:bg-slate-700'
               }`}
@@ -1172,7 +1266,10 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
             value={config.voiceProvider || 'auto'}
             disabled={!config.voiceoverEnabled}
             options={voiceEngineOptions}
-            onChange={(val) => setConfig((prev) => ({ ...prev, voiceProvider: val }))}
+            onChange={(val) => {
+              setConfig((prev) => ({ ...prev, voiceProvider: val }));
+              markEdited();
+            }}
           />
 
           <SleekOptionDropdown<MotionVoiceName>
@@ -1181,7 +1278,10 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
             value={config.defaultVoiceName}
             disabled={!config.voiceoverEnabled}
             options={voiceToneOptions}
-            onChange={(val) => setConfig((prev) => ({ ...prev, defaultVoiceName: val }))}
+            onChange={(val) => {
+              setConfig((prev) => ({ ...prev, defaultVoiceName: val }));
+              markEdited();
+            }}
           />
         </div>
 
@@ -1270,19 +1370,23 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
         <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px]">
           <button
             type="button"
-            onClick={() =>
+            onClick={() => {
               setConfig((prev) => ({
                 ...prev,
                 allowedPlanSlugs: [...DEFAULT_MOTION_ALLOWED_PLAN_SLUGS],
-              }))
-            }
+              }));
+              markEdited();
+            }}
             className="font-medium text-[#3B5BFF] dark:text-[#8BA1FF] hover:underline underline-offset-4"
           >
             Reset to Default (Pro+ only)
           </button>
           <button
             type="button"
-            onClick={() => setConfig((prev) => ({ ...prev, allowedPlanSlugs: [] }))}
+            onClick={() => {
+              setConfig((prev) => ({ ...prev, allowedPlanSlugs: [] }));
+              markEdited();
+            }}
             className="font-medium text-slate-500 hover:text-slate-900 dark:hover:text-white underline underline-offset-4"
           >
             Allow all packages

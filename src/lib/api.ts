@@ -64,7 +64,10 @@ let authToken: string | null = null;
 let hasActiveSession = false;
 let googleSignInDepth = 0;
 let onUnauthorizedHandler: ((message: string) => void) | null = null;
-let onAdminMutationHandler: ((path: string) => void) | null = null;
+let onAdminMutationHandler:
+  | ((path: string, meta?: { serverCloudSynced: boolean }) => void)
+  | null = null;
+let firebaseIdTokenGetter: (() => Promise<string | null>) | null = null;
 let sessionRecoveryHandler: (() => Promise<string | null>) | null = null;
 let inflightSessionRecovery: Promise<string | null> | null = null;
 const guestClientId: string =
@@ -108,8 +111,16 @@ export function setOnUnauthorizedHandler(handler: ((message: string) => void) | 
   onUnauthorizedHandler = handler;
 }
 
-export function setOnAdminMutationHandler(handler: ((path: string) => void) | null): void {
+export function setOnAdminMutationHandler(
+  handler: ((path: string, meta?: { serverCloudSynced: boolean }) => void) | null
+): void {
   onAdminMutationHandler = handler;
+}
+
+export function setFirebaseIdTokenGetter(
+  getter: (() => Promise<string | null>) | null
+): void {
+  firebaseIdTokenGetter = getter;
 }
 
 export function setSessionRecoveryHandler(handler: (() => Promise<string | null>) | null): void {
@@ -204,6 +215,21 @@ async function requestJson<T>(
     if (authToken) {
       headers.set('Authorization', `Bearer ${authToken}`);
     }
+    if (
+      path.startsWith('/api/admin/') &&
+      path !== '/api/admin/cloud-token' &&
+      firebaseIdTokenGetter &&
+      !headers.has('X-Firebase-Id-Token')
+    ) {
+      try {
+        const fbToken = await firebaseIdTokenGetter();
+        if (fbToken) {
+          headers.set('X-Firebase-Id-Token', fbToken);
+        }
+      } catch {
+        // Ignore Firebase token lookup failures; session Bearer/cookie still authenticates admin
+      }
+    }
     headers.set('X-Guest-Id', guestClientId);
 
     const res = await fetch(path, {
@@ -287,13 +313,16 @@ async function requestJson<T>(
       path.startsWith('/api/admin/') &&
       (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') &&
       path !== '/api/admin/cloud-restore' &&
+      path !== '/api/admin/cloud-token' &&
       !path.endsWith('/test') &&
       !path.endsWith('/probe') &&
       !path.endsWith('/discover') &&
       !path.endsWith('/preview')
     ) {
       try {
-        onAdminMutationHandler(path);
+        onAdminMutationHandler(path, {
+          serverCloudSynced: res.headers.get('X-Cloud-Synced') === '1',
+        });
       } catch {
         // Ignore observer callback errors
       }
@@ -659,11 +688,15 @@ export const api = {
   ) =>
     requestJson<{
       id?: string;
+      usageLogId?: string;
+      providerSlug?: string;
       createdAt?: string;
       modelName?: string;
       imageDataUrl: string;
       revisedPrompt?: string;
       creditsUsed: number;
+      estimatedCostUsd?: number;
+      inputTokens?: number;
       creditsBalance: number;
       latencyMs: number;
       quotaStatus?: UserQuotaStatus;
@@ -701,6 +734,8 @@ export const api = {
   ) =>
     requestJson<{
       id?: string;
+      usageLogId?: string;
+      providerSlug?: string;
       createdAt?: string;
       modelName?: string;
       duration?: string;
@@ -708,6 +743,8 @@ export const api = {
       mimeType: string;
       interactionId: string;
       creditsUsed: number;
+      estimatedCostUsd?: number;
+      inputTokens?: number;
       creditsBalance: number;
       latencyMs: number;
       quotaStatus?: UserQuotaStatus;
@@ -2093,6 +2130,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  adminRegisterCloudToken: (idToken: string) =>
+    requestJson<{ ok: boolean; email: string; expiresAtMs: number }>('/api/admin/cloud-token', {
+      method: 'POST',
+      body: JSON.stringify({ idToken }),
+      silentAuth: true,
+    }),
 };
 
 export interface StreamChatCallbacks {
@@ -2111,9 +2155,12 @@ export interface StreamChatCallbacks {
   onDone: (summary: {
     conversationId: string;
     assistantMessageId: string;
+    usageLogId?: string;
+    providerSlug?: string;
     inputTokens: number;
     outputTokens: number;
     creditsUsed: number;
+    estimatedCostUsd?: number;
     creditsBalance: number;
     latencyMs: number;
     agentSteps?: AgentStepEvent[];

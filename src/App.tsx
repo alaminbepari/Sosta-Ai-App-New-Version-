@@ -4,7 +4,7 @@
  */
 
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { onAuthStateChanged, onIdTokenChanged, signOut } from 'firebase/auth';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { AlertCircle, CheckCircle2, RefreshCw, Wrench, X } from 'lucide-react';
 import type { RuntimeConfigMap, UserProfile } from '../shared/types';
@@ -21,6 +21,7 @@ import {
   isSessionActive,
   recoverSessionTokenSingleFlight,
   setAuthToken,
+  setFirebaseIdTokenGetter,
   setOnUnauthorizedHandler,
   setSessionActive,
   setSessionRecoveryHandler,
@@ -428,11 +429,36 @@ export default function App() {
     };
   }, []);
 
+  // Keep Firebase ID token synced in server RAM so admin mutations commit straight to Firestore before responding
+  useEffect(() => {
+    setFirebaseIdTokenGetter(async () => {
+      const fbUser = auth.currentUser;
+      if (!fbUser || !fbUser.emailVerified) return null;
+      return fbUser.getIdToken();
+    });
+    const unsub = onIdTokenChanged(auth, (fbUser) => {
+      if (userRef.current?.role === 'admin' && fbUser?.emailVerified) {
+        void fbUser
+          .getIdToken()
+          .then((idToken) => api.adminRegisterCloudToken(idToken))
+          .catch(() => {});
+      }
+    });
+    return () => {
+      setFirebaseIdTokenGetter(null);
+      unsub();
+    };
+  }, []);
+
   const cloudReconciledAdminUidRef = useRef<string | null>(null);
   useEffect(() => {
     if (user?.role !== 'admin' || !firebaseUid || !auth.currentUser?.emailVerified) {
       return;
     }
+    void auth.currentUser
+      .getIdToken()
+      .then((idToken) => api.adminRegisterCloudToken(idToken))
+      .catch(() => {});
     if (cloudReconciledAdminUidRef.current === user.id) {
       return;
     }

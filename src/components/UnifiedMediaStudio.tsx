@@ -1,4 +1,4 @@
-﻿import React, {
+import React, {
   useCallback,
   useEffect,
   useMemo,
@@ -41,6 +41,7 @@ import {
   deleteFirestoreImageRecord,
   deleteFirestoreVideoRecord,
   saveFirestoreImageRecord,
+  saveFirestoreUsageLog,
   saveFirestoreVideoRecord,
 } from '../lib/firestoreSync';
 import {
@@ -453,6 +454,18 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
             imageSize: imageCaps.supportsImageSize ? normalized.imageSize : '1K',
             creditsUsed: res.creditsUsed,
           }).catch(() => {});
+          void saveFirestoreUsageLog(auth.currentUser.uid, {
+            id: res.usageLogId || `usg-${newItem.id}`,
+            modelId: activeModel.id,
+            providerSlug: res.providerSlug,
+            mode: 'image',
+            inputTokens: res.inputTokens || Math.max(1, Math.ceil(cleanPrompt.length / 4)),
+            outputTokens: 0,
+            creditsCharged: res.creditsUsed,
+            estimatedCostUsd: res.estimatedCostUsd,
+            latencyMs: res.latencyMs,
+            status: 'success',
+          }).catch(() => {});
         }
         onCreditsUpdated(res.creditsBalance, res.quotaStatus);
         setPrompt('');
@@ -497,6 +510,18 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
             duration: videoDuration,
             resolution: '720p',
             creditsUsed: res.creditsUsed,
+          }).catch(() => {});
+          void saveFirestoreUsageLog(auth.currentUser.uid, {
+            id: res.usageLogId || `usg-${newItem.id}`,
+            modelId: activeModel.id,
+            providerSlug: res.providerSlug,
+            mode: 'video',
+            inputTokens: res.inputTokens || Math.max(1, Math.ceil(cleanPrompt.length / 4)),
+            outputTokens: 0,
+            creditsCharged: res.creditsUsed,
+            estimatedCostUsd: res.estimatedCostUsd,
+            latencyMs: res.latencyMs,
+            status: 'success',
           }).catch(() => {});
         }
         onCreditsUpdated(res.creditsBalance, res.quotaStatus);
