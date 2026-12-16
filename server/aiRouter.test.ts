@@ -193,9 +193,7 @@ test('formatApiProviderLabel accurately labels FreeModel and multi-provider slug
   assert.equal(formatApiProviderLabel('anthropic'), 'Anthropic');
   assert.equal(formatApiProviderLabel('deepseek'), 'DeepSeek');
   assert.equal(formatApiProviderLabel('xai'), 'xAI (Grok)');
-  assert.equal(formatApiProviderLabel('smart-brain-cache'), 'Smart Brain Cache ($0)');
   assert.equal(formatApiProviderLabel('custom-gateway', 'My Custom Gateway'), 'My Custom Gateway');
-  assert.equal(formatApiProviderLabel('smart-brain-cache', 'OpenRouter'), 'Smart Brain Cache ($0)');
 });
 
 test('routeStreamingCompletion reports actualProviderSlug as freemodel when OpenRouter falls back to FreeModel', async () => {

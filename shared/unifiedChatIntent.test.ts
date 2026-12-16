@@ -242,3 +242,34 @@ test('detectUnifiedChatIntent handles casual Banglish doc, word, xl, and proposa
   assert.equal(pdfConverterApp.kind, 'coding');
 });
 
+test('detectUnifiedChatIntent keeps PDF/Word/Excel analysis and reading prompts in regular chat while keeping explicit conversions in file mode', () => {
+  const analysisPrompts = [
+    'Summarize this PDF for me',
+    'I want you to analyze the attached PDF and give key insights',
+    'Read the PDF and write a short reply',
+    'Explain the numbers in this Excel sheet',
+    'Translate this Word document into Bangla',
+    'I need help reading this PDF',
+    'Is there any error in this XML file?',
+  ];
+
+  for (const prompt of analysisPrompts) {
+    const res = detectUnifiedChatIntent({ prompt, mode: 'chat' });
+    assert.equal(res.kind, 'chat', `Expected chat for "${prompt}"`);
+  }
+
+  const convertToWord = detectUnifiedChatIntent({
+    prompt: 'Convert this PDF summary into a Word doc',
+    mode: 'chat',
+  });
+  assert.equal(convertToWord.kind, 'file');
+
+  const createSummaryPdf = detectUnifiedChatIntent({
+    prompt: 'Create a PDF summarizing these meeting notes',
+    mode: 'chat',
+  });
+  assert.equal(createSummaryPdf.kind, 'file');
+  assert.equal(createSummaryPdf.fileFormat, 'pdf');
+});
+
+

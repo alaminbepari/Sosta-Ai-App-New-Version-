@@ -33,7 +33,6 @@ import {
   parseProviderFamilyVisibility,
 } from '../shared/providerFamilies';
 import { getPlanTotalDailyChat, parsePlanQuotaLimits } from '../shared/quotaPolicy';
-import { parseSmartBrainRoutingMode } from '../shared/smartBrain';
 import { getActiveAdminPortalPath } from './adminSecurity';
 import {
   db,
@@ -253,7 +252,6 @@ export function exportAdminCloudSnapshot(): AdminCloudSnapshot {
     defaultNewUserModelId: runtime.defaultNewUserModelId,
     backgroundModelId: runtime.backgroundModelId,
     openrouterProfitMarginPercent: runtime.openrouterProfitMarginPercent,
-    smartBrainMode: runtime.smartBrainMode,
     globalSystemPrompt: runtime.globalSystemPrompt,
     providerFamilyVisibility: getProviderFamilyVisibility(),
     providerFamilyBranding: compactedBranding,
@@ -690,10 +688,6 @@ export function restoreFromCloudSnapshot(
         );
         settingsChanged = true;
       }
-      if (typeof s.smartBrainMode === 'string') {
-        upsertSetting.run('smartBrainMode', parseSmartBrainRoutingMode(s.smartBrainMode), nowIso);
-        settingsChanged = true;
-      }
       if (typeof s.globalSystemPrompt === 'string') {
         upsertSetting.run('globalSystemPrompt', s.globalSystemPrompt.trim(), nowIso);
         settingsChanged = true;
@@ -1064,21 +1058,43 @@ async function fetchPublicAppConfigDoc(
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     projectId
   )}/databases/${encodeURIComponent(databaseId)}/documents/appConfig/${encodeURIComponent(docId)}`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4000);
-  try {
-    const res = await fetch(url, { signal: controller.signal });
-    if (!res.ok) return null;
-    const json = (await res.json()) as {
-      fields?: Record<string, FirestoreRestValue>;
-      updateTime?: string;
-    };
-    return decodeFirestoreDocument(json);
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const res = await fetch(url, { signal: controller.signal });
+      if (res.status === 404) {
+        return null;
+      }
+      if (!res.ok) {
+        if (res.status >= 500 && attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          continue;
+        }
+        console.warn(`[CloudPersistence] Failed to fetch appConfig/${docId}: HTTP ${res.status}`);
+        return null;
+      }
+      const json = (await res.json()) as {
+        fields?: Record<string, FirestoreRestValue>;
+        updateTime?: string;
+      };
+      return decodeFirestoreDocument(json);
+    } catch (err) {
+      if (attempt === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        continue;
+      }
+      console.warn(
+        `[CloudPersistence] Network error fetching appConfig/${docId}:`,
+        err instanceof Error ? err.message : String(err)
+      );
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  return null;
 }
 
 export async function hydrateAppStateFromFirestore(): Promise<boolean> {

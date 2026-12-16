@@ -35,7 +35,6 @@ describe('Cloud Persistence Snapshot & Restore', () => {
             maintenanceMode: true,
             maintenanceMessage: 'Upgrading clusters',
             openrouterProfitMarginPercent: 42,
-            smartBrainMode: 'cross_provider',
             globalSystemPrompt: 'Always reply crisply.',
             guestChatEnabled: false,
             guestChatLimit: 2,
@@ -205,7 +204,6 @@ describe('Cloud Persistence Snapshot & Restore', () => {
       assert.equal(exported.settings.siteName, 'SostaAI Pro Cloud');
       assert.equal(exported.settings.maintenanceMode, true);
       assert.equal(exported.settings.openrouterProfitMarginPercent, 42);
-      assert.equal(exported.settings.smartBrainMode, 'cross_provider');
       assert.equal(exported.settings.fileStudioConfig?.imageMode, 'hybrid');
       assert.equal(exported.settings.fileStudioConfig?.fileCreditCost, 3);
       assert.equal(exported.payments.manualPayment.bkashNumber, '01711223344');

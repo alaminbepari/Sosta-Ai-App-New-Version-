@@ -14,6 +14,7 @@ import type {
   ImageAspectRatio,
   SubscriptionPlanRecord,
 } from '../shared/types';
+import { classifyModelProviderFamily } from '../shared/providerFamilies';
 import { routeImageGeneration, routeVideoGeneration } from './aiRouter';
 import { db } from './db';
 import { checkUserQuotaBeforeAction } from './quotaService';
@@ -28,6 +29,7 @@ import {
 export function selectStudioModelForChat(params: {
   kind: 'image' | 'video';
   plan: SubscriptionPlanRecord;
+  preferredModel?: Pick<AIModelRecord, 'id' | 'modelKey' | 'providerSlug' | 'displayName' | 'capabilities'>;
   mapModel: (row: Record<string, unknown>, plan?: SubscriptionPlanRecord) => AIModelRecord;
 }): { row: Record<string, unknown>; model: AIModelRecord } | null {
   const rows = db
@@ -49,13 +51,47 @@ export function selectStudioModelForChat(params: {
       return canAccessModel(params.plan, model).allowed;
     });
 
-  return candidates[0] ?? null;
+  if (candidates.length === 0) return null;
+  if (!params.preferredModel) return candidates[0];
+
+  const exactId = candidates.find(({ model }) => model.id === params.preferredModel!.id);
+  if (exactId) return exactId;
+
+  const preferredFamily = classifyModelProviderFamily({
+    id: params.preferredModel.id,
+    modelKey: params.preferredModel.modelKey,
+    displayName: params.preferredModel.displayName,
+    providerSlug: params.preferredModel.providerSlug,
+    capabilities: ['chat'],
+  });
+
+  let best = candidates[0];
+  let bestScore = -1;
+  for (let i = 0; i < candidates.length; i++) {
+    const item = candidates[i];
+    const itemFamily = classifyModelProviderFamily({
+      id: item.model.id,
+      modelKey: item.model.modelKey,
+      displayName: item.model.displayName,
+      providerSlug: item.model.providerSlug,
+      capabilities: ['chat'],
+    });
+    let score = candidates.length - i;
+    if (preferredFamily && itemFamily === preferredFamily) score += 1000;
+    if (item.model.providerSlug === params.preferredModel.providerSlug) score += 250;
+    if (score > bestScore) {
+      bestScore = score;
+      best = item;
+    }
+  }
+  return best;
 }
 
 export async function executeUnifiedChatMediaGeneration(params: {
   kind: 'image' | 'video';
   userId: string;
   plan: SubscriptionPlanRecord;
+  preferredModel?: Pick<AIModelRecord, 'id' | 'modelKey' | 'providerSlug' | 'displayName' | 'capabilities'>;
   prompt: string;
   attachments?: AttachmentPayload[];
   imageAspectRatio: ImageAspectRatio;
@@ -87,6 +123,7 @@ export async function executeUnifiedChatMediaGeneration(params: {
   const selected = selectStudioModelForChat({
     kind: params.kind,
     plan: params.plan,
+    preferredModel: params.preferredModel,
     mapModel: params.mapModel,
   });
 

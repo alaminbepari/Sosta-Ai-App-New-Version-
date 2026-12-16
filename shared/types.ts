@@ -306,7 +306,6 @@ export interface RuntimeConfigMap {
   backgroundModelId?: string;
   voiceServerAvailable?: boolean;
   openrouterProfitMarginPercent?: number;
-  smartBrainMode?: 'same_family' | 'cross_provider' | 'off';
   providerFamilyVisibility?: Record<string, boolean>;
   providerFamilyBranding?: Record<
     string,

@@ -34,7 +34,6 @@ import {
   resolveEffectiveOpenRouterMaxTokens,
   shouldResetBillingCycle,
   shouldUseOpenRouterCacheControl,
-  trimConversationHistoryForCost,
   validateAttachmentLimits,
   validateCreditBalance,
   validatePhoneInput,
@@ -133,52 +132,6 @@ test('shouldUseOpenRouterCacheControl enables prompt caching only for Anthropic 
   assert.equal(shouldUseOpenRouterCacheControl('openai/gpt-4o-mini'), false);
   assert.equal(shouldUseOpenRouterCacheControl('x-ai/grok-4'), false);
   assert.equal(shouldUseOpenRouterCacheControl(''), false);
-});
-
-test('trimConversationHistoryForCost caps history length, condenses older turns, and preserves latest messages intact', () => {
-  const longOldText = 'A'.repeat(2500);
-  const longRecentText = 'B'.repeat(2500);
-  const longFileText = 'F'.repeat(3000);
-
-  const rawHistory = Array.from({ length: 12 }, (_, idx) => ({
-    role: (idx % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
-    content: idx < 10 ? `${idx}:${longOldText}` : `${idx}:${longRecentText}`,
-    attachments:
-      idx === 5
-        ? [
-            { kind: 'image', name: 'old.png', dataBase64: 'AAAA' },
-            { kind: 'text', name: 'notes.txt', textContent: longFileText },
-          ]
-        : idx === 11
-          ? [{ kind: 'image', name: 'fresh.png', dataBase64: 'BBBB' }]
-          : [],
-  }));
-
-  const trimmed = trimConversationHistoryForCost(rawHistory, {
-    maxMessages: 8,
-    maxOlderMessageChars: 1200,
-    maxOlderAttachmentChars: 1500,
-    preserveRecentCount: 2,
-  });
-
-  // Kept only last 8 messages (indices 4..11)
-  assert.equal(trimmed.length, 8);
-  assert.equal(trimmed[0].content.startsWith('4:'), true);
-
-  // Older messages (indices 4..9 -> trimmed[0..5]) condensed
-  assert.equal(trimmed[0].content.includes('[earlier context condensed]'), true);
-  assert.equal(trimmed[0].content.length < 1300, true);
-
-  // Older message at original idx 5 (trimmed[1]) dropped old image and truncated long text file
-  assert.equal(trimmed[1].attachments?.length, 1);
-  assert.equal(trimmed[1].attachments?.[0].kind, 'text');
-  assert.equal(trimmed[1].attachments?.[0].textContent?.includes('[file excerpt truncated]'), true);
-
-  // Most recent 2 messages (trimmed[6], trimmed[7]) preserved verbatim including fresh image
-  assert.equal(trimmed[6].content, `10:${longRecentText}`);
-  assert.equal(trimmed[7].content, `11:${longRecentText}`);
-  assert.equal(trimmed[7].attachments?.length, 1);
-  assert.equal(trimmed[7].attachments?.[0].kind, 'image');
 });
 
 test('formatPostOutputUsageLabel renders token-only metadata and hides credits', () => {

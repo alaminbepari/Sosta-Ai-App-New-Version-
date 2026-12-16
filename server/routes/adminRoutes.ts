@@ -17,6 +17,7 @@ import {
   getVisualBrowserConfig,
   logAdminActivity,
   mapMcpServerRow,
+  markLocalAdminModified,
   saveAutomatedGatewayConfig,
   saveFileStudioConfig,
   saveManualPaymentConfig,
@@ -27,6 +28,7 @@ import {
   saveProviderFamilyVisibility,
   saveTrioAgentConfig,
   saveVisualBrowserConfig,
+  withSuppressedAdminModifiedTracking,
 } from '../db';
 import {
   getVoiceProviderReadiness,
@@ -105,6 +107,7 @@ import {
 import {
   getNextCycleDate,
   isAllowedProviderBaseUrl,
+  isOwnerAdminEmail,
   normalizeAdminPortalPath,
   parsePromoCampaign,
 } from '../../shared/billingLogic';
@@ -115,8 +118,6 @@ import {
 import type { CloudRestorePayload } from '../../shared/cloudBackup';
 import { exportAdminCloudSnapshot, restoreFromCloudSnapshot } from '../cloudPersistence';
 
-const OWNER_ADMIN_EMAIL = 'shuvoniloy7@gmail.com';
-
 export const adminRouter = Router();
 adminRouter.use((_req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
@@ -125,6 +126,25 @@ adminRouter.use((_req, res, next) => {
   next();
 });
 adminRouter.use(requireAdmin);
+adminRouter.use((req, res, next) => {
+  const method = req.method.toUpperCase();
+  const isMutation = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+  const reqPath = req.path || '';
+  const isReadOnlyOrRestoreAction =
+    reqPath === '/cloud-restore' ||
+    reqPath.endsWith('/test') ||
+    reqPath.endsWith('/probe') ||
+    reqPath.endsWith('/discover') ||
+    reqPath.endsWith('/preview');
+  if (isMutation && !isReadOnlyOrRestoreAction) {
+    res.on('finish', () => {
+      if (res.statusCode >= 200 && res.statusCode < 400) {
+        markLocalAdminModified();
+      }
+    });
+  }
+  next();
+});
 
 // 1. Overview & Analytics
 adminRouter.get('/overview', (_req, res) => {
@@ -149,11 +169,7 @@ adminRouter.get('/overview', (_req, res) => {
               COALESCE(SUM(input_tokens), 0) as total_input_tokens,
               COALESCE(SUM(output_tokens), 0) as total_output_tokens,
               COALESCE(SUM(credits_used), 0) as total_credits_used,
-              COALESCE(SUM(estimated_cost_usd), 0) as total_provider_cost_usd,
-              COALESCE(SUM(CASE WHEN smart_brain_switched = 1 OR smart_brain_cache_hit = 1 THEN 1 ELSE 0 END), 0) as smart_brain_optimized_requests,
-              COALESCE(SUM(smart_brain_switched), 0) as smart_brain_switches,
-              COALESCE(SUM(smart_brain_cache_hit), 0) as smart_brain_cache_hits,
-              COALESCE(SUM(smart_brain_saved_usd), 0) as smart_brain_saved_usd
+              COALESCE(SUM(estimated_cost_usd), 0) as total_provider_cost_usd
        FROM usage_logs`
     )
     .get() as {
@@ -162,15 +178,7 @@ adminRouter.get('/overview', (_req, res) => {
     total_output_tokens: number;
     total_credits_used: number;
     total_provider_cost_usd: number;
-    smart_brain_optimized_requests: number;
-    smart_brain_switches: number;
-    smart_brain_cache_hits: number;
-    smart_brain_saved_usd: number;
   };
-
-  const cacheRow = db
-    .prepare('SELECT COUNT(*) as c FROM smart_brain_cache')
-    .get() as { c: number } | undefined;
 
   const revenueStats = db
     .prepare(
@@ -279,13 +287,6 @@ adminRouter.get('/overview', (_req, res) => {
       totalRefundedUsd: Number(revenueStats.total_refunded_usd.toFixed(2)),
       netProfitEstimateUsd: netProfitEstimate,
     },
-    smartBrainStats: {
-      optimizedRequests: usageStats.smart_brain_optimized_requests,
-      modelSwitches: usageStats.smart_brain_switches,
-      cacheHits: usageStats.smart_brain_cache_hits,
-      totalSavedUsd: Number(usageStats.smart_brain_saved_usd.toFixed(4)),
-      cachedEntries: cacheRow?.c ?? 0,
-    },
     dailyUsage,
     providerBreakdown,
     modelBreakdown,
@@ -364,7 +365,7 @@ adminRouter.patch('/users/:id', (req, res) => {
     return;
   }
 
-  const isTargetOwner = target.email.toLowerCase() === OWNER_ADMIN_EMAIL;
+  const isTargetOwner = isOwnerAdminEmail(target.email);
   if ((targetId === req.authUser!.id || isTargetOwner) && parsed.data.status === 'suspended') {
     res.status(400).json({ error: 'Cannot suspend your own account or the primary owner administrator.' });
     return;
@@ -503,7 +504,7 @@ adminRouter.delete('/users/:id', (req, res) => {
     res.status(404).json({ error: 'User not found.' });
     return;
   }
-  if (target.id === req.authUser!.id || target.email.toLowerCase() === OWNER_ADMIN_EMAIL) {
+  if (target.id === req.authUser!.id || isOwnerAdminEmail(target.email)) {
     res.status(403).json({
       error: 'You cannot delete your own account or the primary owner administrator.',
     });
@@ -2208,7 +2209,6 @@ const settingsSchema = z.object({
   defaultNewUserModelId: z.string().min(1).max(120).optional(),
   backgroundModelId: z.string().min(1).max(120).optional(),
   openrouterProfitMarginPercent: z.number().min(0).max(85).optional(),
-  smartBrainMode: z.enum(['same_family', 'cross_provider', 'off']).optional(),
   globalSystemPrompt: z.string().max(2000).optional(),
   adminGoogleOnly: z.boolean().optional(),
   adminPortalPath: z.string().min(4).max(48).optional(),
@@ -2282,9 +2282,6 @@ adminRouter.patch('/settings', (req, res) => {
         String(Math.max(0, Math.min(85, Math.round(d.openrouterProfitMarginPercent * 10) / 10))),
         nowIso
       );
-    }
-    if (d.smartBrainMode !== undefined) {
-      upsert.run('smartBrainMode', d.smartBrainMode, nowIso);
     }
     if (d.globalSystemPrompt !== undefined) {
       upsert.run('globalSystemPrompt', d.globalSystemPrompt.trim(), nowIso);
@@ -3338,16 +3335,22 @@ adminRouter.post('/cloud-restore', (req, res) => {
 
   if (result.restored) {
     clearProviderRouteCache();
-    logAdminActivity({
-      adminUserId: req.authUser!.id,
-      action: 'restore_cloud_backup',
-      targetType: 'system_settings',
-      targetId: 'cloud_backup',
-      details: {
-        sections: result.sections,
-        force: Boolean(parsed.data.force),
-      },
-    });
+    const recordRestoreLog = () =>
+      logAdminActivity({
+        adminUserId: req.authUser!.id,
+        action: 'restore_cloud_backup',
+        targetType: 'system_settings',
+        targetId: 'cloud_backup',
+        details: {
+          sections: result.sections,
+          force: Boolean(parsed.data.force),
+        },
+      });
+    if (parsed.data.force) {
+      recordRestoreLog();
+    } else {
+      withSuppressedAdminModifiedTracking(recordRestoreLog);
+    }
   }
 
   res.json({

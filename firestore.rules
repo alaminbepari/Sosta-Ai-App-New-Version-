@@ -153,9 +153,10 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create: if isValidId(adminId)
         && isAdmin()
+        && request.resource.data.keys().hasAll(['uid', 'email', 'createdAt'])
         && request.resource.data.keys().hasOnly(['uid', 'email', 'createdAt'])
         && request.resource.data.uid == adminId
-        && request.resource.data.email is string && request.resource.data.email.size() <= 254
+        && request.resource.data.email is string && request.resource.data.email.size() >= 3 && request.resource.data.email.size() <= 254
         && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isValidId(adminId) && isAdmin();

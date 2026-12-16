@@ -76,7 +76,14 @@ const PREVIEW_BRIDGE_SCRIPT = `<script>
     };
   });
   window.addEventListener('error', function (ev) {
-    send('sostaai-artifact-error', { message: ev && ev.message ? ev.message : 'Script error' });
+    var rawMsg = ev && ev.message ? String(ev.message) : '';
+    var isOpaqueScriptError = rawMsg === 'Script error.' && !ev.filename && !ev.lineno;
+    if (isOpaqueScriptError) return;
+    var detail = rawMsg || 'Runtime error';
+    if (ev && ev.filename && ev.lineno) {
+      detail += ' (' + ev.filename.split('/').pop() + ':' + ev.lineno + ')';
+    }
+    send('sostaai-artifact-error', { message: detail });
   });
   window.addEventListener('unhandledrejection', function (ev) {
     var reason = ev && ev.reason ? (ev.reason.message || String(ev.reason)) : 'Promise rejected';
@@ -1113,11 +1120,11 @@ ${PREVIEW_BRIDGE_SCRIPT}
 <head>
 <meta charset="utf-8" />
 ${mobileSafetyMeta}
-<script src="https://cdn.tailwindcss.com"></script>
-<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
-<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
-<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
-<script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
+<script crossorigin="anonymous" src="https://cdn.tailwindcss.com"></script>
+<script crossorigin="anonymous" src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin="anonymous" src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script crossorigin="anonymous" src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<script crossorigin="anonymous" src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
 <style>
   html, body { margin: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #ffffff; color: #0f172a; ${mobileSafetyCss} }
   ${combinedCss}
@@ -1165,7 +1172,7 @@ ${RUNTIME_SHIMS_SCRIPT}
   const jsTag = jsCombined ? `<script>\n${jsCombined}\n</script>` : '';
   const tailwindTag = /tailwindcss/i.test(rawHtml)
     ? ''
-    : '<script src="https://cdn.tailwindcss.com"></script>';
+    : '<script crossorigin="anonymous" src="https://cdn.tailwindcss.com"></script>';
 
   if (/<html[\s>]/i.test(rawHtml) || /<!doctype\s+html/i.test(rawHtml)) {
     let doc = rawHtml;

@@ -18,7 +18,6 @@ import {
   normalizeImageGenerationParams,
   parseFriendlyProviderError,
   parseOpenRouterAffordableTokens,
-  resolveEffectiveOpenRouterMaxTokens,
   shouldUseOpenRouterCacheControl,
 } from '../shared/billingLogic';
 
@@ -1295,13 +1294,7 @@ async function streamOpenAICompatible(
 
   const isReasoningModel = isReasoningCapableModelKey(params.modelKey);
 
-  const baseMaxTokens =
-    params.providerSlug === 'openrouter'
-      ? resolveEffectiveOpenRouterMaxTokens(
-          params.maxOutputTokens,
-          Math.min(4096, Math.max(1024, params.maxOutputTokens))
-        )
-      : params.maxOutputTokens;
+  const baseMaxTokens = Math.max(256, Math.floor(params.maxOutputTokens));
 
   // Reasoning models (e.g. NVIDIA Nemotron, DeepSeek R1, Qwen3, o1/o3) spend internal
   // chain-of-thought tokens before emitting visible content. Ensure enough headroom so
@@ -1828,7 +1821,7 @@ async function streamOpenAICompatible(
       outputTokens: streamOut.outputTokens,
     });
 
-    const retryMaxTokens = Math.min(4096, Math.max(currentMaxTokens * 2, 3072));
+    const retryMaxTokens = Math.min(16384, Math.max(currentMaxTokens * 2, 4096));
     const retryReasoning: false | { effort: 'low' | 'medium' | 'high'; exclude?: boolean } =
       params.providerSlug === 'openrouter' ? { effort: 'low', exclude: true } : false;
 
@@ -3665,13 +3658,7 @@ async function completeOpenAiWithTools(
   };
 
   const minFloor = isReasoningCapableModelKey(params.modelKey) ? 2048 : 1024;
-  let maxTokens =
-    params.providerSlug === 'openrouter'
-      ? resolveEffectiveOpenRouterMaxTokens(
-          Math.max(params.maxOutputTokens, minFloor),
-          Math.min(4096, Math.max(minFloor, params.maxOutputTokens))
-        )
-      : Math.max(params.maxOutputTokens, minFloor);
+  let maxTokens = Math.max(params.maxOutputTokens, minFloor);
 
   let omitToolMaxTokens = false;
   let overrideToolModelKey: string | undefined;

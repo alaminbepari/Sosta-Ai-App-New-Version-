@@ -109,7 +109,6 @@
         "defaultNewUserModelId": { "type": "string", "maxLength": 120 },
         "backgroundModelId": { "type": "string", "maxLength": 120 },
         "openrouterProfitMarginPercent": { "type": "number" },
-        "smartBrainMode": { "type": "string", "enum": ["same_family", "cross_provider", "off"] },
         "globalSystemPrompt": { "type": "string", "maxLength": 2000 },
         "providerFamilyVisibility": { "type": "object" },
         "providerFamilyBranding": { "type": "object" },

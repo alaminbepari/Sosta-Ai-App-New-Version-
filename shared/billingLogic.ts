@@ -117,83 +117,6 @@ export function shouldUseOpenRouterCacheControl(modelKey: string): boolean {
   return normalized.startsWith('anthropic/') || normalized.startsWith('google/');
 }
 
-export interface TrimmableMessageAttachment {
-  kind: string;
-  name: string;
-  textContent?: string;
-  dataBase64?: string;
-}
-
-export interface TrimmableHistoryMessage<
-  TAttachment extends TrimmableMessageAttachment = TrimmableMessageAttachment,
-> {
-  role: 'user' | 'assistant' | 'system';
-  content: string;
-  attachments?: TAttachment[];
-}
-
-/**
- * Trims conversation history to prevent quadratic input-token bloat on multi-turn chats:
- * - Caps sliding window to the most recent `maxMessages` (default 8)
- * - Leaves the most recent `preserveRecentCount` (default 2) messages & attachments completely intact
- * - Condenses older long messages and older text attachments, and strips older inline base64 images
- */
-export function trimConversationHistoryForCost<
-  TAttachment extends TrimmableMessageAttachment,
-  TMessage extends TrimmableHistoryMessage<TAttachment>,
->(
-  messages: TMessage[],
-  options?: {
-    maxMessages?: number;
-    maxOlderMessageChars?: number;
-    maxOlderAttachmentChars?: number;
-    preserveRecentCount?: number;
-  }
-): TMessage[] {
-  const maxMessages = Math.max(1, Math.floor(options?.maxMessages ?? 8));
-  const maxOlderMessageChars = Math.max(200, Math.floor(options?.maxOlderMessageChars ?? 1200));
-  const maxOlderAttachmentChars = Math.max(200, Math.floor(options?.maxOlderAttachmentChars ?? 1500));
-  const preserveRecentCount = Math.max(1, Math.floor(options?.preserveRecentCount ?? 2));
-
-  const windowed = messages.slice(-maxMessages);
-  const recentStartIndex = Math.max(0, windowed.length - preserveRecentCount);
-
-  return windowed.map((msg, idx) => {
-    if (idx >= recentStartIndex) {
-      return msg;
-    }
-
-    let content = msg.content;
-    if (content.length > maxOlderMessageChars) {
-      const headChars = Math.floor(maxOlderMessageChars * 0.7);
-      const tailChars = Math.max(80, maxOlderMessageChars - headChars);
-      content = `${content.slice(0, headChars).trimEnd()}\n... [earlier context condensed] ...\n${content
-        .slice(-tailChars)
-        .trimStart()}`;
-    }
-
-    const attachments = msg.attachments
-      ? msg.attachments
-          .filter((a) => a.kind !== 'image')
-          .map((a) => {
-            if (a.kind === 'text' && a.textContent && a.textContent.length > maxOlderAttachmentChars) {
-              return {
-                ...a,
-                textContent: `${a.textContent.slice(0, maxOlderAttachmentChars).trimEnd()}\n... [file excerpt truncated]`,
-              };
-            }
-            return a;
-          })
-      : msg.attachments;
-
-    return {
-      ...msg,
-      content,
-      ...(msg.attachments !== undefined ? { attachments } : {}),
-    };
-  });
-}
-
 export function formatCompactTokenCount(tokens: number): string {
   const safe = Math.max(0, Math.round(tokens));
   if (safe >= 1_000_000) {
@@ -426,6 +349,16 @@ export function validatePhoneInput(rawPhone: string): {
 }
 
 export const ADMIN_PORTAL_PATH = '/zelora-admin';
+
+export const OWNER_ADMIN_EMAILS = [
+  'shuvoniloy7@gmail.com',
+] as const;
+
+export function isOwnerAdminEmail(email: string | null | undefined): boolean {
+  if (!email) return false;
+  const normalized = email.trim().toLowerCase();
+  return (OWNER_ADMIN_EMAILS as readonly string[]).includes(normalized);
+}
 
 export function isAdminPortalPath(pathname: string): boolean {
   const normalized = pathname.trim().replace(/\/+$/, '') || '/';
@@ -1279,7 +1212,6 @@ const CANONICAL_PROVIDER_LABELS: Record<string, string> = {
   together: 'Together AI',
   perplexity: 'Perplexity',
   replicate: 'Replicate',
-  'smart-brain-cache': 'Smart Brain Cache ($0)',
 };
 
 export function formatApiProviderLabel(
@@ -1289,9 +1221,6 @@ export function formatApiProviderLabel(
   const normalizedSlug = String(providerSlug || '')
     .trim()
     .toLowerCase();
-  if (normalizedSlug === 'smart-brain-cache') {
-    return CANONICAL_PROVIDER_LABELS['smart-brain-cache'];
-  }
   const cleanName = typeof providerName === 'string' ? providerName.trim() : '';
   if (cleanName) {
     return cleanName;

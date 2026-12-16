@@ -30,7 +30,13 @@ const MEDIA_ACTION_RE =
   /(?:\b(?:generate|create|make|draw|paint|render|sketch|design|produce|prepare|show\s+me|turn\s+into|give\s+me|banau|banao|baniye|ako|kore\s*dau|kore\s*dao|kore\s*de|kore\s*den|toiri|tairi|chai|lagbe|dorkar|dao|dau)\b|বানাও|বানিয়ে|বানিয়ে|আঁকো|আঁক|এঁকে|তৈরি|করে\s*দাও|দাও|দিন|চাই|লাগবে|দরকার)/i;
 
 const FILE_ACTION_RE =
-  /(?:\b(?:generate|create|make|prepare|write|draft|compose|export|convert|build|design|give\s+me|send\s+me|download|save\s+as|need|want|banau|banao|banai|baniye|banie|likhe|kore\s*(?:dau|dao|de|den)|koro|kor|toiri|tairi|form[ae]t\s*(?:a|e|te)?|file\s*(?:a|e|te)?|chai|lagbe|dorkar|dao|dau|din)\b|বানাও|বানিয়ে|বানিয়ে|করে\s*দাও|লিখে\s*দাও|তৈরি|ফরম্যাটে|ফাইলে|দাও|দিন|চাই|লাগবে|দরকার)/i;
+  /(?:\b(?:generate|create|make|prepare|write|draft|compose|export|convert|build|design|give\s+me|send\s+me|download|save\s+as|need|want|banau|banao|banai|baniye|banie|likhe|kore\s*(?:dau|dao|de|den)|koro|kor|toiri|tairi|(?:form[ae]t|file)\s+(?:a|e|te)|chai|lagbe|dorkar|dao|dau|din)\b|বানাও|বানিয়ে|বানিয়ে|করে\s*দাও|লিখে\s*দাও|তৈরি|ফরম্যাটে|ফাইলে|দাও|দিন|চাই|লাগবে|দরকার)/i;
+
+const EXISTING_FILE_ANALYSIS_RE =
+  /(?:\b(?:summariz(?:e|ing)|summaris(?:e|ing)|summary\s+of|analyz(?:e|ing)|analys(?:e|ing)|analysis\s+of|review(?:ing)?|inspect(?:ing)?|read(?:ing)?|extract(?:ing)?|explain(?:ing)?|translat(?:e|ing)|proofread(?:ing)?|check(?:ing)?|debug(?:ging)?|fix(?:ing)?|pars(?:e|ing)|answer(?:\s+questions?)?\s+(?:from|about|on)|find\s+(?:in|errors?)|any\s+errors?|search\s+in|what\s+does|tell\s+me\s+(?:about|what))\b|সারাংশ|ব্যাখ্যা|পড়ে\s*(?:দাও|বলো|শোনাও)|অনুবাদ|বিশ্লেষণ)/i;
+
+const EXPLICIT_FILE_EXPORT_RE =
+  /(?:\b(?:generate|create|make|prepare|draft|export|convert|build|download|save\s+as|banau|banao|banai|baniye|banie|kore\s*(?:dau|dao|de|den)|toiri|tairi)\b|বানাও|বানিয়ে|বানিয়ে|করে\s*দাও|তৈরি)/i;
 
 const NON_GENERATION_QUESTION_RE =
   /^\s*(?:what\s+is|what\s+are|what\s+does|explain|how\s+does|how\s+do|how\s+to|why\s+|tell\s+me\s+about|compare|difference\s+between|search\s+|define\s+|who\s+is|when\s+did|kivabe|ki\s+vabe|কিভাবে|কীভাবে|কেন\s+)/i;
@@ -266,11 +272,14 @@ export function detectUnifiedChatIntent(params: {
     /\b(?:(?:pdf|word|docx|excel|xlsx|xl|csv|json|xml|markdown|html)\s+(?:converter|viewer|editor|reader|parser|generator)\s+(?:app|web\s*app|webapp|website|tool|component)|(?:react|next\.?js)\s+(?:pdf|word|excel|csv)\s+(?:app|component|viewer|editor))\b/i.test(
       prompt
     );
+  const isAnalyzingExistingFile =
+    EXISTING_FILE_ANALYSIS_RE.test(prompt) && !EXPLICIT_FILE_EXPORT_RE.test(prompt);
   if (
     !isPureInformationalQuestion &&
     requestedFileFormats.length > 0 &&
     !isBuildingSoftwareAboutFiles &&
-    (hasFileAction || /\b(?:for|er\s+jonno|জন্য|about|on|of|in|as|a|e|te)\b/i.test(prompt))
+    !isAnalyzingExistingFile &&
+    hasFileAction
   ) {
     const [primaryFormat, ...restFormats] = requestedFileFormats;
     const secondary = restFormats.filter(

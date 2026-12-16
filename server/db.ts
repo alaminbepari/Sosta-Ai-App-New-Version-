@@ -26,7 +26,6 @@ import {
   type ProviderFamilyBrandOverride,
   type ProviderFamilyVisibilityMap,
 } from '../shared/providerFamilies';
-import { parseSmartBrainRoutingMode } from '../shared/smartBrain';
 import {
   normalizeMotionVideoConfig,
   type MotionVideoAdminConfig,
@@ -323,19 +322,6 @@ export function initDatabase(): void {
     );
     CREATE INDEX IF NOT EXISTS idx_media_gallery_user_kind ON media_gallery(user_id, kind, created_at DESC);
 
-    CREATE TABLE IF NOT EXISTS smart_brain_cache (
-      cache_key TEXT PRIMARY KEY,
-      model_id TEXT NOT NULL,
-      model_name TEXT NOT NULL,
-      mode TEXT NOT NULL,
-      full_text TEXT NOT NULL,
-      input_tokens INTEGER NOT NULL DEFAULT 0,
-      output_tokens INTEGER NOT NULL DEFAULT 0,
-      hit_count INTEGER NOT NULL DEFAULT 0,
-      cached_at INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_smart_brain_cache_time ON smart_brain_cache(cached_at DESC);
-
     CREATE TABLE IF NOT EXISTS mcp_servers (
       id TEXT PRIMARY KEY,
       scope TEXT NOT NULL CHECK(scope IN ('global', 'user')),
@@ -477,21 +463,6 @@ export function initDatabase(): void {
   }
   if (!usageColNames.has('is_trio')) {
     db.exec('ALTER TABLE usage_logs ADD COLUMN is_trio INTEGER NOT NULL DEFAULT 0;');
-  }
-  if (!usageColNames.has('smart_brain_mode')) {
-    db.exec('ALTER TABLE usage_logs ADD COLUMN smart_brain_mode TEXT;');
-  }
-  if (!usageColNames.has('smart_brain_reason')) {
-    db.exec('ALTER TABLE usage_logs ADD COLUMN smart_brain_reason TEXT;');
-  }
-  if (!usageColNames.has('smart_brain_switched')) {
-    db.exec('ALTER TABLE usage_logs ADD COLUMN smart_brain_switched INTEGER NOT NULL DEFAULT 0;');
-  }
-  if (!usageColNames.has('smart_brain_cache_hit')) {
-    db.exec('ALTER TABLE usage_logs ADD COLUMN smart_brain_cache_hit INTEGER NOT NULL DEFAULT 0;');
-  }
-  if (!usageColNames.has('smart_brain_saved_usd')) {
-    db.exec('ALTER TABLE usage_logs ADD COLUMN smart_brain_saved_usd REAL NOT NULL DEFAULT 0;');
   }
 
   const modelCols = db.prepare('PRAGMA table_info(ai_models)').all() as Array<{ name: string }>;
@@ -3200,7 +3171,6 @@ export function getRuntimeConfig() {
     openrouterProfitMarginPercent: clampProfitMarginPercent(
       raw.openrouterProfitMarginPercent ?? DEFAULT_OPENROUTER_PROFIT_MARGIN_PERCENT
     ),
-    smartBrainMode: parseSmartBrainRoutingMode(raw.smartBrainMode),
     globalSystemPrompt: raw.globalSystemPrompt?.trim() || '',
     providerFamilyVisibility: parseProviderFamilyVisibility(raw.providerFamilyVisibility),
     providerFamilyBranding: getProviderFamilyBranding(),

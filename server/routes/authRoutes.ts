@@ -4,6 +4,8 @@ import { z } from 'zod';
 import {
   evaluateAdminLoginPolicy,
   getNextCycleDate,
+  isOwnerAdminEmail,
+  OWNER_ADMIN_EMAILS,
   validatePhoneInput,
   validateRegistrationInput,
   validateStrongAdminPassword,
@@ -44,8 +46,6 @@ import {
   verifyAdminAccessPin,
   verifyTotpCode,
 } from '../adminSecurity';
-
-const OWNER_ADMIN_EMAIL = 'shuvoniloy7@gmail.com';
 
 export const authRouter = Router();
 
@@ -143,9 +143,10 @@ authRouter.get('/bootstrap-status', (_req, res) => {
   const adminCount = (
     db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'admin'").get() as { c: number }
   ).c;
+  const ownerPlaceholders = OWNER_ADMIN_EMAILS.map(() => '?').join(', ');
   const ownerAdmin = db
-    .prepare("SELECT id FROM users WHERE email = ? AND role = 'admin' LIMIT 1")
-    .get(OWNER_ADMIN_EMAIL);
+    .prepare(`SELECT id FROM users WHERE LOWER(email) IN (${ownerPlaceholders}) AND role = 'admin' LIMIT 1`)
+    .get(...OWNER_ADMIN_EMAILS);
   const envPasscodeConfigured = Boolean(
     process.env.ADMIN_BOOTSTRAP_PASSCODE && process.env.ADMIN_BOOTSTRAP_PASSCODE.trim().length > 0
   );
@@ -230,7 +231,7 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
     return;
   }
 
-  const isOwnerAdmin = normalizedEmail === OWNER_ADMIN_EMAIL;
+  const isOwnerAdmin = isOwnerAdminEmail(normalizedEmail);
   const existingUser = db
     .prepare('SELECT id, status, role, totp_secret, totp_enabled FROM users WHERE email = ?')
     .get(normalizedEmail) as
@@ -562,7 +563,7 @@ authRouter.post('/otp/verify', authRateLimit, (req, res) => {
     }
     const isAdminAccount =
       existing.role === 'admin' ||
-      (parsed.data.channel === 'email' && normalizedTarget === OWNER_ADMIN_EMAIL);
+      (parsed.data.channel === 'email' && isOwnerAdminEmail(normalizedTarget));
 
     if (isAdminAccount) {
       const clientIp = getClientIp(req);
@@ -596,7 +597,7 @@ authRouter.post('/otp/verify', authRateLimit, (req, res) => {
     }
 
     let effectiveRole: 'user' | 'admin' = existing.role;
-    if (parsed.data.channel === 'email' && normalizedTarget === OWNER_ADMIN_EMAIL && existing.role !== 'admin') {
+    if (parsed.data.channel === 'email' && isOwnerAdminEmail(normalizedTarget) && existing.role !== 'admin') {
       db.prepare("UPDATE users SET role = 'admin', updated_at = ? WHERE id = ?").run(
         new Date().toISOString(),
         existing.id
@@ -611,7 +612,7 @@ authRouter.post('/otp/verify', authRateLimit, (req, res) => {
   }
 
   const settings = getSystemSettings();
-  const isOwnerAdmin = parsed.data.channel === 'email' && normalizedTarget === OWNER_ADMIN_EMAIL;
+  const isOwnerAdmin = parsed.data.channel === 'email' && isOwnerAdminEmail(normalizedTarget);
   if (settings.allowRegistration === 'false' && !isOwnerAdmin) {
     res.status(403).json({ error: 'New account registration is currently disabled by the administrator.' });
     return;
@@ -778,9 +779,9 @@ authRouter.post('/claim-admin', adminAuthRateLimit, (req, res) => {
       db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'admin'").get() as { c: number }
     ).c;
     const ownerAdminRow = db
-      .prepare("SELECT id FROM users WHERE email = ? AND role = 'admin' LIMIT 1")
-      .get(OWNER_ADMIN_EMAIL);
-    const isOwnerClaim = normalizedEmail === OWNER_ADMIN_EMAIL && !ownerAdminRow;
+      .prepare("SELECT id FROM users WHERE LOWER(email) = LOWER(?) AND role = 'admin' LIMIT 1")
+      .get(normalizedEmail);
+    const isOwnerClaim = isOwnerAdminEmail(normalizedEmail) && !ownerAdminRow;
 
     if (!isOwnerClaim && !configuredPasscode) {
       return {
@@ -1719,7 +1720,7 @@ authRouter.delete('/account', requireAuth, (req, res) => {
   }
 
   const user = req.authUser!;
-  if (user.email.toLowerCase() === OWNER_ADMIN_EMAIL) {
+  if (isOwnerAdminEmail(user.email)) {
     res.status(403).json({
       error: 'The primary owner administrator account cannot be deleted from self-service settings.',
     });

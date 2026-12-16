@@ -64,6 +64,7 @@ let authToken: string | null = null;
 let hasActiveSession = false;
 let googleSignInDepth = 0;
 let onUnauthorizedHandler: ((message: string) => void) | null = null;
+let onAdminMutationHandler: ((path: string) => void) | null = null;
 let sessionRecoveryHandler: (() => Promise<string | null>) | null = null;
 let inflightSessionRecovery: Promise<string | null> | null = null;
 const guestClientId: string =
@@ -105,6 +106,10 @@ export function isSessionActive(): boolean {
 
 export function setOnUnauthorizedHandler(handler: ((message: string) => void) | null): void {
   onUnauthorizedHandler = handler;
+}
+
+export function setOnAdminMutationHandler(handler: ((path: string) => void) | null): void {
+  onAdminMutationHandler = handler;
 }
 
 export function setSessionRecoveryHandler(handler: (() => Promise<string | null>) | null): void {
@@ -275,6 +280,23 @@ async function requestJson<T>(
       (err as Error & { status?: number; payload?: unknown }).status = res.status;
       (err as Error & { status?: number; payload?: unknown }).payload = data;
       throw err;
+    }
+
+    if (
+      onAdminMutationHandler &&
+      path.startsWith('/api/admin/') &&
+      (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') &&
+      path !== '/api/admin/cloud-restore' &&
+      !path.endsWith('/test') &&
+      !path.endsWith('/probe') &&
+      !path.endsWith('/discover') &&
+      !path.endsWith('/preview')
+    ) {
+      try {
+        onAdminMutationHandler(path);
+      } catch {
+        // Ignore observer callback errors
+      }
     }
 
     return data as T;
@@ -778,13 +800,6 @@ export const api = {
         totalRevenueUsd: number;
         totalRefundedUsd: number;
         netProfitEstimateUsd: number;
-      };
-      smartBrainStats?: {
-        optimizedRequests: number;
-        modelSwitches: number;
-        cacheHits: number;
-        totalSavedUsd: number;
-        cachedEntries: number;
       };
       dailyUsage: Array<{
         day: string;

@@ -18,8 +18,11 @@ import {
   buildXmlFromStructured,
   buildXlsxBuffer,
   parsePlainTextToStructuredDoc,
+  resolveFileStudioModel,
   sanitizeGeneratedSvg,
+  selectImageCandidateForPreferredModel,
   shouldPreferBuiltInDesign,
+  type ImageCandidateModel,
 } from './fileStudioService';
 
 const SAMPLE_DOC: StructuredDocumentData = {
@@ -208,3 +211,88 @@ test('parsePlainTextToStructuredDoc preserves Bangla markdown headings, bullets,
   assert.deepEqual(doc.sections[0].paragraphs, ['সব কাজ নির্ধারিত সময়ে সম্পন্ন হবে।']);
   assert.equal(sanitizeFileStudioFileName('বাংলা রিপোর্ট', '.pdf'), 'বাংলা-রিপোর্ট.pdf');
 });
+
+test('selectImageCandidateForPreferredModel matches the user selected GPT, Gemini, or exact image model family', () => {
+  const pool: ImageCandidateModel[] = [
+    {
+      id: 'openai-gpt-image-1',
+      displayName: 'GPT Image 1',
+      modelKey: 'gpt-image-1',
+      providerSlug: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+    },
+    {
+      id: 'mdl-or-nano-banana-2',
+      displayName: 'Nano Banana 2',
+      modelKey: 'google/gemini-3.1-flash-image',
+      providerSlug: 'openrouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+    },
+    {
+      id: 'mdl-gemini-image',
+      displayName: 'Gemini Flash Image',
+      modelKey: 'gemini-3.1-flash-lite-image',
+      providerSlug: 'google',
+      baseUrl: '',
+    },
+    {
+      id: 'mdl-or-gpt5-image',
+      displayName: 'GPT-5 Image',
+      modelKey: 'openai/gpt-5-image',
+      providerSlug: 'openrouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+    },
+  ];
+
+  // Selecting OpenRouter Gemini chat model picks OpenRouter Gemini image model first
+  const forOrGemini = selectImageCandidateForPreferredModel(pool, {
+    id: 'mdl-or-gemini-38-flash',
+    modelKey: 'google/gemini-3.8-flash',
+    providerSlug: 'openrouter',
+    displayName: 'Gemini 3.8 Flash',
+  });
+  assert.equal(forOrGemini?.modelKey, 'google/gemini-3.1-flash-image');
+
+  // Selecting direct Google Gemini chat model picks direct Google Gemini image model first
+  const forDirectGemini = selectImageCandidateForPreferredModel(pool, {
+    id: 'mdl-gemini-hydrogen',
+    modelKey: 'gemini-2.5-flash',
+    providerSlug: 'google',
+    displayName: 'Gemini 2.5 Flash',
+  });
+  assert.equal(forDirectGemini?.modelKey, 'gemini-3.1-flash-lite-image');
+
+  // Selecting OpenRouter GPT chat model picks OpenRouter GPT image model first
+  const forOrGpt = selectImageCandidateForPreferredModel(pool, {
+    id: 'mdl-or-gpt54',
+    modelKey: 'openai/gpt-5.4',
+    providerSlug: 'openrouter',
+    displayName: 'GPT-5.4',
+  });
+  assert.equal(forOrGpt?.modelKey, 'openai/gpt-5-image');
+
+  // Selecting direct OpenAI GPT chat model picks direct OpenAI GPT Image 1 first
+  const forDirectGpt = selectImageCandidateForPreferredModel(pool, {
+    id: 'mdl-gpt-4o',
+    modelKey: 'gpt-4o',
+    providerSlug: 'openai',
+    displayName: 'GPT-4o',
+  });
+  assert.equal(forDirectGpt?.modelKey, 'gpt-image-1');
+
+  // Selecting an image-capable model directly selects that exact model
+  const exactImg = selectImageCandidateForPreferredModel(pool, {
+    id: 'mdl-gemini-image',
+    modelKey: 'gemini-3.1-flash-lite-image',
+    providerSlug: 'google',
+    displayName: 'Gemini Flash Image',
+  });
+  assert.equal(exactImg?.id, 'mdl-gemini-image');
+});
+
+test('resolveFileStudioModel returns a valid configured model and respects auto fallback', () => {
+  const autoResolved = resolveFileStudioModel();
+  assert.ok(autoResolved.modelKey.length > 0);
+  assert.ok(autoResolved.displayName.length > 0);
+});
+

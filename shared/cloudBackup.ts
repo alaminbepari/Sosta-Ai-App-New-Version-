@@ -84,7 +84,6 @@ export interface CloudPlatformSettingsPayload {
   defaultNewUserModelId: string;
   backgroundModelId: string;
   openrouterProfitMarginPercent: number;
-  smartBrainMode: 'same_family' | 'cross_provider' | 'off';
   globalSystemPrompt: string;
   providerFamilyVisibility: ProviderFamilyVisibilityMap;
   providerFamilyBranding: ProviderFamilyBrandingMap;

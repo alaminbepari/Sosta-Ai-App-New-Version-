@@ -39,12 +39,14 @@ import { processLogoImageFile } from '../lib/logoUploadUtils';
 import { ProviderBrandLogo } from './ProviderBrandLogo';
 import {
   Activity,
+  AlertTriangle,
   ArrowLeft,
   BarChart3,
-  Brain,
   Check,
   CheckCircle2,
   Clock,
+  Cloud,
+  CloudOff,
   Copy,
   Cpu,
   CreditCard,
@@ -80,6 +82,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { onAuthStateChanged, signInWithPopup, type User as FirebaseUser } from 'firebase/auth';
 import {
   Area,
   AreaChart,
@@ -115,6 +118,7 @@ import {
   formatApiProviderLabel,
   formatUsdPrice,
   isChatCapableModel,
+  isOwnerAdminEmail,
   isPromoCampaignActive,
   validateStrongAdminPassword,
 } from '../../shared/billingLogic';
@@ -124,15 +128,19 @@ import {
   calculateManualBdtAmount,
   getManualTransferActionLabel,
 } from '../../shared/manualPaymentLogic';
-import { api } from '../lib/api';
-import { auth } from '../lib/firebase';
+import {
+  api,
+  beginGoogleSignInFlow,
+  endGoogleSignInFlow,
+  setOnAdminMutationHandler,
+} from '../lib/api';
+import { auth, googleAuthProvider } from '../lib/firebase';
 import {
   loadFirestorePaymentConfig,
   reconcileAdminCloudState,
   saveFullCloudAdminBackups,
 } from '../lib/firestoreSync';
 
-const OWNER_ADMIN_EMAIL = 'shuvoniloy7@gmail.com';
 const ALL_CAPABILITIES: ModelCapability[] = [
   'chat',
   'writing',
@@ -210,9 +218,6 @@ export function AdminDashboard({
 
   // Overview state
   const [kpis, setKpis] = useState<Awaited<ReturnType<typeof api.adminOverview>>['kpis'] | null>(null);
-  const [smartBrainStats, setSmartBrainStats] = useState<
-    Awaited<ReturnType<typeof api.adminOverview>>['smartBrainStats'] | null
-  >(null);
   const [dailyUsage, setDailyUsage] = useState<
     Awaited<ReturnType<typeof api.adminOverview>>['dailyUsage']
   >([]);
@@ -362,6 +367,15 @@ export function AdminDashboard({
   const [revokingSessions, setRevokingSessions] = useState(false);
 
   const cloudSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [firebaseAdminUser, setFirebaseAdminUser] = useState<FirebaseUser | null>(
+    () => auth.currentUser
+  );
+  const [cloudSyncState, setCloudSyncState] = useState<
+    'unconnected' | 'syncing' | 'synced' | 'error'
+  >(() => (auth.currentUser?.emailVerified ? 'syncing' : 'unconnected'));
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const [lastCloudSyncAt, setLastCloudSyncAt] = useState<string | null>(null);
+  const [connectingCloudGoogle, setConnectingCloudGoogle] = useState(false);
 
   const flashNotice = (msg: string) => {
     setNotice(msg);
@@ -369,25 +383,59 @@ export function AdminDashboard({
     setTimeout(() => setNotice(null), 3500);
   };
 
-  const syncCloudBackupNow = useCallback(async (): Promise<boolean> => {
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      setFirebaseAdminUser(fbUser);
+      if (!fbUser?.emailVerified) {
+        setCloudSyncState('unconnected');
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  const syncCloudBackupNow = useCallback(async (): Promise<{
+    ok: boolean;
+    errorMessage?: string;
+  }> => {
     if (!auth.currentUser?.emailVerified) {
-      return false;
+      setCloudSyncState('unconnected');
+      const msg =
+        'Google Admin session is not connected. Click "Connect Google Cloud Sync" above so your settings persist across publishes.';
+      setCloudSyncError(msg);
+      return { ok: false, errorMessage: msg };
     }
+    setCloudSyncState('syncing');
+    setCloudSyncError(null);
     try {
       const snapshot = await api.adminCloudSnapshot();
       const res = await saveFullCloudAdminBackups(
         snapshot,
         auth.currentUser?.email || user.email
       );
-      return res.ok;
-    } catch {
-      return false;
+      if (res.ok) {
+        setCloudSyncState('synced');
+        setCloudSyncError(null);
+        setLastCloudSyncAt(new Date().toISOString());
+        return { ok: true };
+      }
+      setCloudSyncState('error');
+      const errMsg = res.errorMessage || `Cloud sync failed (${res.failedDocs.join(', ')}).`;
+      setCloudSyncError(errMsg);
+      return { ok: false, errorMessage: errMsg };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Cloud backup sync failed.';
+      setCloudSyncState('error');
+      setCloudSyncError(errMsg);
+      return { ok: false, errorMessage: errMsg };
     }
   }, [user.email]);
 
   const scheduleCloudBackupSync = useCallback(
     (delayMs = 350) => {
-      if (!auth.currentUser?.emailVerified) return;
+      if (!auth.currentUser?.emailVerified) {
+        setCloudSyncState('unconnected');
+        return;
+      }
       if (cloudSyncTimerRef.current) {
         clearTimeout(cloudSyncTimerRef.current);
       }
@@ -398,6 +446,15 @@ export function AdminDashboard({
     },
     [syncCloudBackupNow]
   );
+
+  useEffect(() => {
+    setOnAdminMutationHandler(() => {
+      scheduleCloudBackupSync(400);
+    });
+    return () => {
+      setOnAdminMutationHandler(null);
+    };
+  }, [scheduleCloudBackupSync]);
 
   useEffect(() => {
     return () => {
@@ -413,7 +470,6 @@ export function AdminDashboard({
       if (tab === 'overview') {
         const [res, sRes] = await Promise.all([api.adminOverview(), api.adminSettings()]);
         setKpis(res.kpis);
-        setSmartBrainStats(res.smartBrainStats ?? null);
         setDailyUsage(res.dailyUsage);
         setProviderBreakdown(res.providerBreakdown ?? []);
         setModelBreakdown(res.modelBreakdown);
@@ -509,31 +565,135 @@ export function AdminDashboard({
     void loadTabData();
   }, [loadTabData]);
 
-  const hasReconciledCloudRef = useRef(false);
+  const reconciledFirebaseUidRef = useRef<string | null>(null);
   const onCatalogUpdatedRef = useRef(onCatalogUpdated);
   onCatalogUpdatedRef.current = onCatalogUpdated;
   const loadTabDataRef = useRef(loadTabData);
   loadTabDataRef.current = loadTabData;
 
   useEffect(() => {
-    if (hasReconciledCloudRef.current || !auth.currentUser?.emailVerified) return;
-    hasReconciledCloudRef.current = true;
+    const fbUid = firebaseAdminUser?.emailVerified ? firebaseAdminUser.uid : null;
+    if (!fbUid) {
+      setCloudSyncState('unconnected');
+      return;
+    }
+    if (reconciledFirebaseUidRef.current === fbUid) return;
+    reconciledFirebaseUidRef.current = fbUid;
     let active = true;
+    setCloudSyncState('syncing');
+    setCloudSyncError(null);
     void reconcileAdminCloudState({
       getSnapshot: api.adminCloudSnapshot,
       restoreSnapshot: api.adminCloudRestore,
-      updatedBy: auth.currentUser?.email || user.email,
+      updatedBy: firebaseAdminUser?.email || user.email,
     }).then((res) => {
       if (!active) return;
       if (res.action === 'restored') {
+        setCloudSyncState('synced');
+        setLastCloudSyncAt(res.cloudUpdatedAt || new Date().toISOString());
         onCatalogUpdatedRef.current();
         void loadTabDataRef.current();
+      } else if (res.action === 'backed_up' || res.action === 'in_sync') {
+        setCloudSyncState('synced');
+        setLastCloudSyncAt(res.cloudUpdatedAt || new Date().toISOString());
+      } else if (res.action === 'error') {
+        setCloudSyncState('error');
+        setCloudSyncError(res.errorMessage || 'Could not sync with Firestore cloud backup.');
+      } else {
+        setCloudSyncState('unconnected');
       }
     });
     return () => {
       active = false;
     };
-  }, [user.email]);
+  }, [firebaseAdminUser?.uid, firebaseAdminUser?.email, firebaseAdminUser?.emailVerified, user.email]);
+
+  const handleConnectGoogleCloudSync = async () => {
+    setConnectingCloudGoogle(true);
+    setCloudSyncError(null);
+    setError(null);
+    beginGoogleSignInFlow();
+    try {
+      const cred = await signInWithPopup(auth, googleAuthProvider);
+      if (!cred.user.emailVerified) {
+        setCloudSyncState('error');
+        setCloudSyncError('Please verify your Google account email to enable Cloud Sync.');
+        return;
+      }
+      setFirebaseAdminUser(cred.user);
+      reconciledFirebaseUidRef.current = cred.user.uid;
+      setCloudSyncState('syncing');
+      const res = await reconcileAdminCloudState({
+        getSnapshot: api.adminCloudSnapshot,
+        restoreSnapshot: api.adminCloudRestore,
+        updatedBy: cred.user.email || user.email,
+      });
+      if (res.action === 'error') {
+        setCloudSyncState('error');
+        setCloudSyncError(res.errorMessage || 'Firestore rejected cloud backup.');
+        setError(res.errorMessage || 'Firestore rejected cloud backup.');
+      } else if (res.action === 'restored') {
+        setCloudSyncState('synced');
+        setLastCloudSyncAt(res.cloudUpdatedAt || new Date().toISOString());
+        onCatalogUpdatedRef.current();
+        void loadTabDataRef.current();
+        flashNotice('Google Cloud Sync connected & saved cloud settings restored.');
+      } else {
+        setCloudSyncState('synced');
+        setLastCloudSyncAt(res.cloudUpdatedAt || new Date().toISOString());
+        flashNotice('Google Cloud Sync connected — all Admin Panel settings are now backed up to Firestore.');
+      }
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
+        const msg =
+          code === 'auth/popup-blocked'
+            ? 'Popup blocked by browser. Allow popups to connect Google Cloud Sync.'
+            : err instanceof Error
+            ? err.message
+            : 'Could not connect Google Cloud Sync.';
+        setCloudSyncError(msg);
+        setError(msg);
+      }
+    } finally {
+      endGoogleSignInFlow();
+      setConnectingCloudGoogle(false);
+    }
+  };
+
+  const handleRestoreFromCloudNow = async () => {
+    if (!auth.currentUser?.emailVerified) {
+      setError('Connect Google Cloud Sync first to restore saved cloud settings.');
+      return;
+    }
+    setCloudSyncState('syncing');
+    setCloudSyncError(null);
+    setError(null);
+    const res = await reconcileAdminCloudState({
+      getSnapshot: api.adminCloudSnapshot,
+      restoreSnapshot: api.adminCloudRestore,
+      updatedBy: auth.currentUser.email || user.email,
+      forcePullCloud: true,
+    });
+    if (res.action === 'restored') {
+      setCloudSyncState('synced');
+      setLastCloudSyncAt(res.cloudUpdatedAt || new Date().toISOString());
+      onCatalogUpdatedRef.current();
+      void loadTabDataRef.current();
+      flashNotice(`Restored [${(res.sections || []).join(', ')}] from Firestore cloud backup.`);
+    } else if (res.action === 'error') {
+      setCloudSyncState('error');
+      setCloudSyncError(res.errorMessage || 'Failed to restore from Firestore.');
+      setError(res.errorMessage || 'Failed to restore from Firestore.');
+    } else {
+      setCloudSyncState('synced');
+      if (res.errorMessage) {
+        setError(res.errorMessage);
+      } else {
+        flashNotice('Local server is already in sync with Firestore cloud backup.');
+      }
+    }
+  };
 
   const handleToggleUserStatus = async (
     target: Awaited<ReturnType<typeof api.adminUsers>>['users'][number]
@@ -558,10 +718,10 @@ export function AdminDashboard({
       const res = await api.adminUpdateManualPaymentConfig(manualPaymentConfig);
       const savedConfig = res.manualPayment ?? manualPaymentConfig;
       setManualPaymentConfig(savedConfig);
-      const cloudSaved = await syncCloudBackupNow();
-      const successMsg = cloudSaved
-        ? 'Manual bKash & Nagad settings saved (synced to server & cloud).'
-        : 'Manual bKash & Nagad settings saved.';
+      const cloudRes = await syncCloudBackupNow();
+      const successMsg = cloudRes.ok
+        ? 'Manual bKash & Nagad settings saved & backed up to Firestore cloud.'
+        : 'Manual bKash & Nagad settings saved locally (connect Google Cloud Sync to persist across publishes).';
       setManualPayFeedback({ type: 'success', text: successMsg });
       flashNotice(successMsg);
     } catch (err) {
@@ -637,7 +797,7 @@ export function AdminDashboard({
     try {
       const delta = Number(creditDeltaInput) || 0;
       const isProtected =
-        editingUser.id === user.id || editingUser.email.toLowerCase() === OWNER_ADMIN_EMAIL;
+        editingUser.id === user.id || isOwnerAdminEmail(editingUser.email);
       await api.adminUpdateUser(editingUser.id, {
         name: editUserName.trim() || undefined,
         role: isProtected ? undefined : editUserRole,
@@ -1152,7 +1312,7 @@ export function AdminDashboard({
     try {
       const prevPath = window.location.pathname;
       const res = await api.adminUpdateSettings(settings);
-      const cloudSynced = await syncCloudBackupNow();
+      const cloudRes = await syncCloudBackupNow();
       if (res.adminPortalPath && res.adminPortalPath !== prevPath) {
         onPortalPathChanged?.(res.adminPortalPath);
         flashNotice(
@@ -1160,43 +1320,15 @@ export function AdminDashboard({
         );
       } else {
         flashNotice(
-          cloudSynced
+          cloudRes.ok
             ? 'System settings saved & secured to Firestore cloud backup.'
-            : 'System settings saved to server.'
+            : 'System settings saved locally (connect Google Cloud Sync so changes survive Publish).'
         );
       }
       onCatalogUpdated();
       void loadTabData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save system settings.');
-    }
-  };
-
-  const [savingSmartBrain, setSavingSmartBrain] = useState(false);
-
-  const handleQuickSmartBrainChange = async (
-    nextMode: 'same_family' | 'cross_provider' | 'off'
-  ) => {
-    if (!settings) return;
-    setSavingSmartBrain(true);
-    setError(null);
-    try {
-      const nextSettings = { ...settings, smartBrainMode: nextMode };
-      await api.adminUpdateSettings(nextSettings);
-      setSettings(nextSettings);
-      const modeLabel =
-        nextMode === 'same_family'
-          ? 'Same-Family Smart Brain (Recommended)'
-          : nextMode === 'cross_provider'
-          ? 'Cross-Provider Ultra-Saver'
-          : 'Off';
-      flashNotice(`Zero-Cost AI Smart Brain set to ${modeLabel}.`);
-      onCatalogUpdated();
-      scheduleCloudBackupSync();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update AI Smart Brain mode.');
-    } finally {
-      setSavingSmartBrain(false);
     }
   };
 
@@ -1436,6 +1568,111 @@ export function AdminDashboard({
 
         <main className="flex-1 overflow-y-auto px-6 py-7">
           <div className="max-w-6xl mx-auto space-y-6">
+            {/* Persistent Cloud Backup Status Banner */}
+            {cloudSyncState === 'unconnected' ? (
+              <div className="rounded-xl border border-amber-300 dark:border-amber-500/40 bg-amber-50/90 dark:bg-amber-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <CloudOff className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <div className="text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+                    <span className="font-semibold">Cloud Backup Paused:</span> You are signed in with a local session only. Changes will reset when you publish unless you connect your Google Admin account to Firestore.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={connectingCloudGoogle}
+                  onClick={() => void handleConnectGoogleCloudSync()}
+                  className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-60 transition-colors"
+                >
+                  <Cloud className="w-3.5 h-3.5" />
+                  <span>{connectingCloudGoogle ? 'Connecting...' : 'Connect Google Cloud Sync'}</span>
+                </button>
+              </div>
+            ) : cloudSyncState === 'error' ? (
+              <div className="rounded-xl border border-red-300 dark:border-red-500/40 bg-red-50/90 dark:bg-red-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+                  <div className="text-xs text-red-800 dark:text-red-200 leading-relaxed">
+                    <span className="font-semibold">Cloud Sync Error:</span> {cloudSyncError || 'Could not write admin settings to Firestore.'}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void syncCloudBackupNow().then((res) => {
+                        if (res.ok) {
+                          flashNotice('All Admin Panel settings synced to Firestore cloud backup.');
+                        } else if (res.errorMessage) {
+                          setError(res.errorMessage);
+                        }
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white bg-red-600 hover:bg-red-700 transition-colors"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Retry Sync</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={connectingCloudGoogle}
+                    onClick={() => void handleConnectGoogleCloudSync()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-red-300 dark:border-red-500/40 text-red-700 dark:text-red-200 hover:bg-red-100 dark:hover:bg-red-500/20 transition-colors"
+                  >
+                    <span>Switch Google Account</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-500/25 bg-emerald-50/60 dark:bg-emerald-500/5 px-4 py-2 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs text-emerald-800 dark:text-emerald-300">
+                  <Cloud className="w-3.5 h-3.5 shrink-0" />
+                  <span className="font-medium">
+                    {cloudSyncState === 'syncing'
+                      ? 'Syncing Admin Panel settings to Firestore...'
+                      : 'Firestore Cloud Persistence Active'}
+                  </span>
+                  {firebaseAdminUser?.email && (
+                    <span className="hidden sm:inline text-[11px] text-emerald-700/80 dark:text-emerald-400/80 font-mono">
+                      ({firebaseAdminUser.email})
+                    </span>
+                  )}
+                  {lastCloudSyncAt && cloudSyncState === 'synced' && (
+                    <span className="hidden md:inline text-[11px] text-emerald-700/70 dark:text-emerald-400/70">
+                      · Last synced {new Date(lastCloudSyncAt).toLocaleTimeString()}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={cloudSyncState === 'syncing'}
+                    onClick={() =>
+                      void syncCloudBackupNow().then((res) => {
+                        if (res.ok) {
+                          flashNotice('All Admin Panel settings synced to Firestore cloud backup.');
+                        } else if (res.errorMessage) {
+                          setError(res.errorMessage);
+                        }
+                      })
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium border border-emerald-300 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100/80 dark:hover:bg-emerald-500/15 disabled:opacity-50 transition-colors"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${cloudSyncState === 'syncing' ? 'animate-spin' : ''}`} />
+                    <span>Sync Now</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={cloudSyncState === 'syncing'}
+                    onClick={() => void handleRestoreFromCloudNow()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium border border-slate-300 dark:border-[#242B3E] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#171C2C] disabled:opacity-50 transition-colors"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>Restore Cloud</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {notice && (
               <div
                 role="status"
@@ -1505,94 +1742,6 @@ export function AdminDashboard({
                     </p>
                   </div>
                 </div>
-
-                {(smartBrainStats || settings) && (
-                  <div
-                    data-testid="admin-smart-brain-overview-card"
-                    className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/50 bg-emerald-50/50 dark:bg-emerald-950/20 p-5 flex flex-col gap-4"
-                  >
-                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                      <div className="flex items-start gap-3 min-w-0">
-                        <div className="w-10 h-10 rounded-lg bg-[#4F6BFF]/10 text-[#3B5BFF] dark:text-[#8BA1FF] inline-flex items-center justify-center shrink-0">
-                          <Brain className="w-5 h-5" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h2 className="font-display text-sm font-semibold text-slate-950 dark:text-white">
-                              Zero-Cost AI Smart Brain
-                            </h2>
-                            {settings && (
-                              <span className="text-xs text-slate-500 dark:text-slate-400">
-                                ·{' '}
-                                {(settings.smartBrainMode ?? 'same_family') === 'same_family'
-                                  ? 'Same-Family Active'
-                                  : (settings.smartBrainMode ?? 'same_family') === 'cross_provider'
-                                  ? 'Cross-Provider Ultra-Saver Active'
-                                  : 'Disabled'}
-                              </span>
-                            )}
-                          </div>
-                          <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                            Zero extra LLM calls: instant greeting replies ($0), 24h persistent cache, dynamic output budgets, sliding history trimming, and Auto-mode complexity routing.
-                          </p>
-                        </div>
-                      </div>
-                      {settings && (
-                        <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-lg bg-white/90 dark:bg-[#0B0E17] border border-slate-200 dark:border-[#1E2436] shrink-0">
-                          {(
-                            [
-                              { id: 'same_family', label: 'Same-Family' },
-                              { id: 'cross_provider', label: 'Ultra-Saver' },
-                              { id: 'off', label: 'Off' },
-                            ] as const
-                          ).map((opt) => {
-                            const active = (settings.smartBrainMode ?? 'same_family') === opt.id;
-                            return (
-                              <button
-                                key={opt.id}
-                                type="button"
-                                disabled={savingSmartBrain}
-                                onClick={() => void handleQuickSmartBrainChange(opt.id)}
-                                className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
-                                  active
-                                    ? 'bg-[#4F6BFF] text-white shadow-xs'
-                                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
-                                }`}
-                              >
-                                {opt.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                    {smartBrainStats && (
-                      <div className="flex flex-wrap items-center gap-6 pt-3 border-t border-emerald-200/70 dark:border-emerald-900/40">
-                        <div>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">Est. API Saved</p>
-                          <p className="font-mono text-base font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">
-                            ${smartBrainStats.totalSavedUsd.toFixed(4)}
-                          </p>
-                        </div>
-                        <div>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">Model Switches</p>
-                          <p className="font-mono text-base font-bold text-slate-900 dark:text-white tabular-nums">
-                            {smartBrainStats.modelSwitches.toLocaleString()}
-                          </p>
-                        </div>
-                        <div>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">$0 Instant / Cache Hits</p>
-                          <p className="font-mono text-base font-bold text-slate-900 dark:text-white tabular-nums">
-                            {smartBrainStats.cacheHits.toLocaleString()}
-                            <span className="ml-1.5 text-[11px] font-normal text-slate-500">
-                              ({smartBrainStats.cachedEntries} cached)
-                            </span>
-                          </p>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
 
                 {/* Usage Trend Chart */}
                 <div className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] p-5">
@@ -1685,8 +1834,6 @@ export function AdminDashboard({
                                           ? 'bg-teal-500'
                                           : p.provider_slug === 'anthropic'
                                           ? 'bg-amber-500'
-                                          : p.provider_slug === 'smart-brain-cache'
-                                          ? 'bg-violet-500'
                                           : 'bg-slate-400'
                                       }`}
                                       aria-hidden="true"
@@ -1868,7 +2015,7 @@ export function AdminDashboard({
                         ) : (
                           users.map((u) => {
                             const isOwnerOrSelf =
-                              u.id === user.id || u.email.toLowerCase() === OWNER_ADMIN_EMAIL;
+                              u.id === user.id || isOwnerAdminEmail(u.email);
                             return (
                               <tr key={u.id}>
                                 <td className="py-3 px-4">
@@ -1990,7 +2137,7 @@ export function AdminDashboard({
                           value={editUserRole}
                           disabled={
                             editingUser.id === user.id ||
-                            editingUser.email.toLowerCase() === OWNER_ADMIN_EMAIL
+                            isOwnerAdminEmail(editingUser.email)
                           }
                           onChange={(val) => setEditUserRole(val as 'user' | 'admin')}
                           options={[
@@ -2073,7 +2220,7 @@ export function AdminDashboard({
                           <span>Force Logout Devices</span>
                         </button>
                         {editingUser.id !== user.id &&
-                          editingUser.email.toLowerCase() !== OWNER_ADMIN_EMAIL && (
+                          !isOwnerAdminEmail(editingUser.email) && (
                             <button
                               type="button"
                               onClick={() => void handleDeleteUser(editingUser.id, editingUser.email)}
@@ -5223,52 +5370,6 @@ export function AdminDashboard({
                     </p>
                   </div>
 
-                  {/* Zero-Cost AI Smart Brain Highlight Control */}
-                  <div
-                    data-testid="admin-smart-brain-settings-card"
-                    className="rounded-xl border border-[#4F6BFF]/30 bg-[#4F6BFF]/[0.04] dark:bg-[#4F6BFF]/[0.07] p-4 flex flex-col md:flex-row md:items-center justify-between gap-4"
-                  >
-                    <div className="flex items-start gap-3 min-w-0">
-                      <div className="w-10 h-10 rounded-lg bg-[#4F6BFF]/15 text-[#3B5BFF] dark:text-[#8BA1FF] inline-flex items-center justify-center shrink-0">
-                        <Brain className="w-5 h-5" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-slate-950 dark:text-white">
-                          Zero-Cost AI Smart Brain (Cost Optimizer)
-                        </p>
-                        <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                          Runs locally in &lt;1ms with zero extra API calls. Auto-adjusts output tokens, history window, repeat cache ($0), and Auto-mode model tier. Manual model picks are never overridden.
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-lg bg-white dark:bg-[#0B0E17] border border-slate-200 dark:border-[#242B3E] shrink-0">
-                      {(
-                        [
-                          { id: 'same_family', label: 'Same-Family (Rec.)' },
-                          { id: 'cross_provider', label: 'Cross-Provider Saver' },
-                          { id: 'off', label: 'Off' },
-                        ] as const
-                      ).map((opt) => {
-                        const active = (settings.smartBrainMode ?? 'same_family') === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            disabled={savingSmartBrain}
-                            onClick={() => void handleQuickSmartBrainChange(opt.id)}
-                            className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
-                              active
-                                ? 'bg-[#4F6BFF] text-white'
-                                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#171C2C]'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
                   {/* App Icon & Logo Downloads */}
                   <div className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-slate-50/70 dark:bg-[#0B0E17] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div className="flex items-center gap-3.5">
@@ -5402,39 +5503,6 @@ export function AdminDashboard({
                       })()}
                     </div>
                     <div>
-                      <label htmlFor="sys-smart-brain" className="block text-xs mb-1 text-slate-500">
-                        AI Smart Brain (Cost Optimizer)
-                      </label>
-                      <CustomSelectDropdown
-                        id="sys-smart-brain"
-                        ariaLabel="AI Smart Brain Cost Optimizer Mode"
-                        value={settings.smartBrainMode ?? 'same_family'}
-                        onChange={(val) =>
-                          setSettings({
-                            ...settings,
-                            smartBrainMode: val as 'same_family' | 'cross_provider' | 'off',
-                          })
-                        }
-                        options={[
-                          {
-                            value: 'same_family',
-                            label: 'Same-Family Smart Brain (Recommended)',
-                          },
-                          {
-                            value: 'cross_provider',
-                            label: 'Cross-Provider Ultra-Saver (Max Savings)',
-                          },
-                          {
-                            value: 'off',
-                            label: 'Off (Standard Fixed Limits)',
-                          },
-                        ]}
-                      />
-                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                        Zero extra API calls: instant greeting replies ($0), 24h persistent cache, reasoning effort throttling, dynamic token/history limits, and Auto-mode model routing.
-                      </p>
-                    </div>
-                    <div>
                       <label htmlFor="sys-default-model" className="block text-xs mb-1 text-slate-500">
                         Default Model for New Users
                       </label>
@@ -5467,7 +5535,7 @@ export function AdminDashboard({
                         options={[
                           {
                             value: 'auto',
-                            label: 'Auto (Smart Brain Cost-Saver Router)',
+                            label: 'Auto (Use Active Chat Model)',
                           },
                           ...models
                             .filter((m) => m.isActive && isChatCapableModel(m))
@@ -5678,14 +5746,13 @@ export function AdminDashboard({
                     <button
                       type="button"
                       onClick={() => {
-                        void syncCloudBackupNow().then((ok) => {
-                          if (ok) {
+                        void syncCloudBackupNow().then((res) => {
+                          if (res.ok) {
                             flashNotice('All settings, models, plans, security & accounts backed up to Firestore.');
                           } else {
                             setError(
-                              auth.currentUser?.emailVerified
-                                ? 'Could not reach Firestore cloud backup. Please try again.'
-                                : 'Sign in with Google Admin to sync protected cloud vault backups.'
+                              res.errorMessage ||
+                                'Could not reach Firestore cloud backup. Please try again.'
                             );
                           }
                         });

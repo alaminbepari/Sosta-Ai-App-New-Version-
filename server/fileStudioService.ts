@@ -19,7 +19,9 @@ import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { chromium } from 'playwright';
 import PptxGenJS from 'pptxgenjs';
 import * as XLSX from 'xlsx';
-import type { ImageAspectRatio, ProviderSlug } from '../shared/types';
+import type { AttachmentPayload, ImageAspectRatio, ModelCapability, ProviderSlug } from '../shared/types';
+import { isChatCapableModel } from '../shared/billingLogic';
+import { classifyModelProviderFamily } from '../shared/providerFamilies';
 import {
   getFileStudioFormatMeta,
   sanitizeFileStudioFileName,
@@ -39,22 +41,124 @@ import {
 } from './aiRouter';
 import { db, getFileStudioConfig } from './db';
 
-interface ResolvedFileStudioModel {
+export interface ResolvedFileStudioModel {
   id: string;
   displayName: string;
   modelKey: string;
   providerSlug: ProviderSlug;
   baseUrl: string;
   envKeyName: string;
+  maxOutputTokens?: number;
+}
+
+export interface PreferredStudioModelContext {
+  id?: string;
+  modelKey?: string;
+  providerSlug?: ProviderSlug;
+  displayName?: string;
+  capabilities?: string[];
+  maxOutputTokens?: number;
+}
+
+export interface ImageCandidateModel {
+  id?: string;
+  displayName: string;
+  modelKey: string;
+  providerSlug: ProviderSlug;
+  baseUrl: string;
+}
+
+function parseCapabilitiesJson(raw: unknown): ModelCapability[] {
+  if (Array.isArray(raw)) return raw.map((c) => String(c) as ModelCapability);
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.map((c) => String(c) as ModelCapability);
+    } catch {
+      // ignore invalid JSON
+    }
+  }
+  return ['chat'];
+}
+
+function classifyImageCandidateFamily(candidate: {
+  id?: string;
+  modelKey: string;
+  displayName: string;
+  providerSlug: ProviderSlug;
+}): string | null {
+  return classifyModelProviderFamily({
+    id: candidate.id || candidate.modelKey,
+    modelKey: candidate.modelKey,
+    displayName: candidate.displayName,
+    providerSlug: candidate.providerSlug,
+    capabilities: ['chat'],
+  });
+}
+
+export function selectImageCandidateForPreferredModel(
+  candidates: ImageCandidateModel[],
+  preferredModel?: PreferredStudioModelContext
+): ImageCandidateModel | null {
+  if (candidates.length === 0) return null;
+  if (!preferredModel) return candidates[0];
+
+  if (preferredModel.id) {
+    const exactIdMatch = candidates.find((c) => c.id && c.id === preferredModel.id);
+    if (exactIdMatch) return exactIdMatch;
+  }
+  if (preferredModel.modelKey && preferredModel.providerSlug) {
+    const exactKeyMatch = candidates.find(
+      (c) =>
+        c.providerSlug === preferredModel.providerSlug &&
+        c.modelKey.toLowerCase() === preferredModel.modelKey!.toLowerCase()
+    );
+    if (exactKeyMatch) return exactKeyMatch;
+  }
+
+  const preferredFamily = classifyModelProviderFamily({
+    id: preferredModel.id || preferredModel.modelKey || 'preferred',
+    modelKey: preferredModel.modelKey || '',
+    displayName: preferredModel.displayName || '',
+    providerSlug: preferredModel.providerSlug,
+    capabilities: ['chat'],
+  });
+
+  let bestCandidate: ImageCandidateModel = candidates[0];
+  let bestScore = -1;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    const candidateFamily = classifyImageCandidateFamily(candidate);
+    let score = candidates.length - i;
+
+    if (preferredFamily && candidateFamily === preferredFamily) {
+      score += 1000;
+    }
+    if (preferredModel.providerSlug && candidate.providerSlug === preferredModel.providerSlug) {
+      score += 250;
+    }
+    if (/gpt-image|gpt-5.*image|gemini-3\.1-flash-image|gemini-2\.5-flash-image|gemini-3-pro-image/i.test(candidate.modelKey)) {
+      score += 25;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestCandidate = candidate;
+    }
+  }
+
+  return bestCandidate;
 }
 
 export function resolveFileStudioModel(preferredModelId?: string): ResolvedFileStudioModel {
   const cfg = getFileStudioConfig();
-  const targetId = (preferredModelId || cfg.modelId || 'auto').trim();
+  const explicitId = (preferredModelId || '').trim();
+  const cfgId = (cfg.modelId || 'auto').trim();
 
   const rows = db
     .prepare(
-      `SELECT m.id, m.display_name, m.model_key, m.is_active,
+      `SELECT m.id, m.display_name, m.model_key, m.capabilities_json, m.max_output_tokens, m.is_active,
               p.slug as provider_slug, p.base_url, p.env_key_name, p.is_active as provider_active
        FROM ai_models m
        JOIN ai_providers p ON p.id = m.provider_id
@@ -62,7 +166,7 @@ export function resolveFileStudioModel(preferredModelId?: string): ResolvedFileS
     )
     .all() as Array<Record<string, unknown>>;
 
-  const mapped: ResolvedFileStudioModel[] = rows
+  const mapped: Array<ResolvedFileStudioModel & { capabilities: ModelCapability[] }> = rows
     .filter((r) => Boolean(r.is_active) && Boolean(r.provider_active))
     .map((r) => ({
       id: String(r.id),
@@ -71,19 +175,49 @@ export function resolveFileStudioModel(preferredModelId?: string): ResolvedFileS
       providerSlug: String(r.provider_slug) as ProviderSlug,
       baseUrl: String(r.base_url || ''),
       envKeyName: String(r.env_key_name || 'FREEMODEL_API_KEY'),
+      maxOutputTokens: Number(r.max_output_tokens || 8192),
+      capabilities: parseCapabilitiesJson(r.capabilities_json),
     }));
 
-  if (targetId && targetId !== 'auto') {
+  const configuredChatModels = mapped.filter(
+    (m) => isProviderEnvConfigured(m.envKeyName) && isChatCapableModel({ capabilities: m.capabilities })
+  );
+
+  for (const targetId of [explicitId, cfgId]) {
+    if (!targetId || targetId === 'auto') continue;
     const exact = mapped.find((m) => m.id === targetId);
     if (exact && isProviderEnvConfigured(exact.envKeyName)) {
-      return exact;
+      if (isChatCapableModel({ capabilities: exact.capabilities })) {
+        return exact;
+      }
+      // If user picked an image/video-only model and then asked for a text document (PDF/DOCX/etc.),
+      // stay inside the same provider family first before falling back to other models.
+      const targetFamily = classifyModelProviderFamily({
+        id: exact.id,
+        modelKey: exact.modelKey,
+        displayName: exact.displayName,
+        providerSlug: exact.providerSlug,
+        capabilities: ['chat'],
+      });
+      const sameFamilyChat = configuredChatModels.find(
+        (m) =>
+          classifyModelProviderFamily({
+            id: m.id,
+            modelKey: m.modelKey,
+            displayName: m.displayName,
+            providerSlug: m.providerSlug,
+            capabilities: ['chat'],
+          }) === targetFamily
+      );
+      if (sameFamilyChat) {
+        return sameFamilyChat;
+      }
     }
   }
 
-  const configured = mapped.filter((m) => isProviderEnvConfigured(m.envKeyName));
   const preferred =
-    configured.find((m) => /gpt-6-luna|gpt-4o|claude-haiku|gemini/i.test(m.modelKey)) ||
-    configured[0];
+    configuredChatModels.find((m) => /gpt-6-luna|gpt-4o|claude-haiku|gemini/i.test(m.modelKey)) ||
+    configuredChatModels[0];
 
   if (preferred) {
     return preferred;
@@ -97,6 +231,7 @@ export function resolveFileStudioModel(preferredModelId?: string): ResolvedFileS
       providerSlug: 'freemodel',
       baseUrl: FREEMODEL_BASE_URL,
       envKeyName: 'FREEMODEL_API_KEY',
+      maxOutputTokens: 8192,
     };
   }
 
@@ -107,6 +242,7 @@ export function resolveFileStudioModel(preferredModelId?: string): ResolvedFileS
     providerSlug: 'google',
     baseUrl: '',
     envKeyName: 'GEMINI_API_KEY',
+    maxOutputTokens: 8192,
   };
 }
 
@@ -125,71 +261,93 @@ export function getHybridImageProvidersReadiness(): {
   };
 }
 
-function findConfiguredPaidImageModel(): {
-  displayName: string;
-  modelKey: string;
-  providerSlug: ProviderSlug;
-  baseUrl: string;
-} | null {
+function findConfiguredPaidImageModel(preferredModel?: PreferredStudioModelContext): ImageCandidateModel | null {
+  const pool: ImageCandidateModel[] = [];
+  const pushUnique = (item: ImageCandidateModel) => {
+    if (
+      !pool.some(
+        (existing) =>
+          existing.providerSlug === item.providerSlug &&
+          existing.modelKey.toLowerCase() === item.modelKey.toLowerCase()
+      )
+    ) {
+      pool.push(item);
+    }
+  };
+
   if (isProviderEnvConfigured('OPENAI_API_KEY')) {
-    return {
+    pushUnique({
       displayName: 'GPT Image 1',
       modelKey: 'gpt-image-1',
       providerSlug: 'openai',
       baseUrl: 'https://api.openai.com/v1',
-    };
+    });
   }
 
   const rows = db
     .prepare(
-      `SELECT m.display_name, m.model_key, m.capabilities_json,
+      `SELECT m.id, m.display_name, m.model_key, m.capabilities_json,
               p.slug as provider_slug, p.base_url, p.env_key_name
        FROM ai_models m
        JOIN ai_providers p ON p.id = m.provider_id
-       WHERE m.is_active = 1 AND p.is_active = 1`
+       WHERE m.is_active = 1 AND p.is_active = 1
+       ORDER BY m.min_plan_tier ASC, m.display_name ASC`
     )
     .all() as Array<Record<string, unknown>>;
 
-  const configuredRows = rows
-    .filter((r) => String(r.capabilities_json || '').includes('"image"') && isProviderEnvConfigured(String(r.env_key_name || '')))
-    .map((r) => ({
+  for (const r of rows) {
+    const caps = parseCapabilitiesJson(r.capabilities_json);
+    const envKeyName = String(r.env_key_name || '');
+    if (!caps.includes('image') || !isProviderEnvConfigured(envKeyName)) continue;
+    pushUnique({
+      id: String(r.id),
       displayName: String(r.display_name),
       modelKey: String(r.model_key),
       providerSlug: String(r.provider_slug) as ProviderSlug,
       baseUrl: String(r.base_url || ''),
-    }));
+    });
+  }
 
-  const preferredGptImage =
-    configuredRows.find((r) => /gpt-image|gpt-5.*image/i.test(r.modelKey)) ||
-    configuredRows[0];
-
-  if (preferredGptImage) {
-    return preferredGptImage;
+  if (isProviderEnvConfigured('GEMINI_API_KEY')) {
+    pushUnique({
+      displayName: 'Gemini Flash Image',
+      modelKey: 'gemini-2.5-flash-image',
+      providerSlug: 'google',
+      baseUrl: '',
+    });
   }
 
   if (isProviderEnvConfigured('OPENROUTER_API_KEY')) {
-    return {
+    pushUnique({
       displayName: 'GPT Image 1 (OpenRouter)',
       modelKey: 'openai/gpt-image-1',
       providerSlug: 'openrouter',
       baseUrl: 'https://openrouter.ai/api/v1',
-    };
+    });
   }
 
-  return null;
+  return selectImageCandidateForPreferredModel(pool, preferredModel);
 }
 
 async function runFileStudioLlm(params: {
   systemInstruction: string;
   userPrompt: string;
   maxOutputTokens?: number;
+  preferredModelId?: string;
+  reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh';
+  attachments?: AttachmentPayload[];
   signal?: AbortSignal;
 }): Promise<{ text: string; modelDisplayName: string }> {
-  const model = resolveFileStudioModel();
+  const model = resolveFileStudioModel(params.preferredModelId);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 55_000);
+  const timer = setTimeout(() => controller.abort(), 75_000);
   const onParentAbort = () => controller.abort();
   params.signal?.addEventListener('abort', onParentAbort, { once: true });
+
+  const resolvedMaxOutputTokens = Math.max(
+    params.maxOutputTokens ?? 6144,
+    Math.min(12288, model.maxOutputTokens || 8192)
+  );
 
   try {
     const res = await routeStreamingCompletion({
@@ -197,9 +355,16 @@ async function runFileStudioLlm(params: {
       baseUrl: model.baseUrl,
       envKeyName: model.envKeyName,
       modelKey: model.modelKey,
-      messages: [{ role: 'user', content: params.userPrompt }],
+      messages: [
+        {
+          role: 'user',
+          content: params.userPrompt,
+          ...(params.attachments && params.attachments.length > 0 ? { attachments: params.attachments } : {}),
+        },
+      ],
       systemInstruction: params.systemInstruction,
-      maxOutputTokens: params.maxOutputTokens ?? 3600,
+      maxOutputTokens: resolvedMaxOutputTokens,
+      reasoningEffort: params.reasoningEffort,
       maxRetries: 1,
       signal: controller.signal,
       onChunk: () => {
@@ -341,6 +506,9 @@ async function generateBuiltInDesignSvg(params: {
   prompt: string;
   aspectRatio: FileStudioAspectRatio;
   style: FileStudioImageStyle;
+  preferredModelId?: string;
+  reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh';
+  attachments?: AttachmentPayload[];
   signal?: AbortSignal;
 }): Promise<{ svg: string; modelDisplayName: string }> {
   const { width, height } = getDimensionsForAspectRatio(params.aspectRatio);
@@ -357,7 +525,10 @@ RULES:
     const out = await runFileStudioLlm({
       systemInstruction,
       userPrompt: `Design this graphic (${width}x${height}): ${params.prompt}`,
-      maxOutputTokens: 3200,
+      maxOutputTokens: 4096,
+      preferredModelId: params.preferredModelId,
+      reasoningEffort: params.reasoningEffort,
+      attachments: params.attachments,
       signal: params.signal,
     });
     return {
@@ -377,6 +548,9 @@ export async function generateHybridImage(params: {
   aspectRatio: FileStudioAspectRatio;
   style: FileStudioImageStyle;
   config: FileStudioAdminConfig;
+  preferredModel?: PreferredStudioModelContext;
+  reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh';
+  attachments?: AttachmentPayload[];
   signal?: AbortSignal;
 }): Promise<{
   title: string;
@@ -402,15 +576,22 @@ export async function generateHybridImage(params: {
   if (params.config.imageMode === 'design-only' || params.config.imageMode === 'free-only') {
     order = ['design'];
   } else {
-    // Always prefer configured Paid Image API (gpt-image-1 / GPT Image) first, with Built-in Design Engine fallback
+    // Always prefer configured Paid Image API first (matched to user's selected model family), with Built-in Design Engine fallback
     order = ['paid', 'design'];
   }
+
+  const refImageAtt = (params.attachments || []).find(
+    (a) =>
+      a.kind === 'image' &&
+      a.dataBase64 &&
+      (a.mimeType === 'image/png' || a.mimeType === 'image/jpeg' || a.mimeType === 'image/webp')
+  );
 
   let lastErr: unknown = null;
 
   for (const tier of order) {
     if (tier === 'paid' && canPaid) {
-      const paidModel = findConfiguredPaidImageModel();
+      const paidModel = findConfiguredPaidImageModel(params.preferredModel);
       if (paidModel) {
         try {
           const paidPrompt = preferDesign
@@ -422,6 +603,12 @@ export async function generateHybridImage(params: {
             modelKey: paidModel.modelKey,
             prompt: paidPrompt,
             aspectRatio: params.aspectRatio as ImageAspectRatio,
+            referenceImage: refImageAtt?.dataBase64
+              ? {
+                  dataBase64: refImageAtt.dataBase64,
+                  mimeType: refImageAtt.mimeType as 'image/png' | 'image/jpeg' | 'image/webp',
+                }
+              : undefined,
           });
           const dataMatch = out.imageDataUrl.match(/^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i);
           if (dataMatch) {
@@ -453,6 +640,9 @@ export async function generateHybridImage(params: {
         prompt: cleanPrompt,
         aspectRatio: params.aspectRatio,
         style: params.style,
+        preferredModelId: params.preferredModel?.id,
+        reasoningEffort: params.reasoningEffort,
+        attachments: params.attachments,
         signal: params.signal,
       });
       const buf = Buffer.from(svg, 'utf8');
@@ -1525,12 +1715,17 @@ export async function generateFileStudioAsset(params: {
   aspectRatio?: FileStudioAspectRatio;
   imageStyle?: FileStudioImageStyle;
   config: FileStudioAdminConfig;
+  preferredModelId?: string;
+  preferredModel?: PreferredStudioModelContext;
+  reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh';
+  attachments?: AttachmentPayload[];
   signal?: AbortSignal;
 }): Promise<FileStudioItemRecord> {
   const cleanPrompt = params.prompt.trim();
   const formatMeta = getFileStudioFormatMeta(params.format);
   const id = `fst-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
   const createdAt = new Date().toISOString();
+  const targetModelId = params.preferredModelId || params.preferredModel?.id;
 
   if (params.format === 'image') {
     const imgRes = await generateHybridImage({
@@ -1538,6 +1733,9 @@ export async function generateFileStudioAsset(params: {
       aspectRatio: params.aspectRatio || '1:1',
       style: params.imageStyle || 'auto',
       config: params.config,
+      preferredModel: params.preferredModel,
+      reasoningEffort: params.reasoningEffort,
+      attachments: params.attachments,
       signal: params.signal,
     });
     const record: FileStudioItemRecord = {
@@ -1567,6 +1765,9 @@ export async function generateFileStudioAsset(params: {
       prompt: cleanPrompt,
       aspectRatio: ar,
       style: params.imageStyle || 'logo',
+      preferredModelId: targetModelId,
+      reasoningEffort: params.reasoningEffort,
+      attachments: params.attachments,
       signal: params.signal,
     });
     const buf = Buffer.from(svg, 'utf8');
@@ -1598,7 +1799,10 @@ export async function generateFileStudioAsset(params: {
 Return ONLY a complete, valid, cleanly indented XML document starting with <?xml version="1.0" encoding="UTF-8"?>.
 Match the user's language (Bangla, Banglish, or English) inside text values while keeping XML tag names clean ASCII. No prose outside the XML.`,
       userPrompt: cleanPrompt,
-      maxOutputTokens: 3400,
+      maxOutputTokens: 6144,
+      preferredModelId: targetModelId,
+      reasoningEffort: params.reasoningEffort,
+      attachments: params.attachments,
       signal: params.signal,
     });
     let xml = extractCodeFenceOrRaw(out.text, 'xml');
@@ -1632,7 +1836,10 @@ Match the user's language (Bangla, Banglish, or English) inside text values whil
       systemInstruction: `You are an expert Data Engineer.
 Return ONLY valid, rich, cleanly structured JSON matching the user's request. No markdown explanation outside the JSON.`,
       userPrompt: cleanPrompt,
-      maxOutputTokens: 3400,
+      maxOutputTokens: 6144,
+      preferredModelId: targetModelId,
+      reasoningEffort: params.reasoningEffort,
+      attachments: params.attachments,
       signal: params.signal,
     });
     const rawJson = extractCodeFenceOrRaw(out.text, 'json');
@@ -1670,7 +1877,10 @@ Return ONLY valid, rich, cleanly structured JSON matching the user's request. No
       systemInstruction: `You are a Senior UI Designer & Frontend Developer.
 Return ONLY a complete, self-contained HTML5 document (<!DOCTYPE html>...) with embedded clean <style> CSS, modern typography, responsive layout, and matching the user's exact language (Bangla or English). Do NOT include external script tags.`,
       userPrompt: cleanPrompt,
-      maxOutputTokens: 3800,
+      maxOutputTokens: 6144,
+      preferredModelId: targetModelId,
+      reasoningEffort: params.reasoningEffort,
+      attachments: params.attachments,
       signal: params.signal,
     });
     const html = extractCodeFenceOrRaw(out.text, 'html').replace(/<script[\s\S]*?<\/script>/gi, '');
@@ -1703,7 +1913,10 @@ Return ONLY a complete, self-contained HTML5 document (<!DOCTYPE html>...) with 
         ? 'Generate a well-structured, thorough Markdown document matching the user language (Bangla, Banglish, or English). Output ONLY the Markdown content.'
         : 'Generate a clean, well-formatted plain text document matching the user language (Bangla, Banglish, or English) with no Markdown syntax. Output ONLY the plain text.',
       userPrompt: cleanPrompt,
-      maxOutputTokens: 3400,
+      maxOutputTokens: 6144,
+      preferredModelId: targetModelId,
+      reasoningEffort: params.reasoningEffort,
+      attachments: params.attachments,
       signal: params.signal,
     });
     const content = extractCodeFenceOrRaw(out.text, isMd ? 'markdown|md' : 'text|txt');
@@ -1757,7 +1970,10 @@ Return ONLY valid JSON matching this schema (match the user's exact language —
 ${extraSchemaHint}
 Output ONLY JSON with no surrounding explanation.`,
     userPrompt: cleanPrompt,
-    maxOutputTokens: 3800,
+    maxOutputTokens: 6144,
+    preferredModelId: targetModelId,
+    reasoningEffort: params.reasoningEffort,
+    attachments: params.attachments,
     signal: params.signal,
   });
 

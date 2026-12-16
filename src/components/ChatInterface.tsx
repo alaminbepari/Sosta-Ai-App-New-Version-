@@ -380,7 +380,7 @@ export function ChatInterface({
 
   // Mode-specific controls
   const [codingAgentMode, setCodingAgentMode] = useState<CodingAgentMode>('trio');
-  const [reasoningEffort, setReasoningEffort] = useState<'medium' | 'high'>('medium');
+  const [reasoningEffort, setReasoningEffort] = useState<'medium' | 'high' | 'xhigh'>('medium');
   const [agentStages, setAgentStages] = useState<AgentStageEvent[]>([]);
   const [agentSteps, setAgentSteps] = useState<AgentStepEvent[]>([]);
   const streamStartedAtRef = useRef<number>(Date.now());
@@ -2155,32 +2155,42 @@ export function ChatInterface({
                   />
                 )}
 
-                {/* Thinking / Reasoning Effort Selector: always Medium by default, user can switch between Medium and High */}
+                {/* Thinking / Reasoning Effort Selector: cycles Medium -> High -> Max (xhigh) */}
                 <button
                   type="button"
                   onClick={() =>
-                    setReasoningEffort((prev) => (prev === 'high' ? 'medium' : 'high'))
+                    setReasoningEffort((prev) =>
+                      prev === 'medium' ? 'high' : prev === 'high' ? 'xhigh' : 'medium'
+                    )
                   }
                   disabled={isStreaming}
-                  aria-pressed={reasoningEffort === 'high'}
-                  aria-label={`Thinking mode: ${reasoningEffort}`}
+                  aria-pressed={reasoningEffort !== 'medium'}
+                  aria-label={`Thinking mode: ${reasoningEffort === 'xhigh' ? 'max' : reasoningEffort}`}
                   title={`Thinking mode: ${
-                    reasoningEffort === 'high'
-                      ? 'High (click to switch to Medium)'
-                      : 'Medium (click to switch to High)'
+                    reasoningEffort === 'xhigh'
+                      ? 'Max / Deep Thinking (click to switch to Medium)'
+                      : reasoningEffort === 'high'
+                        ? 'High (click to switch to Max)'
+                        : 'Medium (click to switch to High)'
                   }`}
                   className={`h-8 px-2.5 rounded-full inline-flex items-center gap-1.5 text-xs font-medium shrink-0 transition-all active:scale-95 disabled:opacity-40 ${
-                    reasoningEffort === 'high'
-                      ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/50'
-                      : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/30 hover:bg-amber-500/15'
+                    reasoningEffort === 'xhigh'
+                      ? 'bg-amber-500/25 text-amber-700 dark:text-amber-300 border border-amber-500/70 shadow-xs'
+                      : reasoningEffort === 'high'
+                        ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/50'
+                        : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/30 hover:bg-amber-500/15'
                   }`}
                 >
                   <Brain className="w-3.5 h-3.5 shrink-0" />
                   <span className="sm:hidden text-[11px]">
-                    {reasoningEffort === 'high' ? 'High' : 'Med'}
+                    {reasoningEffort === 'xhigh' ? 'Max' : reasoningEffort === 'high' ? 'High' : 'Med'}
                   </span>
                   <span className="hidden sm:inline">
-                    {reasoningEffort === 'high' ? 'Think: High' : 'Think: Medium'}
+                    {reasoningEffort === 'xhigh'
+                      ? 'Think: Max'
+                      : reasoningEffort === 'high'
+                        ? 'Think: High'
+                        : 'Think: Medium'}
                   </span>
                 </button>
 

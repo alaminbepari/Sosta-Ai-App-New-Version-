@@ -177,9 +177,8 @@ function logAutonomousUsage(params: {
         id, user_id, conversation_id, model_id, provider_slug, mode,
         input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
         status, error_message, idempotency_key,
-        smart_brain_mode, smart_brain_reason, smart_brain_switched, smart_brain_cache_hit, smart_brain_saved_usd,
         quota_weight, is_trio, created_at
-      ) VALUES (?, ?, NULL, ?, ?, 'motion-video', ?, ?, 0, 0, ?, 'success', NULL, ?, 'off', 'motion_studio_agent', 0, 0, 0, 1, 0, ?)
+      ) VALUES (?, ?, NULL, ?, ?, 'motion-video', ?, ?, 0, 0, ?, 'success', NULL, ?, 1, 0, ?)
     `).run(
       'usg-' + crypto.randomUUID(),
       params.userId,

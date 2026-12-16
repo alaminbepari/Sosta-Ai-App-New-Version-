@@ -1030,11 +1030,6 @@ function sanitizeSettingsForFirestore(
   settings: CloudPlatformSettingsPayload,
   updatedBy?: string
 ): Record<string, unknown> {
-  const safeMode =
-    settings.smartBrainMode === 'cross_provider' || settings.smartBrainMode === 'off'
-      ? settings.smartBrainMode
-      : 'same_family';
-
   return stripUndefinedDeep({
     siteName: clampString(settings.siteName, 80, 'SostaAI'),
     tagline: clampString(settings.tagline, 200, 'One Workspace. Multiple AI Models.'),
@@ -1057,7 +1052,6 @@ function sanitizeSettingsForFirestore(
       0,
       Math.min(85, Math.round((Number(settings.openrouterProfitMarginPercent) || 0) * 10) / 10)
     ),
-    smartBrainMode: safeMode,
     globalSystemPrompt: clampString(settings.globalSystemPrompt, 2000, ''),
     providerFamilyVisibility: clampMapKeys(settings.providerFamilyVisibility, 40),
     providerFamilyBranding: sanitizeBrandingMapForCloud(settings.providerFamilyBranding),
@@ -1256,17 +1250,48 @@ export async function loadAllCloudAdminBackups(): Promise<
   return payload;
 }
 
+export async function ensureFirestoreAdminRecord(): Promise<boolean> {
+  if (isBrowserOffline()) return false;
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified || !currentUser.email) return false;
+  try {
+    const adminRef = doc(db, 'admins', currentUser.uid);
+    const existingSnap = await getDoc(adminRef);
+    if (existingSnap.exists()) return true;
+    await setDoc(adminRef, {
+      uid: currentUser.uid,
+      email: clampString(currentUser.email.trim().toLowerCase(), 254, 'admin@sostaai.com'),
+      createdAt: serverTimestamp(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function saveFullCloudAdminBackups(
   snapshot: AdminCloudSnapshot,
   updatedBy?: string
-): Promise<{ ok: boolean; savedCount: number; failedDocs: string[] }> {
+): Promise<{ ok: boolean; savedCount: number; failedDocs: string[]; errorMessage?: string }> {
   if (isBrowserOffline()) {
-    return { ok: false, savedCount: 0, failedDocs: ['offline'] };
+    return {
+      ok: false,
+      savedCount: 0,
+      failedDocs: ['offline'],
+      errorMessage: 'Browser is offline. Reconnect to sync settings to Firestore.',
+    };
   }
   const currentUser = auth.currentUser;
   if (!currentUser || !currentUser.emailVerified) {
-    return { ok: false, savedCount: 0, failedDocs: ['unauthenticated'] };
+    return {
+      ok: false,
+      savedCount: 0,
+      failedDocs: ['unauthenticated'],
+      errorMessage: 'Google Admin session not connected. Connect Google Cloud Sync to save permanently.',
+    };
   }
+
+  void ensureFirestoreAdminRecord();
 
   const effectiveUpdatedBy = clampString(
     updatedBy || currentUser.email || 'admin@sostaai.com',
@@ -1339,27 +1364,46 @@ export async function saveFullCloudAdminBackups(
   );
 
   const failedDocs: string[] = [];
+  const errorReasons: string[] = [];
   let savedCount = 0;
   results.forEach((res, idx) => {
     if (res.status === 'fulfilled') {
       savedCount += 1;
     } else {
-      failedDocs.push(writes[idx].key);
+      const key = writes[idx].key;
+      failedDocs.push(key);
+      const rawErr = res.reason as { code?: string; message?: string } | undefined;
+      const reason = rawErr?.code || rawErr?.message || 'write failed';
+      errorReasons.push(`${key}: ${reason}`);
+      console.error(`[FirestoreSync] Admin cloud backup failed for ${key}:`, rawErr);
     }
   });
+
+  const errorMessage =
+    failedDocs.length > 0
+      ? errorReasons.some((r) => r.includes('permission-denied'))
+        ? `Firestore permission denied for ${currentUser.email || 'this Google account'} (${failedDocs.join(', ')}). Sign in with an authorized owner Google account.`
+        : `Cloud backup failed for ${failedDocs.join(', ')} (${errorReasons[0]}).`
+      : undefined;
 
   return {
     ok: failedDocs.length === 0,
     savedCount,
     failedDocs,
+    errorMessage,
   };
 }
 
-let inflightCloudReconcile: Promise<{
-  action: 'restored' | 'backed_up' | 'in_sync' | 'skipped';
+export interface ReconcileAdminCloudResult {
+  action: 'restored' | 'backed_up' | 'in_sync' | 'skipped' | 'error';
   sections?: string[];
   snapshot?: AdminCloudSnapshot;
-}> | null = null;
+  failedDocs?: string[];
+  errorMessage?: string;
+  cloudUpdatedAt?: string | null;
+}
+
+let inflightCloudReconcile: Promise<ReconcileAdminCloudResult> | null = null;
 
 export async function reconcileAdminCloudState(params: {
   getSnapshot: () => Promise<AdminCloudSnapshot>;
@@ -1371,30 +1415,66 @@ export async function reconcileAdminCloudState(params: {
   }>;
   updatedBy?: string;
   forcePushLocal?: boolean;
-}): Promise<{
-  action: 'restored' | 'backed_up' | 'in_sync' | 'skipped';
-  sections?: string[];
-  snapshot?: AdminCloudSnapshot;
-}> {
-  if (isBrowserOffline() || !auth.currentUser?.emailVerified) {
-    return { action: 'skipped' };
+  forcePullCloud?: boolean;
+}): Promise<ReconcileAdminCloudResult> {
+  if (isBrowserOffline()) {
+    return {
+      action: 'skipped',
+      errorMessage: 'Browser is offline.',
+    };
+  }
+  if (!auth.currentUser?.emailVerified) {
+    return {
+      action: 'skipped',
+      errorMessage: 'Connect your Google Admin account to enable Firestore cloud sync.',
+    };
   }
   if (inflightCloudReconcile) {
     return inflightCloudReconcile;
   }
 
-  const run = (async () => {
+  const run = (async (): Promise<ReconcileAdminCloudResult> => {
     try {
+      void ensureFirestoreAdminRecord();
       const [localSnapshot, cloudBackup] = await Promise.all([
         params.getSnapshot(),
         loadAllCloudAdminBackups(),
       ]);
 
+      if (params.forcePullCloud) {
+        if (!cloudBackup.hasAnyCloudData) {
+          return {
+            action: 'skipped',
+            snapshot: localSnapshot,
+            errorMessage: 'No Firestore cloud backup exists yet. Click Sync Now to create one.',
+          };
+        }
+        const restoreRes = await params.restoreSnapshot({
+          ...cloudBackup,
+          force: true,
+        });
+        return {
+          action: restoreRes.restored ? 'restored' : 'in_sync',
+          sections: restoreRes.sections,
+          snapshot: restoreRes.snapshot,
+          cloudUpdatedAt: cloudBackup.cloudUpdatedAt ?? new Date().toISOString(),
+        };
+      }
+
       if (params.forcePushLocal || !cloudBackup.hasAnyCloudData) {
         const pushRes = await saveFullCloudAdminBackups(localSnapshot, params.updatedBy);
+        if (!pushRes.ok) {
+          return {
+            action: 'error',
+            snapshot: localSnapshot,
+            failedDocs: pushRes.failedDocs,
+            errorMessage: pushRes.errorMessage,
+          };
+        }
         return {
-          action: (pushRes.savedCount > 0 ? 'backed_up' : 'skipped') as 'backed_up' | 'skipped',
+          action: 'backed_up',
           snapshot: localSnapshot,
+          cloudUpdatedAt: new Date().toISOString(),
         };
       }
 
@@ -1417,11 +1497,16 @@ export async function reconcileAdminCloudState(params: {
           force: false,
         });
         if (restoreRes.restored) {
-          // Ensure all cloud collections (including adminVault) exist & match current state
+          const missingVaultAfterRestore =
+            !cloudBackup.security || !cloudBackup.mcpServers || !cloudBackup.accounts;
+          if (missingVaultAfterRestore) {
+            await saveFullCloudAdminBackups(restoreRes.snapshot, params.updatedBy);
+          }
           return {
-            action: 'restored' as const,
+            action: 'restored',
             sections: restoreRes.sections,
             snapshot: restoreRes.snapshot,
+            cloudUpdatedAt: cloudBackup.cloudUpdatedAt ?? new Date().toISOString(),
           };
         }
       }
@@ -1433,15 +1518,31 @@ export async function reconcileAdminCloudState(params: {
         (Number.isFinite(localMs) && (!Number.isFinite(cloudMs) || localMs > cloudMs + 1000))
       ) {
         const pushRes = await saveFullCloudAdminBackups(localSnapshot, params.updatedBy);
+        if (!pushRes.ok) {
+          return {
+            action: 'error',
+            snapshot: localSnapshot,
+            failedDocs: pushRes.failedDocs,
+            errorMessage: pushRes.errorMessage,
+          };
+        }
         return {
-          action: (pushRes.savedCount > 0 ? 'backed_up' : 'in_sync') as 'backed_up' | 'in_sync',
+          action: 'backed_up',
           snapshot: localSnapshot,
+          cloudUpdatedAt: new Date().toISOString(),
         };
       }
 
-      return { action: 'in_sync' as const, snapshot: localSnapshot };
-    } catch {
-      return { action: 'skipped' as const };
+      return {
+        action: 'in_sync',
+        snapshot: localSnapshot,
+        cloudUpdatedAt: cloudBackup.cloudUpdatedAt ?? null,
+      };
+    } catch (err) {
+      return {
+        action: 'error',
+        errorMessage: err instanceof Error ? err.message : 'Cloud sync reconciliation failed.',
+      };
     } finally {
       inflightCloudReconcile = null;
     }

@@ -75,7 +75,7 @@ export async function runWritingAgentPipeline(
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
   let totalCostUsd = 0;
-  const budgetTokens = Math.min(4096, Math.max(1200, params.maxOutputTokens));
+  const budgetTokens = Math.max(1200, params.maxOutputTokens);
 
   // Step 1: Editorial Plan & Optional Web Fact-Check
   const planId = `writing-plan-${crypto.randomUUID().slice(0, 8)}`;
