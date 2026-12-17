@@ -219,296 +219,7 @@ describe('Cloud Persistence Snapshot & Restore', () => {
       saveManualPaymentConfig({
         ...exported.payments.manualPayment,
         bkashNumber: '01900000000',
-        it('preserves signed-up Gmail users, deleted exclusions, token counts, API costs, provider breakdowns, and transactions across fresh DB wipes', () => {
-    const tmpDirA = fs.mkdtempSync(path.join(os.tmpdir(), 'sostaai-usage-a-'));
-    const tmpDirB = fs.mkdtempSync(path.join(os.tmpdir(), 'sostaai-usage-b-'));
-    const dbPathA = path.join(tmpDirA, 'zelora.db');
-    const dbPathB = path.join(tmpDirB, 'zelora.db');
-    const snapshotFile = path.join(tmpDirA, 'snapshot.json');
-
-    const scriptA = `
-      import assert from 'node:assert/strict';
-      import fs from 'node:fs';
-      import {
-        initDatabase,
-        recordDeletedUserEmail,
-        db,
-      } from './server/db';
-      import { exportAdminCloudSnapshot, buildFirestoreAdminCommitWrites } from './server/cloudPersistence';
-
-      initDatabase();
-      const nowIso = new Date().toISOString();
-      const laterIso = new Date(Date.now() + 30 * 86400000).toISOString();
-
-      // Seed admin + 2 Gmail users
-      db.prepare(\`
-        INSERT INTO users (
-          id, email, password_hash, name, role, status, credits_balance, plan_id,
-          billing_cycle, cycle_renews_at, default_model_id, created_at, updated_at
-        ) VALUES
-        ('usr-admin-1', 'shuvoniloy7@gmail.com', '', 'Owner Admin', 'admin', 'active', 999999, 'plan-enterprise', 'monthly', ?, 'mdl-or-gpt6-luna', ?, ?),
-        ('usr-gmail-1', 'alice.gmail@gmail.com', '', 'Alice Gmail', 'user', 'active', 425000, 'plan-pro', 'yearly', ?, 'mdl-or-gpt6-luna', ?, ?),
-        ('usr-gmail-2', 'bob.gmail@gmail.com', '', 'Bob Gmail', 'user', 'active', 120000, 'plan-free', 'monthly', ?, 'mdl-or-gpt6-luna', ?, ?)
-      \`).run(laterIso, nowIso, nowIso, laterIso, nowIso, nowIso, laterIso, nowIso, nowIso);
-
-      // Record a deleted user email so it never resurrects from stale profileOnly docs
-      recordDeletedUserEmail('deleted.user@gmail.com');
-
-      // Seed subscription & payment for Alice
-      db.prepare(\`
-        INSERT INTO subscriptions (id, user_id, plan_id, billing_cycle, status, gateway, current_period_start, current_period_end, created_at, updated_at)
-        VALUES ('sub-alice-1', 'usr-gmail-1', 'plan-pro', 'yearly', 'active', 'bkash', ?, ?, ?, ?)
-      \`).run(nowIso, laterIso, nowIso, nowIso);
-      db.prepare(\`
-        INSERT INTO payments (id, user_id, plan_id, billing_cycle, amount_usd, currency, gateway, status, metadata_json, created_at, updated_at)
-        VALUES ('pay-alice-1', 'usr-gmail-1', 'plan-pro', 'yearly', 149.0, 'USD', 'bkash', 'verified', '{}', ?, ?)
-      \`).run(nowIso, nowIso);
-
-      // Seed multi-provider usage logs (openai, anthropic, openrouter, gemini)
-      db.prepare(\`
-        INSERT INTO usage_logs (
-          id, user_id, conversation_id, model_id, provider_slug, mode,
-          input_tokens, output_tokens, credits_used, estimated_cost_usd,
-          latency_ms, status, error_message, quota_weight, is_trio, created_at
-        ) VALUES
-        ('usg-1', 'usr-gmail-1', NULL, 'mdl-or-gpt6-luna', 'openai', 'chat', 1200, 800, 2500, 0.045, 420, 'success', NULL, 1, 0, ?),
-        ('usg-2', 'usr-gmail-1', NULL, 'mdl-or-gpt6-luna', 'anthropic', 'coding', 3000, 1500, 6200, 0.12, 890, 'success', NULL, 1, 0, ?),
-        ('usg-3', 'usr-gmail-2', NULL, 'mdl-or-gpt6-luna', 'openrouter', 'image', 400, 0, 1500, 0.03, 1200, 'success', NULL, 1, 0, ?),
-        ('usg-4', 'usr-admin-1', NULL, 'mdl-or-gpt6-luna', 'gemini', 'video', 250, 0, 5000, 0.25, 4100, 'success', NULL, 1, 0, ?)
-      \`).run(nowIso, nowIso, nowIso, nowIso);
-
-      // Seed credit transactions & overflow rollup bucket
-      db.prepare(\`
-        INSERT INTO credit_transactions (id, user_id, amount, balance_after, type, description, idempotency_key, created_at)
-        VALUES
-        ('tx-1', 'usr-gmail-1', -2500, 425000, 'usage', 'OpenAI chat turn', 'idk-1', ?),
-        ('tx-2', 'usr-gmail-2', -1500, 120000, 'usage', 'OpenRouter image', 'idk-2', ?)
-      \`).run(nowIso, nowIso);
-
-      db.prepare(\`
-        INSERT INTO archived_usage_rollups (
-          day, model_id, provider_slug, mode, requests, input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms_sum
-        ) VALUES ('2026-11-01', 'mdl-or-gpt6-luna', 'openai', 'chat', 10, 5000, 2500, 10000, 0.2, 4500)
-      \`).run();
-
-      const snapshot = exportAdminCloudSnapshot();
-      assert.equal(snapshot.accounts.users.length, 3);
-      assert.deepEqual(snapshot.accounts.deletedUserEmails, ['deleted.user@gmail.com']);
-      assert.equal(snapshot.usage.usageLogs.length, 4);
-      assert.equal(snapshot.usage.creditTransactions.length, 2);
-      assert.equal(snapshot.usage.usageRollups?.length, 1);
-
-      const writes = buildFirestoreAdminCommitWrites({
-        projectId: 'peak-helper-ldrm3',
-        databaseId: 'ai-studio-db',
-        snapshot,
-        updatedBy: 'shuvoniloy7@gmail.com',
       });
-      assert.equal(writes.length, 7);
-      assert.ok(writes[5].update.fields.deletedUserEmails);
-      assert.ok(writes[6].update.fields.usageLogs);
-      assert.ok(writes[6].update.fields.creditTransactions);
-      assert.ok(writes[6].update.fields.usageRollups);
-
-      fs.writeFileSync(${JSON.stringify(snapshotFile)}, JSON.stringify(snapshot), 'utf8');
-      db.close();
-    `;
-
-    const scriptB = `
-      import assert from 'node:assert/strict';
-      import fs from 'node:fs';
-      import {
-        initDatabase,
-        markLocalAdminModified,
-        getDeletedUserEmails,
-        db,
-      } from './server/db';
-      import { exportAdminCloudSnapshot, restoreFromCloudSnapshot } from './server/cloudPersistence';
-
-      // Brand-new SQLite DB (simulating fresh publish container)
-      initDatabase();
-
-      // Simulate admin already signed in fresh & toggled a local setting BEFORE cloud sync ran!
-      const nowIso = new Date().toISOString();
-      const laterIso = new Date(Date.now() + 30 * 86400000).toISOString();
-      db.prepare(\`
-        INSERT INTO users (
-          id, email, password_hash, name, role, status, credits_balance, plan_id,
-          billing_cycle, cycle_renews_at, default_model_id, created_at, updated_at
-        ) VALUES ('usr-new-admin', 'shuvoniloy7@gmail.com', '', 'Owner Admin', 'admin', 'active', 150000, 'plan-free', 'monthly', ?, 'mdl-or-gpt6-luna', ?, ?)
-      \`).run(laterIso, nowIso, nowIso);
-      markLocalAdminModified();
-
-      const snapshot = JSON.parse(fs.readFileSync(${JSON.stringify(snapshotFile)}, 'utf8'));
-
-      // Also simulate a newly-signed-in Gmail user discovered solely via Firestore /users/{uid} (profileOnly)
-      // plus an accidentally stale deleted user profileOnly doc that MUST remain excluded!
-      const augmentedAccounts = {
-        ...snapshot.accounts,
-        users: [
-          ...snapshot.accounts.users,
-          {
-            id: 'usr-fb-charlie',
-            email: 'charlie.gmail@gmail.com',
-            name: 'Charlie Gmail',
-            role: 'user',
-            status: 'active',
-            creditsBalance: 150000,
-            planId: 'plan-free',
-            billingCycle: 'monthly',
-            cycleRenewsAt: laterIso,
-            defaultModelId: 'mdl-or-gpt6-luna',
-            phone: null,
-            totpEnabled: false,
-            hasPassword: false,
-            createdAt: nowIso,
-            updatedAt: nowIso,
-            profileOnly: true,
-          },
-          {
-            id: 'usr-fb-deleted',
-            email: 'deleted.user@gmail.com',
-            name: 'Deleted User',
-            role: 'user',
-            status: 'active',
-            creditsBalance: 150000,
-            planId: 'plan-free',
-            billingCycle: 'monthly',
-            cycleRenewsAt: laterIso,
-            defaultModelId: 'mdl-or-gpt6-luna',
-            phone: null,
-            totpEnabled: false,
-            hasPassword: false,
-            createdAt: nowIso,
-            updatedAt: nowIso,
-            profileOnly: true,
-          },
-        ],
-      };
-
-      // Note: Even though markLocalAdminModified() is set, force: false MUST merge missing accounts & usage!
-      const restoreRes = restoreFromCloudSnapshot(
-        {
-          cloudUpdatedAt: new Date(Date.now() - 60000).toISOString(),
-          settings: snapshot.settings,
-          catalog: snapshot.catalog,
-          payments: snapshot.payments,
-          security: snapshot.security,
-          mcpServers: snapshot.mcpServers,
-          accounts: augmentedAccounts,
-          usage: snapshot.usage,
-          force: false,
-        },
-        { onlyIfLocalUnmodified: true, markAsLocalModified: false }
-      );
-      assert.equal(restoreRes.restored, true);
-      assert.ok(restoreRes.sections.includes('accounts'));
-      assert.ok(restoreRes.sections.includes('usage'));
-
-      // Check all 4 valid users exist (admin + alice + bob + profileOnly charlie), and deleted.user is excluded
-      const users = db.prepare('SELECT email, credits_balance, plan_id FROM users ORDER BY email ASC').all();
-      assert.deepEqual(
-        users.map((u) => u.email),
-        [
-          'alice.gmail@gmail.com',
-          'bob.gmail@gmail.com',
-          'charlie.gmail@gmail.com',
-          'shuvoniloy7@gmail.com',
-        ]
-      );
-      const alice = users.find((u) => u.email === 'alice.gmail@gmail.com');
-      assert.equal(alice?.credits_balance, 425000);
-      assert.equal(alice?.plan_id, 'plan-pro');
-      assert.deepEqual(getDeletedUserEmails(), ['deleted.user@gmail.com']);
-
-      // Verify exact Admin Overview SQL totals (usage_logs + archived_usage_rollups UNION ALL)
-      const totals = db.prepare(\`
-        SELECT
-          COALESCE(SUM(requests), 0) AS totalRequests,
-          COALESCE(SUM(tokens), 0) AS totalTokens,
-          COALESCE(SUM(credits), 0) AS totalCreditsUsed,
-          COALESCE(SUM(cost), 0) AS totalEstimatedCostUsd
-        FROM (
-          SELECT 1 AS requests, (input_tokens + output_tokens) AS tokens, credits_used AS credits, estimated_cost_usd AS cost FROM usage_logs
-          UNION ALL
-          SELECT requests, (input_tokens + output_tokens) AS tokens, credits_used AS credits, estimated_cost_usd AS cost FROM archived_usage_rollups
-        )
-      \`).get();
-      // Logs: (1200+800) + (3000+1500) + 400 + 250 = 7150 tokens; Rollup: 7500 tokens => 14650
-      assert.equal(totals.totalRequests, 14);
-      assert.equal(totals.totalTokens, 14650);
-      assert.equal(totals.totalCreditsUsed, 25200);
-      assert.ok(Math.abs(totals.totalEstimatedCostUsd - 0.645) < 1e-6);
-
-      // Verify provider breakdown
-      const byProvider = db.prepare(\`
-        SELECT provider_slug AS providerSlug, SUM(requests) AS requests, SUM(tokens) AS totalTokens, SUM(cost) AS totalCostUsd
-        FROM (
-          SELECT provider_slug, 1 AS requests, (input_tokens + output_tokens) AS tokens, estimated_cost_usd AS cost FROM usage_logs
-          UNION ALL
-          SELECT provider_slug, requests, (input_tokens + output_tokens) AS tokens, estimated_cost_usd AS cost FROM archived_usage_rollups
-        )
-        GROUP BY provider_slug
-        ORDER BY provider_slug ASC
-      \`).all();
-      assert.equal(byProvider.length, 4);
-      const openaiRow = byProvider.find((r) => r.providerSlug === 'openai');
-      assert.equal(openaiRow?.requests, 11);
-      assert.equal(openaiRow?.totalTokens, 9500);
-
-      // Idempotent second restore MUST NOT duplicate usage logs, transactions, or rollups!
-      restoreFromCloudSnapshot(
-        {
-          accounts: augmentedAccounts,
-          usage: snapshot.usage,
-          force: false,
-        },
-        { onlyIfLocalUnmodified: true, markAsLocalModified: false }
-      );
-      const logCount = db.prepare('SELECT COUNT(*) AS c FROM usage_logs').get().c;
-      const txCount = db.prepare('SELECT COUNT(*) AS c FROM credit_transactions').get().c;
-      const rollupCount = db.prepare('SELECT COUNT(*) AS c FROM archived_usage_rollups').get().c;
-      assert.equal(logCount, 4);
-      assert.equal(txCount, 2);
-      assert.equal(rollupCount, 1);
-
-      const reExport = exportAdminCloudSnapshot();
-      assert.equal(reExport.accounts.users.length, 4);
-      assert.equal(reExport.usage.usageLogs.length, 4);
-      db.close();
-    `;
-
-    try {
-      execFileSync(
-        process.execPath,
-        ['--import', 'tsx', '--input-type=module', '-e', scriptA],
-        {
-          cwd: process.cwd(),
-          env: { ...process.env, DATABASE_PATH: dbPathA },
-          stdio: 'pipe',
-        }
-      );
-      execFileSync(
-        process.execPath,
-        ['--import', 'tsx', '--input-type=module', '-e', scriptB],
-        {
-          cwd: process.cwd(),
-          env: { ...process.env, DATABASE_PATH: dbPathB },
-          stdio: 'pipe',
-        }
-      );
-    } catch (err) {
-      const execErr = err as { stderr?: Buffer; stdout?: Buffer };
-      assert.fail(
-        `Accounts & usage round-trip test failed:\n${execErr.stderr?.toString() || ''}\n${execErr.stdout?.toString() || ''}`
-      );
-    } finally {
-      fs.rmSync(tmpDirA, { recursive: true, force: true });
-      fs.rmSync(tmpDirB, { recursive: true, force: true });
-    }
-  });
-});
-
       markLocalAdminModified();
       assert.equal(hasLocalAdminModifications().hasLocalAdminChanges, true);
 
@@ -814,5 +525,295 @@ describe('Cloud Persistence Snapshot & Restore', () => {
       fs.rmSync(tmpDirB, { recursive: true, force: true });
     }
   });
+
+  it('preserves signed-up Gmail users, deleted exclusions, token counts, API costs, provider breakdowns, and transactions across fresh DB wipes', () => {
+    const tmpDirA = fs.mkdtempSync(path.join(os.tmpdir(), 'sostaai-usage-a-'));
+    const tmpDirB = fs.mkdtempSync(path.join(os.tmpdir(), 'sostaai-usage-b-'));
+    const dbPathA = path.join(tmpDirA, 'zelora.db');
+    const dbPathB = path.join(tmpDirB, 'zelora.db');
+    const snapshotFile = path.join(tmpDirA, 'snapshot.json');
+
+    const scriptA = `
+      import assert from 'node:assert/strict';
+      import fs from 'node:fs';
+      import {
+        initDatabase,
+        recordDeletedUserEmail,
+        db,
+      } from './server/db';
+      import { exportAdminCloudSnapshot, buildFirestoreAdminCommitWrites } from './server/cloudPersistence';
+
+      initDatabase();
+      const nowIso = new Date().toISOString();
+      const laterIso = new Date(Date.now() + 30 * 86400000).toISOString();
+
+      // Seed admin + 2 Gmail users
+      db.prepare(\`
+        INSERT INTO users (
+          id, email, password_hash, name, role, status, credits_balance, plan_id,
+          billing_cycle, cycle_renews_at, default_model_id, created_at, updated_at
+        ) VALUES
+        ('usr-admin-1', 'shuvoniloy7@gmail.com', '', 'Owner Admin', 'admin', 'active', 999999, 'plan-business', 'monthly', ?, 'mdl-or-gpt6-luna', ?, ?),
+        ('usr-gmail-1', 'alice.gmail@gmail.com', '', 'Alice Gmail', 'user', 'active', 425000, 'plan-pro', 'yearly', ?, 'mdl-or-gpt6-luna', ?, ?),
+        ('usr-gmail-2', 'bob.gmail@gmail.com', '', 'Bob Gmail', 'user', 'active', 120000, 'plan-free', 'monthly', ?, 'mdl-or-gpt6-luna', ?, ?)
+      \`).run(laterIso, nowIso, nowIso, laterIso, nowIso, nowIso, laterIso, nowIso, nowIso);
+
+      // Record a deleted user email so it never resurrects from stale profileOnly docs
+      recordDeletedUserEmail('deleted.user@gmail.com');
+
+      // Seed subscription & payment for Alice
+      db.prepare(\`
+        INSERT INTO subscriptions (id, user_id, plan_id, billing_cycle, status, gateway, current_period_start, current_period_end, created_at, updated_at)
+        VALUES ('sub-alice-1', 'usr-gmail-1', 'plan-pro', 'yearly', 'active', 'bkash', ?, ?, ?, ?)
+      \`).run(nowIso, laterIso, nowIso, nowIso);
+      db.prepare(\`
+        INSERT INTO payments (id, user_id, plan_id, billing_cycle, amount_usd, currency, gateway, status, metadata_json, created_at, updated_at)
+        VALUES ('pay-alice-1', 'usr-gmail-1', 'plan-pro', 'yearly', 149.0, 'USD', 'bkash', 'verified', '{}', ?, ?)
+      \`).run(nowIso, nowIso);
+
+      // Seed multi-provider usage logs (openai, anthropic, openrouter, gemini)
+      db.prepare(\`
+        INSERT INTO usage_logs (
+          id, user_id, conversation_id, model_id, provider_slug, mode,
+          input_tokens, output_tokens, credits_used, estimated_cost_usd,
+          latency_ms, status, error_message, quota_weight, is_trio, created_at
+        ) VALUES
+        ('usg-1', 'usr-gmail-1', NULL, 'mdl-or-gpt6-luna', 'openai', 'chat', 1200, 800, 2500, 0.045, 420, 'success', NULL, 1, 0, ?),
+        ('usg-2', 'usr-gmail-1', NULL, 'mdl-or-gpt6-luna', 'anthropic', 'coding', 3000, 1500, 6200, 0.12, 890, 'success', NULL, 1, 0, ?),
+        ('usg-3', 'usr-gmail-2', NULL, 'mdl-or-gpt6-luna', 'openrouter', 'image', 400, 0, 1500, 0.03, 1200, 'success', NULL, 1, 0, ?),
+        ('usg-4', 'usr-admin-1', NULL, 'mdl-or-gpt6-luna', 'gemini', 'video', 250, 0, 5000, 0.25, 4100, 'success', NULL, 1, 0, ?)
+      \`).run(nowIso, nowIso, nowIso, nowIso);
+
+      // Seed credit transactions & overflow rollup bucket
+      db.prepare(\`
+        INSERT INTO credit_transactions (id, user_id, amount, balance_after, type, description, idempotency_key, created_at)
+        VALUES
+        ('tx-1', 'usr-gmail-1', -2500, 425000, 'usage', 'OpenAI chat turn', 'idk-1', ?),
+        ('tx-2', 'usr-gmail-2', -1500, 120000, 'usage', 'OpenRouter image', 'idk-2', ?)
+      \`).run(nowIso, nowIso);
+
+      db.prepare(\`
+        INSERT INTO archived_usage_rollups (
+          day, model_id, provider_slug, mode, requests, input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms_sum
+        ) VALUES ('2026-11-01', 'mdl-or-gpt6-luna', 'openai', 'chat', 10, 5000, 2500, 10000, 0.2, 4500)
+      \`).run();
+
+      const snapshot = exportAdminCloudSnapshot();
+      assert.equal(snapshot.accounts.users.length, 3);
+      assert.deepEqual(snapshot.accounts.deletedUserEmails, ['deleted.user@gmail.com']);
+      assert.equal(snapshot.usage.usageLogs.length, 4);
+      assert.equal(snapshot.usage.creditTransactions.length, 2);
+      assert.equal(snapshot.usage.usageRollups?.length, 1);
+
+      const writes = buildFirestoreAdminCommitWrites({
+        projectId: 'peak-helper-ldrm3',
+        databaseId: 'ai-studio-db',
+        snapshot,
+        updatedBy: 'shuvoniloy7@gmail.com',
+      });
+      assert.equal(writes.length, 7);
+      assert.ok(writes[5].update.fields.deletedUserEmails);
+      assert.ok(writes[6].update.fields.usageLogs);
+      assert.ok(writes[6].update.fields.creditTransactions);
+      assert.ok(writes[6].update.fields.usageRollups);
+
+      fs.writeFileSync(${JSON.stringify(snapshotFile)}, JSON.stringify(snapshot), 'utf8');
+      db.close();
+    `;
+
+    const scriptB = `
+      import assert from 'node:assert/strict';
+      import fs from 'node:fs';
+      import {
+        initDatabase,
+        markLocalAdminModified,
+        getDeletedUserEmails,
+        db,
+      } from './server/db';
+      import { exportAdminCloudSnapshot, restoreFromCloudSnapshot } from './server/cloudPersistence';
+
+      // Brand-new SQLite DB (simulating fresh publish container)
+      initDatabase();
+
+      // Simulate admin already signed in fresh & toggled a local setting BEFORE cloud sync ran!
+      const nowIso = new Date().toISOString();
+      const laterIso = new Date(Date.now() + 30 * 86400000).toISOString();
+      db.prepare(\`
+        INSERT INTO users (
+          id, email, password_hash, name, role, status, credits_balance, plan_id,
+          billing_cycle, cycle_renews_at, default_model_id, created_at, updated_at
+        ) VALUES ('usr-new-admin', 'shuvoniloy7@gmail.com', '', 'Owner Admin', 'admin', 'active', 150000, 'plan-free', 'monthly', ?, 'mdl-or-gpt6-luna', ?, ?)
+      \`).run(laterIso, nowIso, nowIso);
+      markLocalAdminModified();
+
+      const snapshot = JSON.parse(fs.readFileSync(${JSON.stringify(snapshotFile)}, 'utf8'));
+
+      // Also simulate a newly-signed-in Gmail user discovered solely via Firestore /users/{uid} (profileOnly)
+      // plus an accidentally stale deleted user profileOnly doc that MUST remain excluded!
+      const augmentedAccounts = {
+        ...snapshot.accounts,
+        users: [
+          ...snapshot.accounts.users,
+          {
+            id: 'usr-fb-charlie',
+            email: 'charlie.gmail@gmail.com',
+            name: 'Charlie Gmail',
+            role: 'user',
+            status: 'active',
+            creditsBalance: 150000,
+            planId: 'plan-free',
+            billingCycle: 'monthly',
+            cycleRenewsAt: laterIso,
+            defaultModelId: 'mdl-or-gpt6-luna',
+            phone: null,
+            totpEnabled: false,
+            hasPassword: false,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            profileOnly: true,
+          },
+          {
+            id: 'usr-fb-deleted',
+            email: 'deleted.user@gmail.com',
+            name: 'Deleted User',
+            role: 'user',
+            status: 'active',
+            creditsBalance: 150000,
+            planId: 'plan-free',
+            billingCycle: 'monthly',
+            cycleRenewsAt: laterIso,
+            defaultModelId: 'mdl-or-gpt6-luna',
+            phone: null,
+            totpEnabled: false,
+            hasPassword: false,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            profileOnly: true,
+          },
+        ],
+      };
+
+      // Note: Even though markLocalAdminModified() is set, force: false MUST merge missing accounts & usage!
+      const restoreRes = restoreFromCloudSnapshot(
+        {
+          cloudUpdatedAt: new Date(Date.now() - 60000).toISOString(),
+          settings: snapshot.settings,
+          catalog: snapshot.catalog,
+          payments: snapshot.payments,
+          security: snapshot.security,
+          mcpServers: snapshot.mcpServers,
+          accounts: augmentedAccounts,
+          usage: snapshot.usage,
+          force: false,
+        },
+        { onlyIfLocalUnmodified: true, markAsLocalModified: false }
+      );
+      assert.equal(restoreRes.restored, true);
+      assert.ok(restoreRes.sections.includes('accounts'));
+      assert.ok(restoreRes.sections.includes('usage'));
+
+      // Check all 4 valid users exist (admin + alice + bob + profileOnly charlie), and deleted.user is excluded
+      const users = db.prepare('SELECT email, credits_balance, plan_id FROM users ORDER BY email ASC').all();
+      assert.deepEqual(
+        users.map((u) => u.email),
+        [
+          'alice.gmail@gmail.com',
+          'bob.gmail@gmail.com',
+          'charlie.gmail@gmail.com',
+          'shuvoniloy7@gmail.com',
+        ]
+      );
+      const alice = users.find((u) => u.email === 'alice.gmail@gmail.com');
+      assert.equal(alice?.credits_balance, 425000);
+      assert.equal(alice?.plan_id, 'plan-pro');
+      assert.deepEqual(getDeletedUserEmails(), ['deleted.user@gmail.com']);
+
+      // Verify exact Admin Overview SQL totals (usage_logs + archived_usage_rollups UNION ALL)
+      const totals = db.prepare(\`
+        SELECT
+          COALESCE(SUM(requests), 0) AS totalRequests,
+          COALESCE(SUM(tokens), 0) AS totalTokens,
+          COALESCE(SUM(credits), 0) AS totalCreditsUsed,
+          COALESCE(SUM(cost), 0) AS totalEstimatedCostUsd
+        FROM (
+          SELECT 1 AS requests, (input_tokens + output_tokens) AS tokens, credits_used AS credits, estimated_cost_usd AS cost FROM usage_logs
+          UNION ALL
+          SELECT requests, (input_tokens + output_tokens) AS tokens, credits_used AS credits, estimated_cost_usd AS cost FROM archived_usage_rollups
+        )
+      \`).get();
+      // Logs: (1200+800) + (3000+1500) + 400 + 250 = 7150 tokens; Rollup: 7500 tokens => 14650
+      assert.equal(totals.totalRequests, 14);
+      assert.equal(totals.totalTokens, 14650);
+      assert.equal(totals.totalCreditsUsed, 25200);
+      assert.ok(Math.abs(totals.totalEstimatedCostUsd - 0.645) < 1e-6);
+
+      // Verify provider breakdown
+      const byProvider = db.prepare(\`
+        SELECT provider_slug AS providerSlug, SUM(requests) AS requests, SUM(tokens) AS totalTokens, SUM(cost) AS totalCostUsd
+        FROM (
+          SELECT provider_slug, 1 AS requests, (input_tokens + output_tokens) AS tokens, estimated_cost_usd AS cost FROM usage_logs
+          UNION ALL
+          SELECT provider_slug, requests, (input_tokens + output_tokens) AS tokens, estimated_cost_usd AS cost FROM archived_usage_rollups
+        )
+        GROUP BY provider_slug
+        ORDER BY provider_slug ASC
+      \`).all();
+      assert.equal(byProvider.length, 4);
+      const openaiRow = byProvider.find((r) => r.providerSlug === 'openai');
+      assert.equal(openaiRow?.requests, 11);
+      assert.equal(openaiRow?.totalTokens, 9500);
+
+      // Idempotent second restore MUST NOT duplicate usage logs, transactions, or rollups!
+      restoreFromCloudSnapshot(
+        {
+          accounts: augmentedAccounts,
+          usage: snapshot.usage,
+          force: false,
+        },
+        { onlyIfLocalUnmodified: true, markAsLocalModified: false }
+      );
+      const logCount = db.prepare('SELECT COUNT(*) AS c FROM usage_logs').get().c;
+      const txCount = db.prepare('SELECT COUNT(*) AS c FROM credit_transactions').get().c;
+      const rollupCount = db.prepare('SELECT COUNT(*) AS c FROM archived_usage_rollups').get().c;
+      assert.equal(logCount, 4);
+      assert.equal(txCount, 2);
+      assert.equal(rollupCount, 1);
+
+      const reExport = exportAdminCloudSnapshot();
+      assert.equal(reExport.accounts.users.length, 4);
+      assert.equal(reExport.usage.usageLogs.length, 4);
+      db.close();
+    `;
+
+    try {
+      execFileSync(
+        process.execPath,
+        ['--import', 'tsx', '--input-type=module', '-e', scriptA],
+        {
+          cwd: process.cwd(),
+          env: { ...process.env, DATABASE_PATH: dbPathA },
+          stdio: 'pipe',
+        }
+      );
+      execFileSync(
+        process.execPath,
+        ['--import', 'tsx', '--input-type=module', '-e', scriptB],
+        {
+          cwd: process.cwd(),
+          env: { ...process.env, DATABASE_PATH: dbPathB },
+          stdio: 'pipe',
+        }
+      );
+    } catch (err) {
+      const execErr = err as { stderr?: Buffer; stdout?: Buffer };
+      assert.fail(
+        `Accounts & usage round-trip test failed:\n${execErr.stderr?.toString() || ''}\n${execErr.stdout?.toString() || ''}`
+      );
+    } finally {
+      fs.rmSync(tmpDirA, { recursive: true, force: true });
+      fs.rmSync(tmpDirB, { recursive: true, force: true });
+    }
+  });
 });
+
 
