@@ -8,6 +8,7 @@ import type {
   ImageAspectRatio,
   ImageResolution,
   ProviderSlug,
+  ReasoningEffortLevel,
   StructuredOutputConfig,
   WorkspaceMode,
 } from '../shared/types';
@@ -35,7 +36,7 @@ export interface StreamCompletionParams {
   messages: RouterMessage[];
   systemInstruction: string;
   maxOutputTokens: number;
-  reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh';
+  reasoningEffort?: ReasoningEffortLevel;
   thinkingBudgetTokens?: number;
   enableWebGrounding?: boolean;
   structuredOutput?: StructuredOutputConfig;
@@ -332,6 +333,9 @@ export function shouldFallbackFromOpenRouter(err: unknown): boolean {
     msg.includes('(401)') ||
     msg.includes('(402)') ||
     msg.includes('(403)') ||
+    msg.includes('(404)') ||
+    msg.includes('(504)') ||
+    msg.includes('timed out') ||
     msg.includes('invalid, revoked, or expired') ||
     msg.includes('user not found') ||
     msg.includes('credit or monthly spending limit') ||
@@ -406,8 +410,12 @@ function hashSecretCacheKey(apiKey: string): string {
   return createHash('sha256').update(apiKey).digest('hex');
 }
 
+const FREEMODEL_PAID_PAIR_COOLDOWN_MS = 10 * 60_000;
+const paidBlockedFreeModelPairs = new Map<string, number>();
+
 export function clearExhaustedFreeModelKeyCache(): void {
   exhaustedFreeModelKeys.clear();
+  paidBlockedFreeModelPairs.clear();
 }
 
 export function markFreeModelKeyExhausted(
@@ -418,11 +426,34 @@ export function markFreeModelKeyExhausted(
   exhaustedFreeModelKeys.set(hashSecretCacheKey(apiKey), Date.now() + cooldownMs);
 }
 
+function markFreeModelPaidPair(apiKey: string, modelKey: string): void {
+  if (!apiKey || !modelKey) return;
+  paidBlockedFreeModelPairs.set(
+    `${hashSecretCacheKey(apiKey)}:${modelKey.toLowerCase()}`,
+    Date.now() + FREEMODEL_PAID_PAIR_COOLDOWN_MS
+  );
+}
+
+function isFreeModelPaidPair(apiKey: string | undefined, modelKey: string): boolean {
+  if (!apiKey || !modelKey) return false;
+  const cacheKey = `${hashSecretCacheKey(apiKey)}:${modelKey.toLowerCase()}`;
+  const expiresAt = paidBlockedFreeModelPairs.get(cacheKey);
+  if (!expiresAt) return false;
+  if (expiresAt <= Date.now()) {
+    paidBlockedFreeModelPairs.delete(cacheKey);
+    return false;
+  }
+  return true;
+}
+
 const OPENROUTER_KEY_EXHAUSTION_COOLDOWN_MS = 2 * 60_000;
+const OPENROUTER_MODEL_UNAVAILABLE_COOLDOWN_MS = 5 * 60_000;
 const exhaustedOpenRouterKeys = new Map<string, number>();
+const unavailableOpenRouterModels = new Map<string, number>();
 
 export function clearExhaustedOpenRouterKeyCache(): void {
   exhaustedOpenRouterKeys.clear();
+  unavailableOpenRouterModels.clear();
 }
 
 export function markOpenRouterKeyExhausted(
@@ -443,6 +474,44 @@ export function isOpenRouterKeyExhausted(apiKey: string | undefined): boolean {
     return false;
   }
   return true;
+}
+
+function markOpenRouterModelUnavailable(apiKey: string, modelKey: string): void {
+  if (!apiKey || !modelKey) return;
+  const norm = normalizeOpenRouterModelKey(modelKey).toLowerCase();
+  unavailableOpenRouterModels.set(
+    `${hashSecretCacheKey(apiKey)}:${norm}`,
+    Date.now() + OPENROUTER_MODEL_UNAVAILABLE_COOLDOWN_MS
+  );
+}
+
+export function isOpenRouterModelUnavailable(
+  apiKey: string | undefined,
+  modelKey: string
+): boolean {
+  if (!apiKey || !modelKey) return false;
+  const norm = normalizeOpenRouterModelKey(modelKey).toLowerCase();
+  const cacheKey = `${hashSecretCacheKey(apiKey)}:${norm}`;
+  const expiresAt = unavailableOpenRouterModels.get(cacheKey);
+  if (!expiresAt) return false;
+  if (expiresAt <= Date.now()) {
+    unavailableOpenRouterModels.delete(cacheKey);
+    return false;
+  }
+  return true;
+}
+
+let firstByteTimeoutOverrideMs: number | null = null;
+
+export function setFirstByteTimeoutOverrideForTests(ms: number | null): void {
+  firstByteTimeoutOverrideMs = ms;
+}
+
+function resolveFirstByteTimeoutMs(hasFallback: boolean): number {
+  if (firstByteTimeoutOverrideMs !== null && firstByteTimeoutOverrideMs >= 20) {
+    return firstByteTimeoutOverrideMs;
+  }
+  return hasFallback ? 8_500 : 20_000;
 }
 
 const GEMINI_KEY_REJECTION_COOLDOWN_MS = 5 * 60_000;
@@ -484,17 +553,24 @@ function isGeminiAuthRejectionMessage(raw: string): boolean {
 
 export function shouldFailoverFreeModelKey(err: unknown): boolean {
   if (err instanceof ProviderHttpError) {
-    if (err.status === 401 || err.status === 402 || err.status === 403 || err.status === 429) {
+    if (
+      err.status === 401 ||
+      err.status === 402 ||
+      err.status === 403 ||
+      err.status === 429 ||
+      err.status >= 500
+    ) {
       return true;
     }
     const combined = `${err.message}\n${err.rawBody}`;
     return FREEMODEL_BILLING_OR_AUTH_REGEX.test(combined);
   }
-  const msg = err instanceof Error ? err.message : String(err);
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
   return (
     FREEMODEL_BILLING_OR_AUTH_REGEX.test(msg) ||
     msg.includes('service interruption') ||
-    msg.includes('high demand')
+    msg.includes('high demand') ||
+    msg.includes('timed out')
   );
 }
 
@@ -768,7 +844,7 @@ function formatProviderError(err: unknown, context: 'chat' | 'image' | 'video' =
 
 export function buildGeminiThinkingConfig(
   modelKey: string,
-  reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh',
+  reasoningEffort?: ReasoningEffortLevel,
   thinkingBudgetTokens?: number,
   includeThoughts?: boolean
 ): Record<string, unknown> | undefined {
@@ -777,6 +853,9 @@ export function buildGeminiThinkingConfig(
   const isGemini25 = /^gemini-2\.5/i.test(lower);
 
   if (isGemini3Or4) {
+    if (reasoningEffort === 'off') {
+      return { thinkingLevel: ThinkingLevel.MINIMAL };
+    }
     if (!reasoningEffort && !includeThoughts) return undefined;
     const config: Record<string, unknown> = {};
     if (reasoningEffort) {
@@ -798,6 +877,9 @@ export function buildGeminiThinkingConfig(
   }
 
   if (isGemini25) {
+    if (reasoningEffort === 'off') {
+      return { thinkingBudget: /pro/i.test(lower) ? 128 : 0 };
+    }
     if (!reasoningEffort && typeof thinkingBudgetTokens !== 'number' && !includeThoughts) {
       return undefined;
     }
@@ -833,9 +915,10 @@ export function isAnthropicThinkingCapableModel(modelKey: string): boolean {
 }
 
 export function resolveAnthropicThinkingBudget(
-  reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh',
+  reasoningEffort?: ReasoningEffortLevel,
   thinkingBudgetTokens?: number
 ): number | undefined {
+  if (reasoningEffort === 'off') return undefined;
   if (typeof thinkingBudgetTokens === 'number' && Number.isFinite(thinkingBudgetTokens)) {
     return Math.max(1024, Math.min(32768, Math.floor(thinkingBudgetTokens)));
   }
@@ -940,20 +1023,50 @@ async function streamGoogleGeminiOnce(
     ? 'responseJsonSchema'
     : 'none';
 
+  const ttftMs = resolveFirstByteTimeoutMs(true);
+  const raceWithTtft = <T>(promise: Promise<T>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      if (params.signal.aborted) {
+        reject(new Error('Aborted'));
+        return;
+      }
+      const timer = setTimeout(() => {
+        reject(new ProviderHttpError('Upstream AI provider timed out before responding.', 504));
+      }, ttftMs);
+      promise.then(
+        (val) => {
+          clearTimeout(timer);
+          resolve(val);
+        },
+        (err) => {
+          clearTimeout(timer);
+          reject(err);
+        }
+      );
+    });
+
   let stream;
   try {
-    stream = await runStream({ includeThinking, includeGrounding, useResponseSchemaKey: schemaKey });
+    stream = await raceWithTtft(
+      runStream({ includeThinking, includeGrounding, useResponseSchemaKey: schemaKey })
+    );
   } catch (firstErr) {
     const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
     if (includeThinking && /thinking|includeThoughts/i.test(msg)) {
       includeThinking = false;
-      stream = await runStream({ includeThinking, includeGrounding, useResponseSchemaKey: schemaKey });
+      stream = await raceWithTtft(
+        runStream({ includeThinking, includeGrounding, useResponseSchemaKey: schemaKey })
+      );
     } else if (includeGrounding && /googleSearch|google_search|tool/i.test(msg)) {
       includeGrounding = false;
-      stream = await runStream({ includeThinking, includeGrounding, useResponseSchemaKey: schemaKey });
+      stream = await raceWithTtft(
+        runStream({ includeThinking, includeGrounding, useResponseSchemaKey: schemaKey })
+      );
     } else if (schemaKey === 'responseJsonSchema' && /responseJsonSchema|schema/i.test(msg)) {
       schemaKey = 'responseSchema';
-      stream = await runStream({ includeThinking, includeGrounding, useResponseSchemaKey: schemaKey });
+      stream = await raceWithTtft(
+        runStream({ includeThinking, includeGrounding, useResponseSchemaKey: schemaKey })
+      );
     } else {
       throw firstErr;
     }
@@ -965,7 +1078,13 @@ async function streamGoogleGeminiOnce(
   let outputTokens = 0;
   const collectedSources: GroundingSource[] = [];
 
-  for await (const chunk of stream) {
+  const iterator = stream[Symbol.asyncIterator]();
+  let isFirstChunk = true;
+  while (true) {
+    const step = isFirstChunk ? await raceWithTtft(iterator.next()) : await iterator.next();
+    isFirstChunk = false;
+    if (step.done) break;
+    const chunk = step.value;
     if (params.signal.aborted) {
       break;
     }
@@ -1113,10 +1232,13 @@ async function streamGoogleGemini(params: StreamCompletionParams): Promise<Strea
       }
       const isModelOrQuotaFallbackable =
         !isInvalidApiKey &&
-        (raw.includes('429') ||
+        ((err instanceof ProviderHttpError && err.status === 504) ||
+          raw.includes('429') ||
           raw.includes('RESOURCE_EXHAUSTED') ||
           raw.includes('503') ||
           raw.includes('UNAVAILABLE') ||
+          raw.includes('504') ||
+          lowerRaw.includes('timed out') ||
           raw.includes('404') ||
           raw.includes('NOT_FOUND') ||
           lowerRaw.includes('not found') ||
@@ -1293,15 +1415,15 @@ async function streamOpenAICompatible(
   }
 
   const isReasoningModel = isReasoningCapableModelKey(params.modelKey);
+  const isReasoningDisabled = params.reasoningEffort === 'off';
 
   const baseMaxTokens = Math.max(256, Math.floor(params.maxOutputTokens));
 
   // Reasoning models (e.g. NVIDIA Nemotron, DeepSeek R1, Qwen3, o1/o3) spend internal
-  // chain-of-thought tokens before emitting visible content. Ensure enough headroom so
-  // short questions never starve the visible answer into a blank bubble.
-  const initialMaxTokens = isReasoningModel
-    ? Math.max(baseMaxTokens, 2048)
-    : baseMaxTokens;
+  // chain-of-thought tokens before emitting visible content. Ensure enough headroom when thinking
+  // is active so short questions never starve the visible answer into a blank bubble.
+  const initialMaxTokens =
+    isReasoningModel && !isReasoningDisabled ? Math.max(baseMaxTokens, 2048) : baseMaxTokens;
 
   const usesCompletionTokensParam =
     params.providerSlug === 'openai' &&
@@ -1314,15 +1436,21 @@ async function streamOpenAICompatible(
     params.providerSlug === 'openai' &&
     /^(o1|o3|o4|gpt-5|gpt-6)/i.test(params.modelKey);
 
-  const normalizedEffort: 'low' | 'medium' | 'high' | undefined = params.reasoningEffort
-    ? params.reasoningEffort === 'xhigh'
-      ? 'high'
-      : params.reasoningEffort
-    : undefined;
+  const normalizedEffort: 'low' | 'medium' | 'high' | undefined =
+    params.reasoningEffort && params.reasoningEffort !== 'off'
+      ? params.reasoningEffort === 'xhigh'
+        ? 'high'
+        : params.reasoningEffort
+      : undefined;
+
+  type OpenAiReasoningOpt =
+    | false
+    | { enabled: false }
+    | { effort: 'low' | 'medium' | 'high'; exclude?: boolean };
 
   const buildPayload = (
     maxTokens: number,
-    reasoningOpt: false | { effort: 'low' | 'medium' | 'high'; exclude?: boolean },
+    reasoningOpt: OpenAiReasoningOpt,
     extraDirectNudge?: boolean,
     options?: {
       omitMaxTokens?: boolean;
@@ -1390,7 +1518,7 @@ async function streamOpenAICompatible(
         payload.plugins = [{ id: 'web', max_results: 5 }];
       }
     } else if (params.providerSlug === 'openai') {
-      if (reasoningOpt) {
+      if (reasoningOpt && 'effort' in reasoningOpt) {
         payload.reasoning_effort = reasoningOpt.effort;
       }
       if (
@@ -1434,33 +1562,91 @@ async function streamOpenAICompatible(
     : 'none';
   let overrideModelKey: string | undefined;
 
+  const hasAnyBackupProvider =
+    (params.providerSlug === 'openrouter' &&
+      (getActiveFreeModelApiKeyChain().length > 0 || Boolean(resolveProviderApiKey('GEMINI_API_KEY')))) ||
+    (params.providerSlug === 'freemodel' &&
+      (getActiveFreeModelApiKeyChain().length > 1 || Boolean(resolveProviderApiKey('GEMINI_API_KEY'))));
+
+  const firstByteTimeoutMs = resolveFirstByteTimeoutMs(hasAnyBackupProvider);
+
+  const runFetchWithFirstByteTimeout = async (
+    doFetch: (attemptSignal: AbortSignal) => Promise<Response>
+  ): Promise<{ resp: Response; firstChunkTimer: ReturnType<typeof setTimeout> | null; attemptAbort: AbortController; cleanup: () => void }> => {
+    const attemptAbort = new AbortController();
+    let timedOut = false;
+    const onParentAbort = () => attemptAbort.abort(params.signal.reason);
+    if (params.signal.aborted) {
+      attemptAbort.abort(params.signal.reason);
+    } else {
+      params.signal.addEventListener('abort', onParentAbort, { once: true });
+    }
+
+    const firstChunkTimer: ReturnType<typeof setTimeout> = setTimeout(() => {
+      timedOut = true;
+      attemptAbort.abort(new ProviderHttpError('Upstream AI provider timed out before responding.', 504));
+    }, firstByteTimeoutMs);
+
+    const cleanup = () => {
+      clearTimeout(firstChunkTimer);
+      params.signal.removeEventListener('abort', onParentAbort);
+    };
+
+    try {
+      const resp = await doFetch(attemptAbort.signal);
+      if (!resp.ok) {
+        cleanup();
+      }
+      return { resp, firstChunkTimer, attemptAbort, cleanup };
+    } catch (err) {
+      cleanup();
+      if (timedOut && !params.signal.aborted) {
+        throw new ProviderHttpError('Upstream AI provider timed out before responding.', 504);
+      }
+      throw err;
+    }
+  };
+
+  let activeCleanup: (() => void) | null = null;
+  let activeFirstChunkTimer: ReturnType<typeof setTimeout> | null = null;
+  let activeAttemptAbort: AbortController | null = null;
+
   const sendCompletionRequest = async (
     maxTokens: number,
-    reasoningOpt: false | { effort: 'low' | 'medium' | 'high'; exclude?: boolean },
+    reasoningOpt: OpenAiReasoningOpt,
     extraDirectNudge?: boolean
-  ) =>
-    fetch(endpoint, {
-      method: 'POST',
-      headers: requestHeaders,
-      body: JSON.stringify(
-        buildPayload(maxTokens, reasoningOpt, extraDirectNudge, {
-          omitMaxTokens,
-          omitStreamOptions,
-          forceCompletionTokensParam,
-          stripImages,
-          stripNativeFiles,
-          stripNativeAudio,
-          omitWebGrounding,
-          responseFormatMode,
-          overrideModelKey,
-        })
-      ),
-      signal: params.signal,
-    });
+  ) => {
+    activeCleanup?.();
+    const res = await runFetchWithFirstByteTimeout((attemptSignal) =>
+      fetch(endpoint, {
+        method: 'POST',
+        headers: requestHeaders,
+        body: JSON.stringify(
+          buildPayload(maxTokens, reasoningOpt, extraDirectNudge, {
+            omitMaxTokens,
+            omitStreamOptions,
+            forceCompletionTokensParam,
+            stripImages,
+            stripNativeFiles,
+            stripNativeAudio,
+            omitWebGrounding,
+            responseFormatMode,
+            overrideModelKey,
+          })
+        ),
+        signal: attemptSignal,
+      })
+    );
+    activeCleanup = res.cleanup;
+    activeFirstChunkTimer = res.firstChunkTimer;
+    activeAttemptAbort = res.attemptAbort;
+    return res.resp;
+  };
 
   const consumeOpenAiSseStream = async (resp: Response) => {
     const reader = resp.body?.getReader();
     if (!reader) {
+      activeCleanup?.();
       throw new Error('A temporary system error occurred while streaming the response. Please try again.');
     }
 
@@ -1474,6 +1660,7 @@ async function streamOpenAICompatible(
     let finishReason: string | null = null;
     let insideThinkTag = false;
     let pendingTagBuf = '';
+    let firstByteSeen = false;
     const collectedSources: GroundingSource[] = [];
 
     const emitVisibleChunk = (rawChunk: string) => {
@@ -1531,9 +1718,45 @@ async function streamOpenAICompatible(
       }
     };
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done || params.signal.aborted) break;
+    try {
+      while (true) {
+        const readPromise = reader.read();
+        const { done, value } =
+          !firstByteSeen && activeAttemptAbort
+            ? await Promise.race([
+                readPromise,
+                new Promise<never>((_resolve, reject) => {
+                  const sig = activeAttemptAbort!.signal;
+                  if (sig.aborted) {
+                    reject(
+                      !params.signal.aborted
+                        ? new ProviderHttpError('Upstream AI provider timed out before responding.', 504)
+                        : new Error('Aborted')
+                    );
+                    return;
+                  }
+                  sig.addEventListener(
+                    'abort',
+                    () => {
+                      reject(
+                        !params.signal.aborted
+                          ? new ProviderHttpError('Upstream AI provider timed out before responding.', 504)
+                          : new Error('Aborted')
+                      );
+                    },
+                    { once: true }
+                  );
+                }),
+              ])
+            : await readPromise;
+        if (!firstByteSeen) {
+          firstByteSeen = true;
+          if (activeFirstChunkTimer) {
+            clearTimeout(activeFirstChunkTimer);
+            activeFirstChunkTimer = null;
+          }
+        }
+        if (done || params.signal.aborted) break;
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split('\n');
       buffer = lines.pop() ?? '';
@@ -1622,23 +1845,28 @@ async function streamOpenAICompatible(
       params.onGroundingSources?.(dedupedSources);
     }
 
-    return {
-      fullText: visibleText,
-      reasoningText,
-      groundingSources: dedupedSources,
-      finishReason,
-      inputTokens: inTokens,
-      outputTokens: outTokens,
-      providerCostUsd: costUsd,
-    };
+      return {
+        fullText: visibleText,
+        reasoningText,
+        groundingSources: dedupedSources,
+        finishReason,
+        inputTokens: inTokens,
+        outputTokens: outTokens,
+        providerCostUsd: costUsd,
+      };
+    } finally {
+      activeCleanup?.();
+      activeCleanup = null;
+    }
   };
 
-  let reasoningOpt: false | { effort: 'low' | 'medium' | 'high'; exclude?: boolean } =
-    supportsOpenRouterReasoningEffort
-      ? { effort: normalizedEffort || 'low' }
-      : supportsDirectOpenAiReasoningEffort && normalizedEffort
-        ? { effort: normalizedEffort }
-        : false;
+  let reasoningOpt: OpenAiReasoningOpt = supportsOpenRouterReasoningEffort
+    ? isReasoningDisabled
+      ? { enabled: false }
+      : { effort: normalizedEffort || 'low' }
+    : supportsDirectOpenAiReasoningEffort && normalizedEffort
+      ? { effort: normalizedEffort }
+      : false;
   let currentMaxTokens = initialMaxTokens;
   let response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
 
@@ -1658,6 +1886,15 @@ async function streamOpenAICompatible(
     paramRetry++
   ) {
     const errText = await response.text().catch(() => '');
+    const isInvalidModel400 =
+      (params.providerSlug === 'openrouter' || params.providerSlug === 'freemodel') &&
+      /invalid model|not a valid model|model.*not found|does not exist|no endpoints found/i.test(errText);
+    if (isInvalidModel400) {
+      if (params.providerSlug === 'openrouter') {
+        markOpenRouterModelUnavailable(apiKey, params.modelKey);
+      }
+      throw new ProviderHttpError(parseFriendlyProviderError(errText || `HTTP ${response.status}`, 'chat'), response.status, errText);
+    }
     if (reasoningOpt && /reasoning/i.test(errText)) {
       reasoningOpt = false;
       response = await sendCompletionRequest(currentMaxTokens, false);
@@ -1787,8 +2024,12 @@ async function streamOpenAICompatible(
         response.status === 402 ||
         response.status === 403 ||
         response.status === 429);
-    if (params.providerSlug === 'openrouter' && response.status === 402) {
-      markOpenRouterKeyExhausted(apiKey);
+    if (params.providerSlug === 'openrouter') {
+      if (response.status === 401 || response.status === 402 || response.status === 403) {
+        markOpenRouterKeyExhausted(apiKey);
+      } else if (response.status === 400 || response.status === 404) {
+        markOpenRouterModelUnavailable(apiKey, params.modelKey);
+      }
     }
     if (hasOpenRouterBackup && isFallbackableOpenRouterStatus) {
       console.warn(`[AI Router] ${params.providerSlug} HTTP ${response.status}; failing over to backup provider.`);
@@ -2175,6 +2416,10 @@ async function executeFreeModelKeyChain<T>(params: {
 
     for (let i = 0; i < keyChain.length; i++) {
       const candidateKey = keyChain[i];
+      if (isFreeModelPaidPair(candidateKey, targetModelKey)) {
+        paidModelBlocked = true;
+        continue;
+      }
       try {
         const result = await params.runAttempt(targetModelKey, candidateKey);
         return { result, paidModelBlocked: false };
@@ -2185,6 +2430,7 @@ async function executeFreeModelKeyChain<T>(params: {
         }
         if (isFreeModelPaidModelError(err)) {
           paidModelBlocked = true;
+          markFreeModelPaidPair(candidateKey, targetModelKey);
           // Do NOT mark this key exhausted — it still has budget for free-tier models
           if (i < keyChain.length - 1) {
             console.info(
@@ -2195,13 +2441,14 @@ async function executeFreeModelKeyChain<T>(params: {
           break;
         }
         if (i < keyChain.length - 1 && shouldFailoverFreeModelKey(err)) {
-          const isTransientRateLimit =
+          const isTransientFailure =
             err instanceof ProviderHttpError &&
-            err.status === 429 &&
-            !FREEMODEL_BILLING_OR_AUTH_REGEX.test(`${err.message}\n${err.rawBody}`);
-          markFreeModelKeyExhausted(candidateKey, isTransientRateLimit ? 60_000 : undefined);
+            ((err.status === 429 &&
+              !FREEMODEL_BILLING_OR_AUTH_REGEX.test(`${err.message}\n${err.rawBody}`)) ||
+              err.status >= 500);
+          markFreeModelKeyExhausted(candidateKey, isTransientFailure ? 30_000 : undefined);
           console.warn(
-            `${params.logPrefix} Primary FreeModel key exhausted or rejected; failing over to next FreeModel key.`
+            `${params.logPrefix} Primary FreeModel key exhausted or timed out; failing over to next FreeModel key.`
           );
           continue;
         }
@@ -2283,7 +2530,9 @@ export async function routeStreamingCompletion(
 
   const apiKey = resolveProviderApiKey(params.envKeyName);
   const openRouterInCooldown =
-    isOpenRouterProvider && Boolean(apiKey) && isOpenRouterKeyExhausted(apiKey);
+    isOpenRouterProvider &&
+    Boolean(apiKey) &&
+    (isOpenRouterKeyExhausted(apiKey) || isOpenRouterModelUnavailable(apiKey, params.modelKey));
   if (!apiKey || (openRouterInCooldown && (hasFreeModelKey || hasDirectGeminiKey))) {
     if (isOpenRouterProvider && hasFreeModelKey) {
       try {
@@ -2320,20 +2569,28 @@ export async function routeStreamingCompletion(
   const maxAttempts = Math.max(1, Math.min(3, params.maxRetries + 1));
 
   while (attempt < maxAttempts) {
+    let emittedOnAttempt = false;
+    const trackedParams: StreamCompletionParams = {
+      ...params,
+      onChunk: (delta) => {
+        if (delta) emittedOnAttempt = true;
+        params.onChunk(delta);
+      },
+    };
     try {
       if (params.providerSlug === 'google') {
-        return await streamGoogleGemini(params);
+        return await streamGoogleGemini(trackedParams);
       }
       if (params.providerSlug === 'anthropic') {
-        return await streamAnthropic(params, apiKey);
+        return await streamAnthropic(trackedParams, apiKey);
       }
       if (isFreeModelProvider) {
-        return await streamFreeModelWithFailover(params);
+        return await streamFreeModelWithFailover(trackedParams);
       }
-      return await streamOpenAICompatible(params, apiKey);
+      return await streamOpenAICompatible(trackedParams, apiKey);
     } catch (err) {
       lastError = err;
-      if (params.signal.aborted) {
+      if (params.signal.aborted || emittedOnAttempt) {
         throw err;
       }
       const msg = err instanceof Error ? err.message : String(err);
@@ -2346,7 +2603,7 @@ export async function routeStreamingCompletion(
           const freeModelKey = mapModelKeyToFreeModel(normalizeOpenRouterModelKey(params.modelKey));
           try {
             return await streamFreeModelWithFailover({
-              ...params,
+              ...trackedParams,
               providerSlug: 'freemodel',
               baseUrl: FREEMODEL_BASE_URL,
               envKeyName: 'FREEMODEL_API_KEY',
@@ -2356,7 +2613,7 @@ export async function routeStreamingCompletion(
             if (freeModelKey !== 'claude-haiku-5.5' && !params.signal.aborted) {
               try {
                 return await streamFreeModelWithFailover({
-                  ...params,
+                  ...trackedParams,
                   providerSlug: 'freemodel',
                   baseUrl: FREEMODEL_BASE_URL,
                   envKeyName: 'FREEMODEL_API_KEY',
@@ -2372,12 +2629,24 @@ export async function routeStreamingCompletion(
           }
         }
         return await streamGoogleGemini({
-          ...params,
+          ...trackedParams,
           providerSlug: 'google',
           modelKey: normalizeDirectGeminiTextModel(params.modelKey),
         });
       }
-      const isTransient = msg.includes('429') || msg.includes('503') || msg.includes('502');
+      if (
+        isFreeModelProvider &&
+        hasDirectGeminiKey &&
+        shouldFailoverFreeModelKey(err)
+      ) {
+        console.warn('[AI Router] FreeModel failed; failing over to direct Google Gemini.');
+        return await streamGoogleGemini({
+          ...trackedParams,
+          providerSlug: 'google',
+          modelKey: normalizeDirectGeminiTextModel(params.modelKey),
+        });
+      }
+      const isTransient = msg.includes('429') || msg.includes('503') || msg.includes('502') || msg.includes('504');
       attempt += 1;
       if (!isTransient || attempt >= maxAttempts) {
         throw err;
@@ -3436,7 +3705,7 @@ export interface ToolTurnParams {
   systemInstruction: string;
   tools: AgentToolDefinition[];
   maxOutputTokens: number;
-  reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh';
+  reasoningEffort?: ReasoningEffortLevel;
   thinkingBudgetTokens?: number;
   maxRetries: number;
   signal: AbortSignal;
@@ -3688,7 +3957,7 @@ async function completeOpenAiWithTools(
         body.max_tokens = effectiveTokenCap;
       }
     }
-    if (usesCompletionTokensParam && params.reasoningEffort) {
+    if (usesCompletionTokensParam && params.reasoningEffort && params.reasoningEffort !== 'off') {
       body.reasoning_effort =
         params.reasoningEffort === 'xhigh' ? 'high' : params.reasoningEffort;
     }
@@ -4362,7 +4631,7 @@ export interface StructuredJsonParams {
   systemInstruction?: string;
   structuredOutput: StructuredOutputConfig;
   maxOutputTokens?: number;
-  reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh';
+  reasoningEffort?: ReasoningEffortLevel;
   signal?: AbortSignal;
 }
 
@@ -4411,7 +4680,7 @@ export async function generateStructuredJson<T = Record<string, unknown>>(
           input: params.prompt,
           system_instruction: systemInstruction,
           store: false,
-          ...(params.reasoningEffort
+          ...(params.reasoningEffort && params.reasoningEffort !== 'off'
             ? {
                 generation_config: {
                   thinking_level:
@@ -4423,7 +4692,9 @@ export async function generateStructuredJson<T = Record<string, unknown>>(
                         : params.reasoningEffort,
                 },
               }
-            : {}),
+            : params.reasoningEffort === 'off'
+              ? { generation_config: { thinking_level: 'minimal' } }
+              : {}),
           response_format: {
             type: 'text',
             mime_type: 'application/json',
@@ -4594,7 +4865,7 @@ export async function generateStructuredJson<T = Record<string, unknown>>(
     };
     if (usesCompletionTokens) {
       body.max_completion_tokens = maxOutputTokens;
-      if (params.reasoningEffort) {
+      if (params.reasoningEffort && params.reasoningEffort !== 'off') {
         body.reasoning_effort =
           params.reasoningEffort === 'xhigh' ? 'high' : params.reasoningEffort;
       }

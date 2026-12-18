@@ -34,6 +34,7 @@ import type {
 } from '../../shared/types';
 import { detectUnifiedChatIntent } from '../../shared/unifiedChatIntent';
 import { detectAutoWebResearch } from '../../shared/autoWebIntent';
+import { resolveSmartReasoningEffort } from '../../shared/smartReasoning';
 import { executeUnifiedChatMediaGeneration } from '../unifiedMediaRouter';
 import {
   buildManualGatewaySessionKey,
@@ -72,6 +73,7 @@ import { scheduleBackgroundAdminCloudSync } from '../cloudPersistence';
 import { getClientIp } from '../adminSecurity';
 import {
   db,
+  formatActiveSkillsSystemBlock,
   getAutomatedGatewayConfig,
   getFileStudioConfig,
   getManualPaymentConfig,
@@ -84,9 +86,24 @@ import {
   getVisualBrowserConfig,
   isPlanAllowedForMcp,
   listAccessibleMcpServersForUser,
+  listUserSkills,
   loadDecryptedMcpServersByIds,
+  loadOwnedActiveSkillsByIds,
   mapMcpServerRow,
+  mapUserSkillRow,
 } from '../db';
+import {
+  MAX_ACTIVE_SKILLS_PER_CHAT,
+  MAX_IMPORT_FILE_BYTES,
+  MAX_SKILLS_PER_USER,
+  SKILL_DESCRIPTION_MAX_LEN,
+  SKILL_INSTRUCTIONS_MAX_LEN,
+  SKILL_NAME_MAX_LEN,
+  VALID_SKILL_SOURCE_TYPES,
+  parseSkillMarkdown,
+  sanitizeSkillText,
+} from '../../shared/skillParser';
+import { extractSkillFromBuffer } from '../skillArchive';
 import {
   FILE_STUDIO_FORMAT_IDS,
   isPlanAllowedForFileStudio,
@@ -658,7 +675,7 @@ const guestStreamSchema = z.object({
   capability: z.enum(['auto', 'coding', 'image', 'video']).optional(),
   agentEnabled: z.boolean().optional(),
   webSearchEnabled: z.boolean().optional(),
-  reasoningEffort: z.enum(['low', 'medium', 'high', 'xhigh']).optional(),
+  reasoningEffort: z.enum(['off', 'low', 'medium', 'high', 'xhigh']).optional(),
   thinkingBudgetTokens: z.number().int().min(1024).max(32768).optional(),
   modeOptions: z.record(z.string(), z.string()).optional(),
   isVoiceMode: z.boolean().optional(),
@@ -1035,8 +1052,13 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
         agentSteps: agentRes.steps,
       };
     } else {
-      const guestReasoning: 'low' | 'medium' | 'high' | 'xhigh' =
-        parsed.data.reasoningEffort ?? 'medium';
+      const guestReasoning = resolveSmartReasoningEffort({
+        prompt: parsed.data.content,
+        mode: parsed.data.mode,
+        requestedEffort: parsed.data.reasoningEffort,
+        hasAttachments: false,
+        isVoiceMode: parsed.data.isVoiceMode,
+      });
       result = await routeStreamingCompletion({
         providerSlug: model.providerSlug,
         baseUrl: String(effectiveModelRow.base_url),
@@ -1518,6 +1540,7 @@ const streamChatSchema = z.object({
   agentEnabled: z.boolean().optional(),
   webSearchEnabled: z.boolean().optional(),
   mcpServerIds: z.array(z.string().min(1).max(80)).max(8).optional(),
+  skillIds: z.array(z.string().min(1).max(128)).max(MAX_ACTIVE_SKILLS_PER_CHAT).optional(),
   content: z.string().min(1).max(120_000),
   modeOptions: z.record(z.string(), z.string()).optional(),
   attachments: z
@@ -1534,7 +1557,7 @@ const streamChatSchema = z.object({
     )
     .max(5)
     .optional(),
-  reasoningEffort: z.enum(['low', 'medium', 'high', 'xhigh']).optional(),
+  reasoningEffort: z.enum(['off', 'low', 'medium', 'high', 'xhigh']).optional(),
   thinkingBudgetTokens: z.number().int().min(1024).max(32768).optional(),
   structuredOutput: z
     .object({
@@ -1862,11 +1885,19 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
   });
 
   const startedAt = Date.now();
-  const systemInstruction = composeSystemInstruction(
+  const baseSystemInstruction = composeSystemInstruction(
     effectiveAuthMode,
     parsed.data.modeOptions,
     Boolean(parsed.data.isVoiceMode)
   );
+  const activeSkills =
+    parsed.data.skillIds && parsed.data.skillIds.length > 0
+      ? loadOwnedActiveSkillsByIds(userId, parsed.data.skillIds)
+      : [];
+  const skillsSystemBlock = formatActiveSkillsSystemBlock(activeSkills);
+  const systemInstruction = skillsSystemBlock
+    ? `${baseSystemInstruction}\n\n${skillsSystemBlock}`
+    : baseSystemInstruction;
 
   sendEvent('meta', {
     conversationId,
@@ -2604,8 +2635,13 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         agentSteps: agentRes.steps,
       };
     } else {
-      const singleReasoning: 'low' | 'medium' | 'high' | 'xhigh' =
-        parsed.data.reasoningEffort ?? 'medium';
+      const singleReasoning = resolveSmartReasoningEffort({
+        prompt: parsed.data.content,
+        mode: parsed.data.mode,
+        requestedEffort: parsed.data.reasoningEffort,
+        hasAttachments: attachments.length > 0,
+        isVoiceMode: parsed.data.isVoiceMode,
+      });
       result = await routeStreamingCompletion({
         providerSlug: effectiveModel.providerSlug,
         baseUrl: String(effectiveModelRow.base_url),
@@ -3068,7 +3104,7 @@ const structuredOutputRequestSchema = z.object({
   schemaDescription: z.string().max(300).optional(),
   schema: z.record(z.string(), z.unknown()),
   strict: z.boolean().optional(),
-  reasoningEffort: z.enum(['low', 'medium', 'high', 'xhigh']).optional(),
+  reasoningEffort: z.enum(['off', 'low', 'medium', 'high', 'xhigh']).optional(),
   maxOutputTokens: z.number().int().min(256).max(16384).optional(),
 });
 
@@ -6999,10 +7035,333 @@ workspaceRouter.delete('/file-studio/items/:id', requireAuth, (req, res) => {
   res.json({ ok: true });
 });
 
+// User Custom Skills (GPT / Gemini / Claude compatible)
+const skillsManageRateLimit = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 60,
+  keyPrefix: 'skills-manage',
+});
 
+const skillSourceEnum = z.enum(
+  VALID_SKILL_SOURCE_TYPES as [
+    'custom',
+    'skill_md',
+    'claude_skill',
+    'gpt_instruction',
+    'gemini_gem',
+  ]
+);
 
+const createSkillSchema = z.object({
+  name: z.string().trim().min(1, 'Skill name is required.').max(SKILL_NAME_MAX_LEN),
+  description: z.string().trim().max(SKILL_DESCRIPTION_MAX_LEN).optional().default(''),
+  instructions: z
+    .string()
+    .trim()
+    .min(1, 'Skill instructions are required.')
+    .max(SKILL_INSTRUCTIONS_MAX_LEN),
+  sourceType: skillSourceEnum.optional().default('custom'),
+  isEnabled: z.boolean().optional().default(true),
+});
 
+const updateSkillSchema = z
+  .object({
+    name: z.string().trim().min(1).max(SKILL_NAME_MAX_LEN).optional(),
+    description: z.string().trim().max(SKILL_DESCRIPTION_MAX_LEN).optional(),
+    instructions: z.string().trim().min(1).max(SKILL_INSTRUCTIONS_MAX_LEN).optional(),
+    sourceType: skillSourceEnum.optional(),
+    isEnabled: z.boolean().optional(),
+  })
+  .refine((data) => Object.keys(data).length > 0, {
+    message: 'At least one field is required to update.',
+  });
 
+const importSkillSchema = z.object({
+  fileName: z.string().trim().min(1).max(200).optional(),
+  contentBase64: z.string().max(Math.ceil(MAX_IMPORT_FILE_BYTES * 1.4) + 128).optional(),
+  rawText: z.string().max(SKILL_INSTRUCTIONS_MAX_LEN + 8000).optional(),
+  sourceType: skillSourceEnum.optional(),
+});
 
+const syncSkillsSchema = z.object({
+  skills: z
+    .array(
+      z.object({
+        id: z.string().regex(/^[a-zA-Z0-9_-]{4,128}$/),
+        name: z.string().trim().min(1).max(SKILL_NAME_MAX_LEN),
+        description: z.string().trim().max(SKILL_DESCRIPTION_MAX_LEN).optional().default(''),
+        instructions: z.string().trim().min(1).max(SKILL_INSTRUCTIONS_MAX_LEN),
+        sourceType: skillSourceEnum.optional().default('custom'),
+        isEnabled: z.boolean().optional().default(true),
+        createdAt: z.string().max(80).optional(),
+        updatedAt: z.string().max(80).optional(),
+      })
+    )
+    .max(MAX_SKILLS_PER_USER),
+});
 
+workspaceRouter.get('/skills', requireAuth, (req, res) => {
+  const skills = listUserSkills(req.authUser!.id);
+  res.json({ skills });
+});
 
+workspaceRouter.post('/skills', requireAuth, skillsManageRateLimit, (req, res) => {
+  const userId = req.authUser!.id;
+  const parsed = createSkillSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid skill data.' });
+    return;
+  }
+
+  const existingCount = (
+    db
+      .prepare('SELECT COUNT(*) as c FROM user_skills WHERE user_id = ?')
+      .get(userId) as { c: number }
+  ).c;
+  if (existingCount >= MAX_SKILLS_PER_USER) {
+    res.status(400).json({
+      error: `You can save up to ${MAX_SKILLS_PER_USER} custom skills. Delete an old skill first.`,
+    });
+    return;
+  }
+
+  const name = sanitizeSkillText(parsed.data.name).slice(0, SKILL_NAME_MAX_LEN);
+  const description = sanitizeSkillText(parsed.data.description).slice(0, SKILL_DESCRIPTION_MAX_LEN);
+  const instructions = sanitizeSkillText(parsed.data.instructions).slice(0, SKILL_INSTRUCTIONS_MAX_LEN);
+  if (!name || !instructions) {
+    res.status(400).json({ error: 'Skill name and instructions cannot be empty.' });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  const id = 'skl-' + crypto.randomUUID().slice(0, 12);
+  db.prepare(
+    `INSERT INTO user_skills (
+      id, user_id, name, description, instructions, source_type, is_enabled, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    userId,
+    name,
+    description,
+    instructions,
+    parsed.data.sourceType,
+    parsed.data.isEnabled ? 1 : 0,
+    now,
+    now
+  );
+
+  const createdRow = db
+    .prepare('SELECT * FROM user_skills WHERE id = ? AND user_id = ?')
+    .get(id, userId) as Record<string, unknown>;
+  res.status(201).json({ ok: true, skill: mapUserSkillRow(createdRow) });
+});
+
+workspaceRouter.post('/skills/import', requireAuth, skillsManageRateLimit, (req, res) => {
+  const userId = req.authUser!.id;
+  const parsed = importSkillSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid skill import payload.' });
+    return;
+  }
+
+  const existingCount = (
+    db
+      .prepare('SELECT COUNT(*) as c FROM user_skills WHERE user_id = ?')
+      .get(userId) as { c: number }
+  ).c;
+  if (existingCount >= MAX_SKILLS_PER_USER) {
+    res.status(400).json({
+      error: `You can save up to ${MAX_SKILLS_PER_USER} custom skills. Delete an old skill first.`,
+    });
+    return;
+  }
+
+  try {
+    let extracted;
+    if (parsed.data.contentBase64) {
+      const cleanBase64 = parsed.data.contentBase64.replace(/^data:[^;]+;base64,/i, '').trim();
+      const buffer = Buffer.from(cleanBase64, 'base64');
+      extracted = extractSkillFromBuffer({
+        buffer,
+        fileName: parsed.data.fileName,
+        sourceType: parsed.data.sourceType,
+      });
+    } else if (parsed.data.rawText) {
+      extracted = parseSkillMarkdown(parsed.data.rawText, {
+        fileName: parsed.data.fileName,
+        sourceType: parsed.data.sourceType,
+      });
+    } else {
+      res.status(400).json({ error: 'Provide a .skill, .md, or .txt file or skill text to import.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const id = 'skl-' + crypto.randomUUID().slice(0, 12);
+    db.prepare(
+      `INSERT INTO user_skills (
+        id, user_id, name, description, instructions, source_type, is_enabled, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
+    ).run(
+      id,
+      userId,
+      extracted.name,
+      extracted.description,
+      extracted.instructions,
+      extracted.sourceType,
+      now,
+      now
+    );
+
+    const createdRow = db
+      .prepare('SELECT * FROM user_skills WHERE id = ? AND user_id = ?')
+      .get(id, userId) as Record<string, unknown>;
+    res.status(201).json({ ok: true, skill: mapUserSkillRow(createdRow) });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Unable to parse uploaded skill file.',
+    });
+  }
+});
+
+workspaceRouter.post('/skills/sync', requireAuth, skillsManageRateLimit, (req, res) => {
+  const userId = req.authUser!.id;
+  const parsed = syncSkillsSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid cloud skill sync payload.' });
+    return;
+  }
+
+  const upsertTx = db.transaction((items: typeof parsed.data.skills) => {
+    const nowIso = new Date().toISOString();
+    for (const item of items.slice(0, MAX_SKILLS_PER_USER)) {
+      const existing = db
+        .prepare('SELECT id, user_id, updated_at FROM user_skills WHERE id = ?')
+        .get(item.id) as { id: string; user_id: string; updated_at: string } | undefined;
+      if (existing && existing.user_id !== userId) {
+        continue;
+      }
+      const name = sanitizeSkillText(item.name).slice(0, SKILL_NAME_MAX_LEN);
+      const description = sanitizeSkillText(item.description || '').slice(0, SKILL_DESCRIPTION_MAX_LEN);
+      const instructions = sanitizeSkillText(item.instructions).slice(0, SKILL_INSTRUCTIONS_MAX_LEN);
+      if (!name || !instructions) continue;
+
+      if (!existing) {
+        const count = (
+          db
+            .prepare('SELECT COUNT(*) as c FROM user_skills WHERE user_id = ?')
+            .get(userId) as { c: number }
+        ).c;
+        if (count >= MAX_SKILLS_PER_USER) break;
+        db.prepare(
+          `INSERT INTO user_skills (
+            id, user_id, name, description, instructions, source_type, is_enabled, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(
+          item.id,
+          userId,
+          name,
+          description,
+          instructions,
+          item.sourceType,
+          item.isEnabled ? 1 : 0,
+          item.createdAt || nowIso,
+          item.updatedAt || nowIso
+        );
+      } else if (item.updatedAt && item.updatedAt > existing.updated_at) {
+        db.prepare(
+          `UPDATE user_skills
+           SET name = ?, description = ?, instructions = ?, source_type = ?, is_enabled = ?, updated_at = ?
+           WHERE id = ? AND user_id = ?`
+        ).run(
+          name,
+          description,
+          instructions,
+          item.sourceType,
+          item.isEnabled ? 1 : 0,
+          item.updatedAt,
+          item.id,
+          userId
+        );
+      }
+    }
+  });
+
+  upsertTx(parsed.data.skills);
+  res.json({ ok: true, skills: listUserSkills(userId) });
+});
+
+workspaceRouter.patch('/skills/:id', requireAuth, skillsManageRateLimit, (req, res) => {
+  const userId = req.authUser!.id;
+  const skillId = String(req.params.id || '');
+  const existing = db
+    .prepare('SELECT * FROM user_skills WHERE id = ? AND user_id = ?')
+    .get(skillId, userId) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Skill not found.' });
+    return;
+  }
+
+  const parsed = updateSkillSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid skill update.' });
+    return;
+  }
+
+  const current = mapUserSkillRow(existing);
+  const nextName =
+    parsed.data.name !== undefined
+      ? sanitizeSkillText(parsed.data.name).slice(0, SKILL_NAME_MAX_LEN)
+      : current.name;
+  const nextDescription =
+    parsed.data.description !== undefined
+      ? sanitizeSkillText(parsed.data.description).slice(0, SKILL_DESCRIPTION_MAX_LEN)
+      : current.description;
+  const nextInstructions =
+    parsed.data.instructions !== undefined
+      ? sanitizeSkillText(parsed.data.instructions).slice(0, SKILL_INSTRUCTIONS_MAX_LEN)
+      : current.instructions;
+  const nextSourceType = parsed.data.sourceType ?? current.sourceType;
+  const nextIsEnabled =
+    parsed.data.isEnabled !== undefined ? parsed.data.isEnabled : current.isEnabled;
+
+  if (!nextName || !nextInstructions) {
+    res.status(400).json({ error: 'Skill name and instructions cannot be empty.' });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  db.prepare(
+    `UPDATE user_skills
+     SET name = ?, description = ?, instructions = ?, source_type = ?, is_enabled = ?, updated_at = ?
+     WHERE id = ? AND user_id = ?`
+  ).run(
+    nextName,
+    nextDescription,
+    nextInstructions,
+    nextSourceType,
+    nextIsEnabled ? 1 : 0,
+    now,
+    skillId,
+    userId
+  );
+
+  const updated = db
+    .prepare('SELECT * FROM user_skills WHERE id = ? AND user_id = ?')
+    .get(skillId, userId) as Record<string, unknown>;
+  res.json({ ok: true, skill: mapUserSkillRow(updated) });
+});
+
+workspaceRouter.delete('/skills/:id', requireAuth, skillsManageRateLimit, (req, res) => {
+  const userId = req.authUser!.id;
+  const skillId = String(req.params.id || '');
+  const info = db
+    .prepare('DELETE FROM user_skills WHERE id = ? AND user_id = ?')
+    .run(skillId, userId);
+  if (info.changes === 0) {
+    res.status(404).json({ error: 'Skill not found.' });
+    return;
+  }
+  res.json({ ok: true });
+});

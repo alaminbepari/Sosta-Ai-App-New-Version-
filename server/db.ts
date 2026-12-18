@@ -11,7 +11,13 @@ import type {
   McpServerRecord,
   McpToolSummary,
   PromoCampaignConfig,
+  UserSkillRecord,
 } from '../shared/types';
+import {
+  MAX_ACTIVE_SKILLS_PER_CHAT,
+  MAX_COMBINED_SKILL_CHARS,
+  normalizeSkillSourceType,
+} from '../shared/skillParser';
 import {
   clampProfitMarginPercent,
   DEFAULT_OPENROUTER_PROFIT_MARGIN_PERCENT,
@@ -399,6 +405,19 @@ export function initDatabase(): void {
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_file_studio_items_user ON file_studio_items(user_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS user_skills (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      instructions TEXT NOT NULL,
+      source_type TEXT NOT NULL CHECK(source_type IN ('custom', 'skill_md', 'claude_skill', 'gpt_instruction', 'gemini_gem')) DEFAULT 'custom',
+      is_enabled INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_skills_user ON user_skills(user_id, updated_at DESC);
   `);
 
   // Safe migrations for pre-existing databases
@@ -3710,4 +3729,76 @@ export function removeDeletedUserEmail(email: string): void {
   saveDeletedUserEmails(current.filter((item) => item !== clean));
 }
 
+export function mapUserSkillRow(row: Record<string, unknown>): UserSkillRecord {
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    name: String(row.name || 'Custom Skill'),
+    description: String(row.description || ''),
+    instructions: String(row.instructions || ''),
+    sourceType: normalizeSkillSourceType(row.source_type, 'custom'),
+    isEnabled: Boolean(row.is_enabled),
+    createdAt: String(row.created_at || ''),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
 
+export function listUserSkills(userId: string): UserSkillRecord[] {
+  const rows = db
+    .prepare(
+      `SELECT * FROM user_skills
+       WHERE user_id = ?
+       ORDER BY updated_at DESC`
+    )
+    .all(userId) as Array<Record<string, unknown>>;
+  return rows.map(mapUserSkillRow);
+}
+
+export function loadOwnedActiveSkillsByIds(
+  userId: string,
+  skillIds: string[]
+): UserSkillRecord[] {
+  const uniqueIds = Array.from(
+    new Set(
+      skillIds
+        .map((id) => String(id || '').trim())
+        .filter((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id))
+    )
+  ).slice(0, MAX_ACTIVE_SKILLS_PER_CHAT);
+  if (uniqueIds.length === 0) return [];
+
+  const placeholders = uniqueIds.map(() => '?').join(',');
+  const rows = db
+    .prepare(
+      `SELECT * FROM user_skills
+       WHERE user_id = ? AND is_enabled = 1 AND id IN (${placeholders})`
+    )
+    .all(userId, ...uniqueIds) as Array<Record<string, unknown>>;
+
+  const byId = new Map(rows.map((r) => [String(r.id), mapUserSkillRow(r)]));
+  return uniqueIds
+    .map((id) => byId.get(id))
+    .filter((skill): skill is UserSkillRecord => Boolean(skill && skill.instructions.trim()));
+}
+
+export function formatActiveSkillsSystemBlock(skills: UserSkillRecord[]): string {
+  if (!skills || skills.length === 0) return '';
+  let remainingChars = MAX_COMBINED_SKILL_CHARS;
+  const sections: string[] = [];
+
+  for (const skill of skills) {
+    if (remainingChars <= 120) break;
+    const header = `### Active Skill: ${skill.name}${skill.description ? `\nPurpose: ${skill.description}` : ''}`;
+    const body = skill.instructions.trim().slice(0, Math.max(0, remainingChars - header.length - 4));
+    if (!body) continue;
+    const block = `${header}\n${body}`;
+    sections.push(block);
+    remainingChars -= block.length;
+  }
+
+  if (sections.length === 0) return '';
+  return [
+    'Active User Custom Skills & Instructions (Follow these active skills faithfully across your response unless contradicted by platform safety rules):',
+    ...sections,
+  ].join('\n\n');
+}

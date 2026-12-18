@@ -25,7 +25,7 @@ import {
   Pencil,
   Pin,
   PinOff,
-  Plug,
+  Puzzle,
   Receipt,
   Search,
   Settings,
@@ -1032,7 +1032,7 @@ export function UserWorkspace({
         library: 'Conversation Library',
         writing: 'AI Writing mode',
         coding: 'Code Studio',
-        connectors: 'Connectors',
+        connectors: 'Plugins',
         subscription: 'Plans & Pricing',
         settings: 'Settings',
         usage: 'Usage & Quotas',
@@ -1437,8 +1437,8 @@ export function UserWorkspace({
           )}
           {sidebarNavButton(
             'connectors',
-            'Connectors',
-            Plug,
+            'Plugins',
+            Puzzle,
             () => handleSelectNav('connectors'),
             section === 'connectors',
             false,
@@ -2126,6 +2126,7 @@ export function UserWorkspace({
             >
               <ChatInterface
                 user={user}
+                firebaseUid={firebaseUid}
                 siteName={siteName}
                 mode={lastChatMode}
                 models={models}
@@ -2228,6 +2229,7 @@ export function UserWorkspace({
               <Suspense fallback={LazyViewFallback}>
                 <ConnectorsDirectoryView
                   user={user}
+                  firebaseUid={firebaseUid}
                   onBack={() => setSection('chat')}
                   onOpenUpgrade={() => setSection('subscription')}
                 />

@@ -23,6 +23,7 @@ import {
   normalizeOpenAiAudioFormat,
   generateStructuredJson,
   transcribeAudioWithOpenAI,
+  setFirstByteTimeoutOverrideForTests,
 } from './aiRouter';
 import { formatApiProviderLabel } from '../shared/billingLogic';
 
@@ -1009,6 +1010,185 @@ test('transcribeAudioWithOpenAI posts multipart audio to OpenAI /audio/transcrip
     globalThis.fetch = originalFetch;
     if (prevOpenAi === undefined) delete process.env.OPENAI_API_KEY;
     else process.env.OPENAI_API_KEY = prevOpenAi;
+  }
+});
+
+test('thinking effort off disables Gemini/Anthropic hidden reasoning overhead', () => {
+  const g4Off = buildGeminiThinkingConfig('gemini-4-hydrogen', 'off');
+  assert.deepEqual(g4Off, { thinkingLevel: 'MINIMAL' });
+
+  const g25FlashOff = buildGeminiThinkingConfig('gemini-2.5-flash', 'off');
+  assert.deepEqual(g25FlashOff, { thinkingBudget: 0 });
+
+  const g25ProOff = buildGeminiThinkingConfig('gemini-2.5-pro', 'off');
+  assert.deepEqual(g25ProOff, { thinkingBudget: 128 });
+
+  assert.equal(resolveAnthropicThinkingBudget('off'), undefined);
+});
+
+test('OpenRouter 404 model unavailability and FreeModel 403 paid-pair rejections are cached across turns', async () => {
+  const prevOpenRouter = process.env.OPENROUTER_API_KEY;
+  const prevFreeModel = process.env.FREEMODEL_API_KEY;
+  const prevTwo = process.env.FREEMODEL_TWO_API_KEY;
+  const originalFetch = globalThis.fetch;
+
+  clearExhaustedFreeModelKeyCache();
+  clearExhaustedOpenRouterKeyCache();
+  process.env.OPENROUTER_API_KEY = 'sk-or-test-model-cache-12345';
+  process.env.FREEMODEL_TWO_API_KEY = 'fm_two_cache_test_0001';
+  process.env.FREEMODEL_API_KEY = 'fm_primary_cache_test_0002';
+
+  const calls: Array<{ url: string; model: string }> = [];
+  const encoder = new TextEncoder();
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const body = JSON.parse(String(init?.body || '{}')) as { model?: string };
+    const model = body.model || '';
+    calls.push({ url, model });
+
+    if (url.includes('openrouter.ai')) {
+      return new Response(JSON.stringify({ error: { message: 'Model not found', code: 404 } }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (model === 'claude-sonnet-5') {
+      return new Response(
+        JSON.stringify({
+          error: { message: 'claude-sonnet-5 is a paid model. Buy a plan to use it.', type: 'permission_error' },
+        }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    const sseBody = [
+      'data: {"choices":[{"delta":{"content":"Cached fast ok"}}]}\n\n',
+      'data: [DONE]\n\n',
+    ].join('');
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(sseBody));
+          controller.close();
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const r1 = await routeStreamingCompletion({
+      providerSlug: 'openrouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      envKeyName: 'OPENROUTER_API_KEY',
+      modelKey: 'anthropic/claude-sonnet-5',
+      messages: [{ role: 'user', content: 'Hi' }],
+      systemInstruction: 'Be concise.',
+      maxOutputTokens: 256,
+      reasoningEffort: 'off',
+      maxRetries: 0,
+      signal: new AbortController().signal,
+      onChunk: () => {},
+    });
+    assert.equal(r1.fullText, 'Cached fast ok');
+    assert.equal(calls.length, 4); // 1 OR (404) + 2 FM paid-check (403) + 1 FM claude-haiku-5.5
+
+    // Turn 2 must skip BOTH OpenRouter (cached 404) AND FreeModel paid claude-sonnet-5 (cached 403) -> 1 call!
+    const r2 = await routeStreamingCompletion({
+      providerSlug: 'openrouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      envKeyName: 'OPENROUTER_API_KEY',
+      modelKey: 'anthropic/claude-sonnet-5',
+      messages: [{ role: 'user', content: 'Hi again' }],
+      systemInstruction: 'Be concise.',
+      maxOutputTokens: 256,
+      reasoningEffort: 'off',
+      maxRetries: 0,
+      signal: new AbortController().signal,
+      onChunk: () => {},
+    });
+    assert.equal(r2.fullText, 'Cached fast ok');
+    assert.equal(calls.length, 5);
+    assert.ok(calls[4].url.includes('freemodel.in'));
+    assert.equal(calls[4].model, 'claude-haiku-5.5');
+  } finally {
+    clearExhaustedFreeModelKeyCache();
+    clearExhaustedOpenRouterKeyCache();
+    globalThis.fetch = originalFetch;
+    if (prevOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = prevOpenRouter;
+    if (prevFreeModel === undefined) delete process.env.FREEMODEL_API_KEY;
+    else process.env.FREEMODEL_API_KEY = prevFreeModel;
+    if (prevTwo === undefined) delete process.env.FREEMODEL_TWO_API_KEY;
+    else process.env.FREEMODEL_TWO_API_KEY = prevTwo;
+  }
+});
+
+test('routeStreamingCompletion fails over fast when primary provider stalls past first-byte timeout', async () => {
+  const prevOpenRouter = process.env.OPENROUTER_API_KEY;
+  const prevFreeModel = process.env.FREEMODEL_API_KEY;
+  const originalFetch = globalThis.fetch;
+
+  clearExhaustedFreeModelKeyCache();
+  clearExhaustedOpenRouterKeyCache();
+  setFirstByteTimeoutOverrideForTests(40);
+  process.env.OPENROUTER_API_KEY = 'sk-or-test-ttft-timeout-12345';
+  process.env.FREEMODEL_API_KEY = 'fm_backup_ttft_12345';
+
+  const encoder = new TextEncoder();
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes('openrouter.ai')) {
+      return await new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          'abort',
+          () => reject(new DOMException('The operation was aborted', 'AbortError')),
+          { once: true }
+        );
+      });
+    }
+    const sseBody = [
+      'data: {"choices":[{"delta":{"content":"Recovered after TTFT timeout"}}]}\n\n',
+      'data: [DONE]\n\n',
+    ].join('');
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(sseBody));
+          controller.close();
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const res = await routeStreamingCompletion({
+      providerSlug: 'openrouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      envKeyName: 'OPENROUTER_API_KEY',
+      modelKey: 'openai/gpt-6-luna',
+      messages: [{ role: 'user', content: 'Hello' }],
+      systemInstruction: 'Be concise.',
+      maxOutputTokens: 256,
+      reasoningEffort: 'off',
+      maxRetries: 0,
+      signal: new AbortController().signal,
+      onChunk: () => {},
+    });
+    assert.equal(res.fullText, 'Recovered after TTFT timeout');
+    assert.equal(res.actualProviderSlug, 'freemodel');
+  } finally {
+    setFirstByteTimeoutOverrideForTests(null);
+    clearExhaustedFreeModelKeyCache();
+    clearExhaustedOpenRouterKeyCache();
+    globalThis.fetch = originalFetch;
+    if (prevOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = prevOpenRouter;
+    if (prevFreeModel === undefined) delete process.env.FREEMODEL_API_KEY;
+    else process.env.FREEMODEL_API_KEY = prevFreeModel;
   }
 });
 

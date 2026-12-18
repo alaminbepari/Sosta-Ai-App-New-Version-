@@ -46,6 +46,12 @@ import {
 } from 'lucide-react';
 import { isChatCapableModel, isGuestEligibleModel, isSafeHttpUrl } from '../../shared/billingLogic';
 import { detectUnifiedChatIntent } from '../../shared/unifiedChatIntent';
+import {
+  loadSavedThinkingPreference,
+  saveThinkingPreference,
+  THINKING_LEVEL_OPTIONS,
+  type UserThinkingPreference,
+} from '../../shared/smartReasoning';
 import { CreatingImageCard } from './CreatingImageCard';
 import type {
   AgentStageEvent,
@@ -61,8 +67,10 @@ import type {
   GroundingSource,
   McpWorkspaceStatus,
   UserProfile,
+  UserSkillRecord,
   WorkspaceMode,
 } from '../../shared/types';
+import { MAX_ACTIVE_SKILLS_PER_CHAT } from '../../shared/skillParser';
 import { api, streamChatRequest, streamGuestChatRequest } from '../lib/api';
 import { ChatFileArtifactCard } from './ChatFileArtifactCard';
 import {
@@ -102,11 +110,23 @@ import { InlineDictationBar } from './InlineDictationBar';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { ModelSelectorDropdown } from './ModelSelectorDropdown';
 import { McpToolsPopover } from './McpToolsPopover';
+import { SkillsPopover } from './SkillsPopover';
+import { SkillsManagerModal } from './SkillsManagerModal';
 import { CodingAgentModeDropdown } from './CodingAgentModeDropdown';
 import { ProviderBrandLogo } from './ProviderBrandLogo';
 import { ProviderSelectorDropdown } from './ProviderSelectorDropdown';
 import { ThinkingStatusIndicator } from './ThinkingStatusIndicator';
 import { loadUserMcpSelection, saveUserMcpSelection } from '../lib/mcpPreferences';
+import {
+  broadcastSkillsUpdated,
+  loadUserActiveSkillIds,
+  saveUserActiveSkillIds,
+} from '../lib/skillPreferences';
+import {
+  deleteFirestoreSkill,
+  subscribeFirestoreSkills,
+  upsertFirestoreSkill,
+} from '../lib/firestoreSync';
 import type { UserQuotaStatus } from '../../shared/quotaPolicy';
 
 const CodingArtifactCanvas = lazyWithRetry(() =>
@@ -125,6 +145,7 @@ export interface GuestQuotaState {
 
 interface ChatInterfaceProps {
   user: UserProfile | null;
+  firebaseUid?: string | null;
   siteName: string;
   mode: WorkspaceMode;
   models: AIModelRecord[];
@@ -236,6 +257,7 @@ const QUICK_STARTERS: Record<WorkspaceMode, Array<{ label: string; prompt: strin
 
 export function ChatInterface({
   user,
+  firebaseUid = null,
   siteName,
   mode,
   models,
@@ -387,7 +409,10 @@ export function ChatInterface({
 
   // Mode-specific controls
   const [codingAgentMode, setCodingAgentMode] = useState<CodingAgentMode>('trio');
-  const [reasoningEffort, setReasoningEffort] = useState<'medium' | 'high' | 'xhigh'>('medium');
+  const [reasoningEffort, setReasoningEffort] = useState<UserThinkingPreference>(() =>
+    loadSavedThinkingPreference()
+  );
+  const [thinkingMenuOpen, setThinkingMenuOpen] = useState(false);
   const [agentStages, setAgentStages] = useState<AgentStageEvent[]>([]);
   const [agentSteps, setAgentSteps] = useState<AgentStepEvent[]>([]);
   const streamStartedAtRef = useRef<number>(Date.now());
@@ -485,10 +510,158 @@ export function ChatInterface({
     return () => window.removeEventListener('sostaai:mcp-updated', handleMcpExternalUpdate);
   }, [isGuest, refreshMcpServers]);
 
+  // Custom Skills (GPT / Gemini / Claude compatible)
+  const [userSkills, setUserSkills] = useState<UserSkillRecord[]>([]);
+  const userSkillsRef = useRef<UserSkillRecord[]>([]);
+  userSkillsRef.current = userSkills;
+  const [skillsLoading, setSkillsLoading] = useState(false);
+  const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>(() =>
+    !isGuest && user?.id ? loadUserActiveSkillIds(user.id) : []
+  );
+  const [skillsModalOpen, setSkillsModalOpen] = useState(false);
+  const [skillsModalMode, setSkillsModalMode] = useState<'create' | 'import' | 'edit'>('create');
+  const [editingSkill, setEditingSkill] = useState<UserSkillRecord | null>(null);
+
+  const refreshSkills = useCallback(async () => {
+    if (isGuest || !mcpUserId) {
+      setUserSkills([]);
+      return;
+    }
+    setSkillsLoading(true);
+    try {
+      const data = await api.getSkills();
+      setUserSkills(data.skills);
+      const validIds = new Set(data.skills.filter((s) => s.isEnabled).map((s) => s.id));
+      setSelectedSkillIds((prev) => {
+        const cleaned = prev.filter((id) => validIds.has(id));
+        if (cleaned.length !== prev.length) {
+          saveUserActiveSkillIds(mcpUserId, cleaned, false);
+        }
+        return cleaned;
+      });
+    } catch {
+      // Non-fatal: keep composer usable even if skills fetch fails transiently
+    } finally {
+      setSkillsLoading(false);
+    }
+  }, [isGuest, mcpUserId]);
+
+  useEffect(() => {
+    if (isGuest || !mcpUserId) {
+      setSelectedSkillIds([]);
+      setUserSkills([]);
+      return;
+    }
+    setSelectedSkillIds(loadUserActiveSkillIds(mcpUserId));
+    void refreshSkills();
+  }, [isGuest, mcpUserId, refreshSkills]);
+
+  useEffect(() => {
+    if (isGuest) return;
+    const handleSkillsExternalUpdate = (e: Event) => {
+      const detail = (e as CustomEvent<{ selectedSkillIds?: string[] }>).detail;
+      if (detail && Array.isArray(detail.selectedSkillIds)) {
+        setSelectedSkillIds(
+          detail.selectedSkillIds.filter((v): v is string => typeof v === 'string')
+        );
+      }
+      void refreshSkills();
+    };
+    window.addEventListener('sostaai:skills-updated', handleSkillsExternalUpdate);
+    return () => window.removeEventListener('sostaai:skills-updated', handleSkillsExternalUpdate);
+  }, [isGuest, refreshSkills]);
+
+  useEffect(() => {
+    if (isGuest || !mcpUserId || !firebaseUid) return;
+    const unsub = subscribeFirestoreSkills(firebaseUid, (cloudSkills) => {
+      if (cloudSkills.length === 0) return;
+      const localMap = new Map(userSkillsRef.current.map((s) => [s.id, s]));
+      const needsSqlSync = cloudSkills.some((cs) => {
+        const local = localMap.get(cs.id);
+        return !local || cs.updatedAt > local.updatedAt;
+      });
+      if (!needsSqlSync) return;
+      void api
+        .syncSkillsFromCloud(cloudSkills)
+        .then((res) => {
+          setUserSkills(res.skills);
+        })
+        .catch(() => {});
+    });
+    return () => unsub();
+  }, [isGuest, mcpUserId, firebaseUid]);
+
+  const handleToggleSkill = useCallback(
+    (skillId: string) => {
+      if (!mcpUserId) return;
+      setSelectedSkillIds((prev) => {
+        let next: string[];
+        if (prev.includes(skillId)) {
+          next = prev.filter((id) => id !== skillId);
+        } else {
+          if (prev.length >= MAX_ACTIVE_SKILLS_PER_CHAT) return prev;
+          next = [...prev, skillId];
+        }
+        saveUserActiveSkillIds(mcpUserId, next);
+        return next;
+      });
+    },
+    [mcpUserId]
+  );
+
+  const handleSkillSaved = useCallback(
+    (saved: UserSkillRecord, options?: { autoEnable?: boolean }) => {
+      setUserSkills((prev) => {
+        const exists = prev.some((s) => s.id === saved.id);
+        return exists
+          ? prev.map((s) => (s.id === saved.id ? saved : s))
+          : [saved, ...prev];
+      });
+      let broadcasted = false;
+      if (options?.autoEnable && mcpUserId && saved.isEnabled) {
+        setSelectedSkillIds((prev) => {
+          if (prev.includes(saved.id) || prev.length >= MAX_ACTIVE_SKILLS_PER_CHAT) return prev;
+          const next = [...prev, saved.id];
+          saveUserActiveSkillIds(mcpUserId, next, true);
+          broadcasted = true;
+          return next;
+        });
+      }
+      if (!broadcasted) {
+        broadcastSkillsUpdated();
+      }
+      if (firebaseUid) {
+        void upsertFirestoreSkill(firebaseUid, saved).catch(() => {});
+      }
+    },
+    [mcpUserId, firebaseUid]
+  );
+
+  const handleDeleteSkill = useCallback(
+    async (skill: UserSkillRecord) => {
+      await api.deleteSkill(skill.id);
+      setUserSkills((prev) => prev.filter((s) => s.id !== skill.id));
+      if (mcpUserId) {
+        setSelectedSkillIds((prev) => {
+          const next = prev.filter((id) => id !== skill.id);
+          saveUserActiveSkillIds(mcpUserId, next, true);
+          return next;
+        });
+      } else {
+        broadcastSkillsUpdated();
+      }
+      if (firebaseUid) {
+        void deleteFirestoreSkill(firebaseUid, skill.id).catch(() => {});
+      }
+    },
+    [mcpUserId, firebaseUid]
+  );
+
   const abortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const attachMenuRef = useRef<HTMLDivElement | null>(null);
+  const thinkingMenuRef = useRef<HTMLDivElement | null>(null);
   const voiceChatOpenRef = useRef(false);
   const voiceReplyCounterRef = useRef(0);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -881,16 +1054,22 @@ export function ChatInterface({
     voiceChatOpenRef.current = voiceChatOpen;
   }, [voiceChatOpen]);
 
-  // Close attach popover on outside click or Escape
+  // Close attach & thinking popovers on outside click or Escape
   useEffect(() => {
-    if (!attachMenuOpen) return;
+    if (!attachMenuOpen && !thinkingMenuOpen) return;
     const handleClickOutside = (e: MouseEvent) => {
-      if (attachMenuRef.current && !attachMenuRef.current.contains(e.target as Node)) {
+      if (attachMenuOpen && attachMenuRef.current && !attachMenuRef.current.contains(e.target as Node)) {
         setAttachMenuOpen(false);
+      }
+      if (thinkingMenuOpen && thinkingMenuRef.current && !thinkingMenuRef.current.contains(e.target as Node)) {
+        setThinkingMenuOpen(false);
       }
     };
     const handleEsc = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') setAttachMenuOpen(false);
+      if (e.key === 'Escape') {
+        setAttachMenuOpen(false);
+        setThinkingMenuOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     document.addEventListener('keydown', handleEsc);
@@ -898,7 +1077,7 @@ export function ChatInterface({
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleEsc);
     };
-  }, [attachMenuOpen]);
+  }, [attachMenuOpen, thinkingMenuOpen]);
 
   const notifyVoiceReply = (rawText: string) => {
     if (!voiceChatOpenRef.current) return;
@@ -1196,6 +1375,7 @@ export function ChatInterface({
       isRegenerating: Boolean(opts.regenerate),
     });
     streamStartedAtRef.current = Date.now();
+    setThinkingMenuOpen(false);
     setIsStreaming(true);
     setStreamingText('');
     setAgentStages([]);
@@ -1297,32 +1477,11 @@ export function ChatInterface({
           },
           onDone: (summary) => {
             cancelStreamTextFlush();
-            const elapsedMs = Math.max(120, Date.now() - streamStartedAtRef.current);
             const rawSteps =
               summary.agentSteps && summary.agentSteps.length > 0
                 ? summary.agentSteps
                 : collectedSteps;
-            const finalSteps: AgentStepEvent[] =
-              rawSteps.length > 0
-                ? rawSteps
-                : [
-                    {
-                      id: 'wf-analyze-' + Date.now(),
-                      title: 'Analyzed prompt & context',
-                      kind: 'plan',
-                      iteration: 1,
-                      status: 'done',
-                      durationMs: Math.min(350, Math.round(elapsedMs * 0.2)),
-                    },
-                    {
-                      id: 'wf-generate-' + Date.now(),
-                      title: 'Generated response',
-                      kind: 'verify',
-                      iteration: 1,
-                      status: 'done',
-                      durationMs: elapsedMs,
-                    },
-                  ];
+            const finalSteps: AgentStepEvent[] = rawSteps;
             const finalReasoning = (summary.reasoningText || accumulatedReasoning).trim() || undefined;
             const finalGrounding =
               summary.groundingSources && summary.groundingSources.length > 0
@@ -1445,6 +1604,7 @@ export function ChatInterface({
       isRegenerating: Boolean(opts.regenerate),
     });
     streamStartedAtRef.current = Date.now();
+    setThinkingMenuOpen(false);
     setIsStreaming(true);
     setStreamingText('');
     setAgentStages([]);
@@ -1537,6 +1697,7 @@ export function ChatInterface({
             selectedMcpIds.length > 0
               ? selectedMcpIds
               : undefined,
+          skillIds: !isGuest && selectedSkillIds.length > 0 ? selectedSkillIds : undefined,
           content: opts.content,
           modeOptions: getModeOptions(),
           attachments: opts.attachmentsToSend,
@@ -1598,32 +1759,11 @@ export function ChatInterface({
             cancelStreamTextFlush();
             serverAccepted = true;
             resolvedConvId = summary.conversationId;
-            const elapsedMs = Math.max(120, Date.now() - streamStartedAtRef.current);
             const rawSteps =
               summary.agentSteps && summary.agentSteps.length > 0
                 ? summary.agentSteps
                 : collectedSteps;
-            const finalSteps: AgentStepEvent[] =
-              rawSteps.length > 0
-                ? rawSteps
-                : [
-                    {
-                      id: 'wf-analyze-' + Date.now(),
-                      title: 'Analyzed prompt & context',
-                      kind: 'plan',
-                      iteration: 1,
-                      status: 'done',
-                      durationMs: Math.min(350, Math.round(elapsedMs * 0.2)),
-                    },
-                    {
-                      id: 'wf-generate-' + Date.now(),
-                      title: 'Generated response',
-                      kind: 'verify',
-                      iteration: 1,
-                      status: 'done',
-                      durationMs: elapsedMs,
-                    },
-                  ];
+            const finalSteps: AgentStepEvent[] = rawSteps;
             const finalMedia =
               summary.generatedMedia && summary.generatedMedia.length > 0
                 ? summary.generatedMedia
@@ -2158,6 +2298,34 @@ export function ChatInterface({
                   />
                 )}
 
+                {/* User Custom Skills Selector (ChatGPT / Gemini / Claude compatible) */}
+                {!isGuest && (
+                  <SkillsPopover
+                    skills={userSkills}
+                    loading={skillsLoading}
+                    selectedSkillIds={selectedSkillIds}
+                    onToggleSkill={handleToggleSkill}
+                    onOpenCreate={() => {
+                      setEditingSkill(null);
+                      setSkillsModalMode('create');
+                      setSkillsModalOpen(true);
+                    }}
+                    onOpenImport={() => {
+                      setEditingSkill(null);
+                      setSkillsModalMode('import');
+                      setSkillsModalOpen(true);
+                    }}
+                    onEditSkill={(skill) => {
+                      setEditingSkill(skill);
+                      setSkillsModalMode('edit');
+                      setSkillsModalOpen(true);
+                    }}
+                    onDeleteSkill={handleDeleteSkill}
+                    onManageAll={() => onNavigateSection?.('connectors')}
+                    disabled={isStreaming}
+                  />
+                )}
+
                 {/* Compact Trio Agent / Single AI Dropdown beside Connector (Code Studio only) */}
                 {mode === 'coding' && (
                   <CodingAgentModeDropdown
@@ -2167,44 +2335,147 @@ export function ChatInterface({
                   />
                 )}
 
-                {/* Thinking / Reasoning Effort Selector: cycles Medium -> High -> Max (xhigh) */}
-                <button
-                  type="button"
-                  onClick={() =>
-                    setReasoningEffort((prev) =>
-                      prev === 'medium' ? 'high' : prev === 'high' ? 'xhigh' : 'medium'
-                    )
-                  }
-                  disabled={isStreaming}
-                  aria-pressed={reasoningEffort !== 'medium'}
-                  aria-label={`Thinking mode: ${reasoningEffort === 'xhigh' ? 'max' : reasoningEffort}`}
-                  title={`Thinking mode: ${
-                    reasoningEffort === 'xhigh'
-                      ? 'Max / Deep Thinking (click to switch to Medium)'
-                      : reasoningEffort === 'high'
-                        ? 'High (click to switch to Max)'
-                        : 'Medium (click to switch to High)'
-                  }`}
-                  className={`h-8 px-2.5 rounded-full inline-flex items-center gap-1.5 text-xs font-medium shrink-0 transition-all active:scale-95 disabled:opacity-40 ${
-                    reasoningEffort === 'xhigh'
-                      ? 'bg-amber-500/25 text-amber-700 dark:text-amber-300 border border-amber-500/70 shadow-xs'
-                      : reasoningEffort === 'high'
-                        ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/50'
-                        : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/30 hover:bg-amber-500/15'
-                  }`}
-                >
-                  <Brain className="w-3.5 h-3.5 shrink-0" />
-                  <span className="sm:hidden text-[11px]">
-                    {reasoningEffort === 'xhigh' ? 'Max' : reasoningEffort === 'high' ? 'High' : 'Med'}
-                  </span>
-                  <span className="hidden sm:inline">
-                    {reasoningEffort === 'xhigh'
-                      ? 'Think: Max'
-                      : reasoningEffort === 'high'
-                        ? 'Think: High'
-                        : 'Think: Medium'}
-                  </span>
-                </button>
+                {/* Smart Auto Reasoning & Thinking Level Selector (default Off -> Auto; optional Medium / High / Max) */}
+                <div ref={thinkingMenuRef} className="relative shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setThinkingMenuOpen((prev) => !prev)}
+                    disabled={isStreaming}
+                    aria-expanded={thinkingMenuOpen}
+                    aria-haspopup="menu"
+                    aria-pressed={reasoningEffort !== 'off'}
+                    aria-label={
+                      reasoningEffort === 'off'
+                        ? 'Thinking off (Smart Auto Reasoning active)'
+                        : `Thinking level: ${reasoningEffort === 'xhigh' ? 'Max' : reasoningEffort}`
+                    }
+                    title={
+                      reasoningEffort === 'off'
+                        ? 'Thinking: Off (Smart Auto Reasoning active — click to choose Medium, High, or Max)'
+                        : `Thinking: ${
+                            reasoningEffort === 'xhigh'
+                              ? 'Max'
+                              : reasoningEffort === 'high'
+                                ? 'High'
+                                : 'Medium'
+                          } (click to change or turn off)`
+                    }
+                    className={`h-8 px-2.5 rounded-full inline-flex items-center gap-1.5 text-xs font-medium shrink-0 transition-all active:scale-95 disabled:opacity-40 ${
+                      reasoningEffort === 'off'
+                        ? 'bg-[#F4F4F5] dark:bg-[#2F2F2F] text-[#52525B] dark:text-[#A1A1AA] border border-[#E4E4E7] dark:border-[#3F3F46] hover:bg-[#EAEAEB] dark:hover:bg-[#383838]'
+                        : reasoningEffort === 'xhigh'
+                          ? 'bg-amber-500/25 text-amber-700 dark:text-amber-300 border border-amber-500/70 shadow-xs'
+                          : reasoningEffort === 'high'
+                            ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/50'
+                            : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/30 hover:bg-amber-500/15'
+                    }`}
+                  >
+                    <Brain className="w-3.5 h-3.5 shrink-0" />
+                    <span className="sm:hidden text-[11px]">
+                      {reasoningEffort === 'off'
+                        ? 'Off'
+                        : reasoningEffort === 'xhigh'
+                          ? 'Max'
+                          : reasoningEffort === 'high'
+                            ? 'High'
+                            : 'Med'}
+                    </span>
+                    <span className="hidden sm:inline">
+                      {reasoningEffort === 'off'
+                        ? 'Think: Off'
+                        : reasoningEffort === 'xhigh'
+                          ? 'Think: Max'
+                          : reasoningEffort === 'high'
+                            ? 'Think: High'
+                            : 'Think: Medium'}
+                    </span>
+                    <ChevronDown
+                      className={`w-3 h-3 opacity-70 transition-transform duration-150 ${
+                        thinkingMenuOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  <AnimatePresence>
+                    {thinkingMenuOpen && (
+                      <motion.div
+                        key="thinking-menu-popover"
+                        role="menu"
+                        aria-label="Thinking level options"
+                        variants={popoverVariants}
+                        initial="initial"
+                        animate="animate"
+                        exit="exit"
+                        className="absolute bottom-full left-0 mb-2.5 w-60 rounded-2xl border border-[#E5E5E5] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] shadow-[0_12px_36px_rgba(0,0,0,0.16)] p-1.5 z-40 origin-bottom-left"
+                      >
+                        <button
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={reasoningEffort === 'off'}
+                          onClick={() => {
+                            setReasoningEffort('off');
+                            saveThinkingPreference('off');
+                            setThinkingMenuOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl text-left transition-colors ${
+                            reasoningEffort === 'off'
+                              ? 'bg-[#F3F4F6] dark:bg-[#333333] text-[#0D0D0D] dark:text-[#ECECEC]'
+                              : 'text-[#3F3F46] dark:text-[#D4D4D8] hover:bg-[#F5F5F5] dark:hover:bg-[#303030]'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[13px] font-medium flex items-center gap-1.5">
+                              <span>Off (Smart Auto)</span>
+                            </div>
+                            <p className="text-[11px] text-[#71717A] dark:text-[#9CA3AF] leading-snug">
+                              Fast by default; auto-thinks on complex tasks
+                            </p>
+                          </div>
+                          {reasoningEffort === 'off' && (
+                            <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                          )}
+                        </button>
+
+                        <div className="my-1 border-t border-[#EBEBEB] dark:border-[#383838]" />
+                        <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#8E8E93]">
+                          Thinking Level
+                        </div>
+
+                        {THINKING_LEVEL_OPTIONS.map((opt) => {
+                          const isSelected = reasoningEffort === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={isSelected}
+                              onClick={() => {
+                                setReasoningEffort(opt.id);
+                                saveThinkingPreference(opt.id);
+                                setThinkingMenuOpen(false);
+                              }}
+                              className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl text-left transition-colors ${
+                                isSelected
+                                  ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                                  : 'text-[#0D0D0D] dark:text-[#ECECEC] hover:bg-[#F5F5F5] dark:hover:bg-[#303030]'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="text-[13px] font-medium">{opt.label}</div>
+                                <p className="text-[11px] text-[#71717A] dark:text-[#9CA3AF] leading-snug">
+                                  {opt.description}
+                                </p>
+                              </div>
+                              {isSelected && (
+                                <Check className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
 
                 {/* Inline Model Switcher (filtered strictly by top-bar AI provider selection) */}
                 <div className="min-w-0 flex-1 @[480px]:flex-initial">
@@ -2945,12 +3216,14 @@ export function ChatInterface({
                     </>
                   ) : (
                     <>
-                      <AgentTimelineCard
-                        steps={agentSteps}
-                        isStreaming
-                        startedAt={streamStartedAtRef.current}
-                        isGeneratingTokens={Boolean(streamingText)}
-                      />
+                      {(agentSteps.length > 0 || reasoningEffort !== 'off' || mode === 'writing') && (
+                        <AgentTimelineCard
+                          steps={agentSteps}
+                          isStreaming
+                          startedAt={streamStartedAtRef.current}
+                          isGeneratingTokens={Boolean(streamingText)}
+                        />
+                      )}
                       {streamingReasoning && (
                         <div className="rounded-2xl border border-[#E5E5E5] dark:border-[#343434] bg-[#FAFAFA] dark:bg-[#222222] overflow-hidden">
                           <button
@@ -3200,6 +3473,19 @@ export function ChatInterface({
             onClose={handleCloseVoiceChat}
           />
         </Suspense>
+      )}
+
+      {!isGuest && (
+        <SkillsManagerModal
+          open={skillsModalOpen}
+          initialMode={skillsModalMode}
+          editingSkill={editingSkill}
+          onClose={() => {
+            setSkillsModalOpen(false);
+            setEditingSkill(null);
+          }}
+          onSkillSaved={handleSkillSaved}
+        />
       )}
     </div>
   );

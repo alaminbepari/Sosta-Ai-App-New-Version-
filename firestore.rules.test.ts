@@ -76,3 +76,10 @@ test('AppConfig and AdminVault enforce validation helpers and strict admin isola
   assert.match(rulesText, /match\s+\/adminVault\/\{docId\}\s*\{[\s\S]*?allow\s+list:\s*if\s+false;/);
 });
 
+test('User custom skills enforce isValidSkill bounds, owner isolation, and field allowlists', () => {
+  assert.ok(rulesText.includes('function isValidSkill('));
+  assert.ok(rulesText.includes('data.instructions.size() <= 24000'));
+  assert.match(rulesText, /match\s+\/users\/\{userId\}\/skills\/\{skillId\}/);
+});
+
+

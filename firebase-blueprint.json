@@ -489,6 +489,55 @@
         }
       },
       "required": ["id", "userId", "modelId", "mode", "inputTokens", "outputTokens", "creditsCharged", "createdAt"]
+    },
+    "SkillDoc": {
+      "title": "SkillDoc",
+      "description": "User custom AI skill or imported prompt preset compatible with ChatGPT, Gemini, and Claude.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "instructions": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24000
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["custom", "skill_md", "claude_skill", "gpt_instruction", "gemini_gem"]
+        },
+        "isEnabled": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "userId", "name", "description", "instructions", "sourceType", "isEnabled", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -531,6 +580,10 @@
     "/users/{userId}/usageLogs/{logId}": {
       "schema": { "$ref": "#/entities/UsageLogDoc" },
       "description": "Append-only user credit & AI usage logs."
+    },
+    "/users/{userId}/skills/{skillId}": {
+      "schema": { "$ref": "#/entities/SkillDoc" },
+      "description": "User custom AI skills and imported prompt presets synced across devices."
     }
   }
 }

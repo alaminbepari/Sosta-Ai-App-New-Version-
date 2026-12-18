@@ -346,7 +346,7 @@ export function ConnectorDetailPage({
           <button
             type="button"
             onClick={onBack}
-            aria-label="Back to Browse connectors"
+            aria-label="Back to Plugins"
             className="w-10 h-10 rounded-full bg-white dark:bg-[#242427] border border-black/[0.06] dark:border-white/[0.09] shadow-[0_1px_3px_rgba(0,0,0,0.05)] inline-flex items-center justify-center text-[#111111] dark:text-white hover:bg-[#FAFAFA] dark:hover:bg-[#2C2C30] transition-colors shrink-0"
           >
             <ArrowLeft className="w-[19px] h-[19px] stroke-[1.9]" />

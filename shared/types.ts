@@ -447,4 +447,21 @@ export interface McpWorkspaceStatus {
   servers: McpServerRecord[];
 }
 
+export type UserSkillSourceType =
+  | 'custom'
+  | 'skill_md'
+  | 'claude_skill'
+  | 'gpt_instruction'
+  | 'gemini_gem';
 
+export interface UserSkillRecord {
+  id: string;
+  userId: string;
+  name: string;
+  description: string;
+  instructions: string;
+  sourceType: UserSkillSourceType;
+  isEnabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}

@@ -1,22 +1,44 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
+  BookOpen,
   CheckCircle2,
   ChevronRight,
   KeyRound,
   ListFilter,
   Loader2,
   Lock,
+  Pencil,
   Plug,
   Plus,
+  Puzzle,
   Search,
   Sparkles,
+  Trash2,
+  Upload,
   X,
 } from 'lucide-react';
-import type { McpServerRecord, McpWorkspaceStatus, UserProfile } from '../../shared/types';
+import { MAX_ACTIVE_SKILLS_PER_CHAT } from '../../shared/skillParser';
+import type {
+  McpServerRecord,
+  McpWorkspaceStatus,
+  UserProfile,
+  UserSkillRecord,
+  UserSkillSourceType,
+} from '../../shared/types';
 import { api } from '../lib/api';
+import {
+  deleteFirestoreSkill,
+  subscribeFirestoreSkills,
+  upsertFirestoreSkill,
+} from '../lib/firestoreSync';
 import { loadUserMcpSelection, saveUserMcpSelection } from '../lib/mcpPreferences';
+import {
+  broadcastSkillsUpdated,
+  loadUserActiveSkillIds,
+  saveUserActiveSkillIds,
+} from '../lib/skillPreferences';
 import {
   BrandConnectorLogo,
   VerifiedSealIcon,
@@ -26,6 +48,17 @@ import {
   ConnectorDetailPage,
   type ConnectorCatalogItem,
 } from './ConnectorDetailPage';
+import { SkillsManagerModal } from './SkillsManagerModal';
+
+type HubSectionTab = 'all' | 'connectors' | 'skills' | 'plugins';
+
+const SKILL_SOURCE_LABELS: Record<UserSkillSourceType, string> = {
+  custom: 'Custom Skill',
+  skill_md: 'SKILL.md',
+  claude_skill: 'Claude .skill',
+  gpt_instruction: 'ChatGPT',
+  gemini_gem: 'Gemini Gem',
+};
 
 type ConnectorCategory =
   | 'All'
@@ -847,12 +880,14 @@ const CATALOG_PRESETS: ConnectorCatalogItem[] = [
 
 interface ConnectorsDirectoryViewProps {
   user: UserProfile;
+  firebaseUid?: string | null;
   onBack: () => void;
   onOpenUpgrade: () => void;
 }
 
 export function ConnectorsDirectoryView({
   user,
+  firebaseUid = null,
   onBack,
   onOpenUpgrade,
 }: ConnectorsDirectoryViewProps) {
@@ -863,11 +898,26 @@ export function ConnectorsDirectoryView({
     loadUserMcpSelection(user.id, effectivePlanSlug)
   );
 
+  const [hubTab, setHubTab] = useState<HubSectionTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState<ConnectorCategory>('All');
   const [onlyConnectedFilter, setOnlyConnectedFilter] = useState(false);
 
-  // Full Connector Details Page selection (matching Screenshot 2)
+  // User Custom Skills state (unified inside Plugins hub & synced live with ChatInterface)
+  const [skills, setSkills] = useState<UserSkillRecord[]>([]);
+  const skillsRef = useRef<UserSkillRecord[]>([]);
+  skillsRef.current = skills;
+  const [skillsLoading, setSkillsLoading] = useState(true);
+  const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>(() =>
+    loadUserActiveSkillIds(user.id)
+  );
+  const [skillsModalOpen, setSkillsModalOpen] = useState(false);
+  const [skillsModalMode, setSkillsModalMode] = useState<'create' | 'import' | 'edit'>('create');
+  const [editingSkill, setEditingSkill] = useState<UserSkillRecord | null>(null);
+  const [confirmDeleteSkillId, setConfirmDeleteSkillId] = useState<string | null>(null);
+  const [deletingSkillId, setDeletingSkillId] = useState<string | null>(null);
+
+  // Full Connector Details Page selection
   const [selectedDetailTarget, setSelectedDetailTarget] = useState<
     { kind: 'preset'; presetId: string } | { kind: 'server'; serverId: string } | null
   >(null);
@@ -932,9 +982,75 @@ export function ConnectorsDirectoryView({
     }
   }, [user.id]);
 
+  const loadSkills = useCallback(async () => {
+    setSkillsLoading(true);
+    try {
+      const data = await api.getSkills();
+      setSkills(data.skills);
+      const validIds = new Set(data.skills.filter((s) => s.isEnabled).map((s) => s.id));
+      setSelectedSkillIds((prev) => {
+        const cleaned = prev.filter((id) => validIds.has(id));
+        if (cleaned.length !== prev.length) {
+          saveUserActiveSkillIds(user.id, cleaned, false);
+        }
+        return cleaned;
+      });
+    } catch {
+      // Non-fatal: keep hub usable if skills endpoint fails transiently
+    } finally {
+      setSkillsLoading(false);
+    }
+  }, [user.id]);
+
   useEffect(() => {
     void loadServers();
-  }, [loadServers]);
+    void loadSkills();
+  }, [loadServers, loadSkills]);
+
+  useEffect(() => {
+    const handleExternalMcp = (e: Event) => {
+      const detail = (e as CustomEvent<{ selectedIds?: string[] }>).detail;
+      if (detail && Array.isArray(detail.selectedIds)) {
+        setSelectedIds(detail.selectedIds.filter((v): v is string => typeof v === 'string'));
+      }
+      void loadServers();
+    };
+    const handleExternalSkills = (e: Event) => {
+      const detail = (e as CustomEvent<{ selectedSkillIds?: string[] }>).detail;
+      if (detail && Array.isArray(detail.selectedSkillIds)) {
+        setSelectedSkillIds(
+          detail.selectedSkillIds.filter((v): v is string => typeof v === 'string')
+        );
+      }
+      void loadSkills();
+    };
+    window.addEventListener('sostaai:mcp-updated', handleExternalMcp);
+    window.addEventListener('sostaai:skills-updated', handleExternalSkills);
+    return () => {
+      window.removeEventListener('sostaai:mcp-updated', handleExternalMcp);
+      window.removeEventListener('sostaai:skills-updated', handleExternalSkills);
+    };
+  }, [loadServers, loadSkills]);
+
+  useEffect(() => {
+    if (!firebaseUid) return;
+    const unsub = subscribeFirestoreSkills(firebaseUid, (cloudSkills) => {
+      if (cloudSkills.length === 0) return;
+      const localMap = new Map(skillsRef.current.map((s) => [s.id, s]));
+      const needsSqlSync = cloudSkills.some((cs) => {
+        const local = localMap.get(cs.id);
+        return !local || cs.updatedAt > local.updatedAt;
+      });
+      if (!needsSqlSync) return;
+      void api
+        .syncSkillsFromCloud(cloudSkills)
+        .then((res) => {
+          setSkills(res.skills);
+        })
+        .catch(() => {});
+    });
+    return () => unsub();
+  }, [firebaseUid]);
 
   const toggleActiveInChat = useCallback(
     (serverId: string) => {
@@ -944,6 +1060,90 @@ export function ConnectorsDirectoryView({
       persistSelectedIds(next);
     },
     [persistSelectedIds, selectedIds]
+  );
+
+  const toggleSkillActiveInChat = useCallback(
+    (skillId: string) => {
+      setSelectedSkillIds((prev) => {
+        let next: string[];
+        if (prev.includes(skillId)) {
+          next = prev.filter((id) => id !== skillId);
+        } else {
+          if (prev.length >= MAX_ACTIVE_SKILLS_PER_CHAT) {
+            setFeedback({
+              type: 'err',
+              text: `Maximum ${MAX_ACTIVE_SKILLS_PER_CHAT} custom skills can be active at once in chat.`,
+            });
+            return prev;
+          }
+          next = [...prev, skillId];
+        }
+        saveUserActiveSkillIds(user.id, next, true);
+        return next;
+      });
+    },
+    [user.id]
+  );
+
+  const handleSkillSaved = useCallback(
+    (saved: UserSkillRecord, options?: { autoEnable?: boolean }) => {
+      setSkills((prev) => {
+        const exists = prev.some((s) => s.id === saved.id);
+        return exists
+          ? prev.map((s) => (s.id === saved.id ? saved : s))
+          : [saved, ...prev];
+      });
+      let broadcasted = false;
+      if (options?.autoEnable && saved.isEnabled) {
+        setSelectedSkillIds((prev) => {
+          if (prev.includes(saved.id) || prev.length >= MAX_ACTIVE_SKILLS_PER_CHAT) return prev;
+          const next = [...prev, saved.id];
+          saveUserActiveSkillIds(user.id, next, true);
+          broadcasted = true;
+          return next;
+        });
+      }
+      if (!broadcasted) {
+        broadcastSkillsUpdated();
+      }
+      if (firebaseUid) {
+        void upsertFirestoreSkill(firebaseUid, saved).catch(() => {});
+      }
+      setFeedback({
+        type: 'ok',
+        text: `Saved skill "${saved.name}".`,
+      });
+    },
+    [user.id, firebaseUid]
+  );
+
+  const handleDeleteSkill = useCallback(
+    async (skill: UserSkillRecord) => {
+      setDeletingSkillId(skill.id);
+      setFeedback(null);
+      try {
+        await api.deleteSkill(skill.id);
+        setSkills((prev) => prev.filter((s) => s.id !== skill.id));
+        setSelectedSkillIds((prev) => {
+          const next = prev.filter((id) => id !== skill.id);
+          saveUserActiveSkillIds(user.id, next, true);
+          return next;
+        });
+        if (firebaseUid) {
+          void deleteFirestoreSkill(firebaseUid, skill.id).catch(() => {});
+        }
+        setConfirmDeleteSkillId(null);
+        setFeedback({ type: 'ok', text: `Deleted skill "${skill.name}".` });
+      } catch (err) {
+        setFeedback({
+          type: 'err',
+          text: err instanceof Error ? err.message : 'Unable to delete skill.',
+        });
+      } finally {
+        setDeletingSkillId(null);
+      }
+    },
+    [user.id, firebaseUid]
   );
 
   // Match live servers from backend to presets, plus collect extra custom/admin servers
@@ -977,13 +1177,16 @@ export function ConnectorsDirectoryView({
     return matchedRows.filter(({ preset, server }) => {
       const isConnected = Boolean(server && server.enabled);
       if (onlyConnectedFilter && !isConnected) return false;
-      if (activeCategory === 'Connected' && !isConnected) return false;
-      if (
-        activeCategory !== 'All' &&
-        activeCategory !== 'Connected' &&
-        preset.category !== activeCategory
-      ) {
-        return false;
+      if (hubTab === 'plugins' && !preset.builtinId) return false;
+      if (hubTab === 'connectors') {
+        if (activeCategory === 'Connected' && !isConnected) return false;
+        if (
+          activeCategory !== 'All' &&
+          activeCategory !== 'Connected' &&
+          preset.category !== activeCategory
+        ) {
+          return false;
+        }
       }
       if (!normalizedQuery) return true;
       return (
@@ -993,10 +1196,11 @@ export function ConnectorsDirectoryView({
         preset.author.toLowerCase().includes(normalizedQuery)
       );
     });
-  }, [matchedRows, activeCategory, onlyConnectedFilter, normalizedQuery]);
+  }, [matchedRows, hubTab, activeCategory, onlyConnectedFilter, normalizedQuery]);
 
   const filteredExtraServers = useMemo(() => {
     if (
+      hubTab === 'connectors' &&
       activeCategory !== 'All' &&
       activeCategory !== 'Connected' &&
       !normalizedQuery
@@ -1004,7 +1208,12 @@ export function ConnectorsDirectoryView({
       return [];
     }
     return extraServers.filter((srv) => {
-      if ((onlyConnectedFilter || activeCategory === 'Connected') && !srv.enabled) return false;
+      if (
+        (onlyConnectedFilter || (hubTab === 'connectors' && activeCategory === 'Connected')) &&
+        !srv.enabled
+      ) {
+        return false;
+      }
       if (!normalizedQuery) return true;
       return (
         srv.name.toLowerCase().includes(normalizedQuery) ||
@@ -1012,7 +1221,21 @@ export function ConnectorsDirectoryView({
         (srv.endpointUrl || '').toLowerCase().includes(normalizedQuery)
       );
     });
-  }, [extraServers, activeCategory, onlyConnectedFilter, normalizedQuery]);
+  }, [extraServers, hubTab, activeCategory, onlyConnectedFilter, normalizedQuery]);
+
+  const filteredSkills = useMemo(() => {
+    return skills.filter((skill) => {
+      const isActive = skill.isEnabled && selectedSkillIds.includes(skill.id);
+      if (onlyConnectedFilter && !isActive) return false;
+      if (!normalizedQuery) return true;
+      return (
+        skill.name.toLowerCase().includes(normalizedQuery) ||
+        skill.description.toLowerCase().includes(normalizedQuery) ||
+        skill.instructions.toLowerCase().includes(normalizedQuery) ||
+        SKILL_SOURCE_LABELS[skill.sourceType].toLowerCase().includes(normalizedQuery)
+      );
+    });
+  }, [skills, selectedSkillIds, onlyConnectedFilter, normalizedQuery]);
 
   const openCustomServerModal = (prefill?: ConnectorCatalogItem) => {
     setFeedback(null);
@@ -1071,8 +1294,12 @@ export function ConnectorsDirectoryView({
   const activeCount = selectedIds.filter((id) =>
     status?.servers.some((s) => s.id === id && s.enabled)
   ).length;
+  const activeSkillsCount = skills.filter(
+    (s) => s.isEnabled && selectedSkillIds.includes(s.id)
+  ).length;
   const connectedCount = (status?.servers || []).filter((s) => s.enabled).length;
   const customCount = (status?.servers || []).filter((s) => s.scope === 'user').length;
+  const builtinPluginCount = matchedRows.filter((r) => Boolean(r.preset.builtinId)).length + customCount;
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
@@ -1095,7 +1322,7 @@ export function ConnectorsDirectoryView({
         />
       ) : (
         <div className="flex-1 min-h-0 flex flex-col bg-[#F7F7F8] dark:bg-[#171717] text-[#0D0D0D] dark:text-[#F4F4F6]">
-          {/* Clean 3-Zone Top App Bar faithful to Screenshot 1 */}
+          {/* Clean 3-Zone Top App Bar */}
           <header className="shrink-0 h-[56px] px-3 sm:px-6 border-b border-black/[0.06] dark:border-white/[0.07] flex items-center justify-between gap-4 bg-[#F7F7F8]/95 dark:bg-[#171717]/95 backdrop-blur-md sticky top-0 z-20">
             <button
               type="button"
@@ -1107,16 +1334,16 @@ export function ConnectorsDirectoryView({
             </button>
 
             <h1 className="font-display text-[17.5px] sm:text-[18.5px] font-semibold tracking-[-0.015em] text-[#0D0D0D] dark:text-white truncate">
-              Browse connectors
+              Plugins
             </h1>
 
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setOnlyConnectedFilter((prev) => !prev)}
-                aria-label="Filter connected connectors"
+                aria-label="Filter active and connected items"
                 aria-pressed={onlyConnectedFilter}
-                title={onlyConnectedFilter ? 'Showing connected only' : 'Filter connected connectors'}
+                title={onlyConnectedFilter ? 'Showing active & connected only' : 'Filter active & connected'}
                 className={`w-10 h-10 rounded-full inline-flex items-center justify-center transition-colors ${
                   onlyConnectedFilter
                     ? 'bg-[#0D0D0D] text-white dark:bg-white dark:text-[#0D0D0D]'
@@ -1124,6 +1351,19 @@ export function ConnectorsDirectoryView({
                 }`}
               >
                 <ListFilter className="w-[20px] h-[20px] stroke-[1.8]" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingSkill(null);
+                  setSkillsModalMode('create');
+                  setSkillsModalOpen(true);
+                }}
+                className="hidden sm:inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border border-black/[0.1] dark:border-white/[0.14] bg-white dark:bg-[#242428] hover:bg-[#F3F3F5] dark:hover:bg-[#2E2E34] text-[#0D0D0D] dark:text-white text-[12.5px] font-semibold transition-colors whitespace-nowrap shrink-0"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>Add Skill</span>
               </button>
 
               {status?.allowCustomUserServers && (
@@ -1139,10 +1379,10 @@ export function ConnectorsDirectoryView({
             </div>
           </header>
 
-          {/* Scrollable Directory Content */}
+          {/* Scrollable Unified Plugins Hub Content */}
           <div className="flex-1 min-h-0 overflow-y-auto px-3.5 sm:px-6 lg:px-8 pt-4 pb-10">
             <div className="max-w-5xl mx-auto space-y-4">
-              {/* Search Input matching Screenshot 1 */}
+              {/* Search Bar */}
               <div className="flex items-center gap-2.5">
                 <div className="relative flex-1">
                   <Search className="w-[18px] h-[18px] text-[#7A7A80] dark:text-[#9A9AA2] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1150,8 +1390,8 @@ export function ConnectorsDirectoryView({
                     type="search"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search connectors"
-                    aria-label="Search connectors"
+                    placeholder="Search plugins, connectors & skills"
+                    aria-label="Search plugins, connectors and skills"
                     className="w-full h-[46px] pl-11 pr-10 rounded-[14px] border border-[#DCDCE0] dark:border-[#343438] bg-white dark:bg-[#222224] text-[15px] text-[#0D0D0D] dark:text-white placeholder:text-[#8E8E93] focus:outline-none focus:border-[#0D0D0D] dark:focus:border-white/70 transition-colors shadow-[0_1px_2px_rgba(0,0,0,0.02)]"
                   />
                   {searchQuery && (
@@ -1166,20 +1406,70 @@ export function ConnectorsDirectoryView({
                   )}
                 </div>
 
-                {status?.allowCustomUserServers && (
-                  <button
-                    type="button"
-                    onClick={() => openCustomServerModal()}
-                    aria-label="Add Custom MCP Server"
-                    className="sm:hidden w-[46px] h-[46px] rounded-[14px] bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] inline-flex items-center justify-center shrink-0 active:scale-95 transition-transform"
-                  >
-                    <Plus className="w-5 h-5" />
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (hubTab === 'skills' || !status?.allowCustomUserServers) {
+                      setEditingSkill(null);
+                      setSkillsModalMode('create');
+                      setSkillsModalOpen(true);
+                    } else {
+                      openCustomServerModal();
+                    }
+                  }}
+                  aria-label={hubTab === 'skills' || !status?.allowCustomUserServers ? 'Create Custom Skill' : 'Add Custom MCP Server'}
+                  className="sm:hidden w-[46px] h-[46px] rounded-[14px] bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] inline-flex items-center justify-center shrink-0 active:scale-95 transition-transform"
+                >
+                  <Plus className="w-5 h-5" />
+                </button>
               </div>
 
-              {/* Horizontal Category Filter Strip + Clean Unboxed Metadata */}
+              {/* Top-Level Hub Tabs (All, Connectors, Skills, Plugins) */}
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                <div
+                  role="tablist"
+                  aria-label="Plugins hub sections"
+                  className="flex items-center gap-1.5 overflow-x-auto zelora-no-scrollbar py-0.5 -mx-1 px-1"
+                >
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'connectors', label: 'Connectors' },
+                      { id: 'skills', label: `Skills${skills.length > 0 ? ` (${skills.length})` : ''}` },
+                      { id: 'plugins', label: `Plugins (${builtinPluginCount})` },
+                    ] as const
+                  ).map((item) => {
+                    const selected = hubTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        onClick={() => setHubTab(item.id)}
+                        className={`px-3.5 py-1.5 rounded-full text-[13.5px] whitespace-nowrap shrink-0 tabular-nums transition-colors ${
+                          selected
+                            ? 'bg-[#0D0D0D] text-white dark:bg-white dark:text-[#0D0D0D] font-semibold'
+                            : 'bg-black/[0.04] dark:bg-white/[0.06] text-[#525258] dark:text-[#A1A1AA] font-medium hover:text-[#0D0D0D] dark:hover:text-white hover:bg-black/[0.07] dark:hover:bg-white/[0.1]'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="hidden sm:flex items-center gap-2 text-[12px] text-[#6E6E73] dark:text-[#9A9AA2] whitespace-nowrap shrink-0 tabular-nums">
+                  <span>{activeCount} connectors active</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{activeSkillsCount} skills active</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{connectedCount} ready</span>
+                </div>
+              </div>
+
+              {/* Category Filter Strip for Connectors tab */}
+              {hubTab === 'connectors' && (
                 <div
                   role="tablist"
                   aria-label="Connector categories"
@@ -1194,7 +1484,7 @@ export function ConnectorsDirectoryView({
                         role="tab"
                         aria-selected={selected}
                         onClick={() => setActiveCategory(cat)}
-                        className={`px-3.5 py-1.5 rounded-full text-[13.5px] whitespace-nowrap shrink-0 transition-colors ${
+                        className={`px-3.5 py-1.5 rounded-full text-[13px] whitespace-nowrap shrink-0 transition-colors ${
                           selected
                             ? 'bg-[#E4E4E7] dark:bg-[#323236] text-[#0D0D0D] dark:text-white font-semibold'
                             : 'text-[#525258] dark:text-[#A1A1AA] font-medium hover:text-[#0D0D0D] dark:hover:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.05]'
@@ -1205,13 +1495,7 @@ export function ConnectorsDirectoryView({
                     );
                   })}
                 </div>
-
-                <div className="hidden sm:flex items-center gap-2 text-[12px] text-[#6E6E73] dark:text-[#9A9AA2] whitespace-nowrap shrink-0 tabular-nums">
-                  <span>{activeCount} active in chat</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{connectedCount} ready</span>
-                </div>
-              </div>
+              )}
 
               {feedback && (
                 <div
@@ -1238,261 +1522,527 @@ export function ConnectorsDirectoryView({
                 </div>
               )}
 
-              {/* Plan / Disabled Gate */}
-              {loading && !status ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-                  {[0, 1, 2, 3, 4, 5].map((i) => (
-                    <div
-                      key={i}
-                      className="h-[86px] rounded-[18px] bg-white dark:bg-[#222224] border border-black/[0.05] dark:border-white/[0.06] px-4 py-4 flex items-center gap-3.5 animate-pulse"
-                    >
-                      <div className="w-10 h-10 rounded-xl bg-[#EFEFF1] dark:bg-[#2E2E32] shrink-0" />
-                      <div className="flex-1 space-y-2">
-                        <div className="h-4 w-32 rounded bg-[#EFEFF1] dark:bg-[#2E2E32]" />
-                        <div className="h-3 w-4/5 rounded bg-[#F4F4F6] dark:bg-[#2A2A2E]" />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : status && !status.enabled ? (
-                <div className="rounded-[22px] border border-black/[0.06] dark:border-white/[0.08] bg-white dark:bg-[#222224] p-10 text-center space-y-2">
-                  <Lock className="w-6 h-6 mx-auto text-[#7A7A80]" />
-                  <p className="text-sm font-semibold">Connectors Are Paused</p>
-                  <p className="text-xs text-[#6E6E73] dark:text-[#A1A1AA]">
-                    Your workspace administrator has temporarily disabled MCP connectors.
-                  </p>
-                </div>
-              ) : status && !status.planAllowed ? (
-                <div className="rounded-[22px] border border-[#2563EB]/20 bg-white dark:bg-[#222224] p-8 text-center space-y-3">
-                  <Sparkles className="w-6 h-6 mx-auto text-[#2563EB] dark:text-[#7AB3FF]" />
-                  <div>
-                    <h2 className="text-base font-semibold text-[#0D0D0D] dark:text-white">
-                      Upgrade to Unlock Live Connectors
-                    </h2>
-                    <p className="mt-1 text-xs text-[#636366] dark:text-[#A1A1AA] max-w-md mx-auto leading-relaxed">
-                      Connect live web search, Context7 docs, GitHub codebases, HubSpot, Slack, Notion, Shopify, Supabase, and custom HTTPS MCP servers.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={onOpenUpgrade}
-                    className="px-5 py-2.5 rounded-full bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold transition-colors"
-                  >
-                    View Plans &amp; Upgrade
-                  </button>
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  {/* Extra Custom / Admin Servers */}
-                  {filteredExtraServers.length > 0 && (
-                    <div className="space-y-2">
-                      <p className="px-1 text-[12px] font-medium text-[#6E6E73] dark:text-[#9A9AA2]">
-                        Custom &amp; Workspace Connections
+              {/* Custom Skills Section (Always accessible for all users in All & Skills tabs) */}
+              {(hubTab === 'all' || hubTab === 'skills') && (
+                <section aria-label="Custom Skills" className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+                    <div className="min-w-0">
+                      <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-[#0D0D0D] dark:text-white">
+                        Custom Skills
+                      </h2>
+                      <p className="text-[12px] text-[#6E6E73] dark:text-[#A1A1AA] tabular-nums">
+                        {activeSkillsCount}/{MAX_ACTIVE_SKILLS_PER_CHAT} active in chat · ChatGPT, Gemini &amp; Claude compatible
                       </p>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3">
-                        {filteredExtraServers.map((srv) => {
-                          const isActive = selectedIds.includes(srv.id) && srv.enabled;
-                          return (
-                            <div
-                              key={srv.id}
-                              className="group w-full rounded-[18px] border border-black/[0.055] dark:border-white/[0.07] hover:border-black/[0.12] dark:hover:border-white/[0.15] bg-white dark:bg-[#222224] px-4 py-3.5 flex items-center gap-3.5 transition-all duration-150 shadow-[0_1px_2px_rgba(0,0,0,0.02)]"
-                            >
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setSelectedDetailTarget({ kind: 'server', serverId: srv.id })
-                                }
-                                className="flex-1 min-w-0 flex items-start gap-3.5 text-left"
-                              >
-                                <div className="w-10 h-10 mt-0.5 rounded-[12px] border border-black/[0.06] dark:border-white/[0.08] bg-[#FAFAFB] dark:bg-[#2B2B2E] flex items-center justify-center shrink-0">
-                                  <BrandConnectorLogo
-                                    iconKey={resolveConnectorIconKey(srv.name, srv.connectorType)}
-                                    size="md"
-                                  />
-                                </div>
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-1.5">
-                                    <span className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#0D0D0D] dark:text-[#F5F5F7] truncate">
-                                      {srv.name}
-                                    </span>
-                                    {srv.scope === 'global' && <VerifiedSealIcon />}
-                                  </div>
-                                  <p className="mt-0.5 text-[13.5px] leading-[1.42] text-[#636366] dark:text-[#A1A1AA] line-clamp-2">
-                                    {srv.description || srv.endpointUrl}
-                                  </p>
-                                </div>
-                              </button>
-
-                              <div className="flex items-center gap-2 shrink-0">
-                                <button
-                                  type="button"
-                                  role="switch"
-                                  aria-checked={isActive}
-                                  aria-label={`Toggle ${srv.name} in chat`}
-                                  onClick={() => toggleActiveInChat(srv.id)}
-                                  className={`relative inline-flex h-[24px] w-[42px] items-center rounded-full transition-colors ${
-                                    isActive ? 'bg-[#2563EB]' : 'bg-[#D6D6DA] dark:bg-[#46464C]'
-                                  }`}
-                                >
-                                  <span
-                                    className={`inline-block h-[18px] w-[18px] transform rounded-full bg-white shadow-xs transition-transform ${
-                                      isActive ? 'translate-x-[21px]' : 'translate-x-[3px]'
-                                    }`}
-                                  />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setSelectedDetailTarget({ kind: 'server', serverId: srv.id })
-                                  }
-                                  aria-label={`Open ${srv.name} details`}
-                                  className="p-1 text-[#9A9AA2] group-hover:text-[#111111] dark:group-hover:text-white transition-colors"
-                                >
-                                  <ChevronRight className="w-[18px] h-[18px]" />
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
                     </div>
-                  )}
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingSkill(null);
+                          setSkillsModalMode('import');
+                          setSkillsModalOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full border border-black/[0.1] dark:border-white/[0.14] bg-white dark:bg-[#242428] hover:bg-[#F3F3F5] dark:hover:bg-[#2E2E34] text-[12px] font-semibold text-[#0D0D0D] dark:text-white transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Import .skill / MD</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingSkill(null);
+                          setSkillsModalMode('create');
+                          setSkillsModalOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-[#0D0D0D] hover:bg-[#262626] dark:bg-white dark:text-[#0D0D0D] dark:hover:bg-[#E5E5E5] text-white text-[12px] font-semibold transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Create Skill</span>
+                      </button>
+                    </div>
+                  </div>
 
-                  {/* Primary Curated Directory Grid */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3">
-                    {filteredPresetRows.map(({ preset, server }) => {
-                      const isConnected = Boolean(server && server.enabled);
-                      const isActiveInChat = Boolean(
-                        server && selectedIds.includes(server.id) && server.enabled
-                      );
-
-                      return (
+                  {skillsLoading && skills.length === 0 ? (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3">
+                      {[0, 1].map((i) => (
                         <div
-                          key={preset.presetId}
-                          className="group w-full rounded-[18px] border border-black/[0.055] dark:border-white/[0.07] hover:border-black/[0.12] dark:hover:border-white/[0.15] bg-white dark:bg-[#222224] px-4 py-3.5 flex items-center gap-3.5 transition-all duration-150 shadow-[0_1px_2px_rgba(0,0,0,0.02)]"
+                          key={i}
+                          className="h-[86px] rounded-[18px] bg-white dark:bg-[#222224] border border-black/[0.05] dark:border-white/[0.06] px-4 py-4 flex items-center gap-3.5 animate-pulse"
                         >
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setSelectedDetailTarget({ kind: 'preset', presetId: preset.presetId })
-                            }
-                            className="flex-1 min-w-0 flex items-start gap-3.5 text-left"
-                          >
-                            <div className="w-10 h-10 mt-0.5 rounded-[12px] border border-black/[0.06] dark:border-white/[0.08] bg-[#FAFAFB] dark:bg-[#2B2B2E] flex items-center justify-center shrink-0">
-                              <BrandConnectorLogo iconKey={preset.iconKey} size="md" />
-                            </div>
-
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#0D0D0D] dark:text-[#F5F5F7] truncate">
-                                  {preset.name}
-                                </span>
-                                {preset.verified && <VerifiedSealIcon />}
-                                {preset.interactive && (
-                                  <span className="px-2 py-0.5 rounded-md bg-[#F2F2F4] dark:bg-[#313135] text-[11px] font-medium text-[#55555A] dark:text-[#C8C8CE] leading-none">
-                                    Interactive
-                                  </span>
-                                )}
-                                {preset.defaultAuto && isActiveInChat && (
-                                  <span className="text-[11px] font-medium text-[#2563EB] dark:text-[#7AB3FF]">
-                                    · Auto
-                                  </span>
-                                )}
-                              </div>
-                              <p className="mt-1 text-[13.5px] leading-[1.42] text-[#636366] dark:text-[#A1A1AA] line-clamp-2">
-                                {preset.description}
-                              </p>
-                            </div>
-                          </button>
-
-                          <div className="flex items-center gap-2 shrink-0">
-                            {isConnected && server ? (
-                              <button
-                                type="button"
-                                role="switch"
-                                aria-checked={isActiveInChat}
-                                aria-label={`Toggle ${preset.name} in chat`}
-                                onClick={() => toggleActiveInChat(server.id)}
-                                className={`relative inline-flex h-[24px] w-[42px] items-center rounded-full transition-colors ${
-                                  isActiveInChat ? 'bg-[#2563EB]' : 'bg-[#D6D6DA] dark:bg-[#46464C]'
-                                }`}
-                              >
-                                <span
-                                  className={`inline-block h-[18px] w-[18px] transform rounded-full bg-white shadow-xs transition-transform ${
-                                    isActiveInChat ? 'translate-x-[21px]' : 'translate-x-[3px]'
-                                  }`}
-                                />
-                              </button>
-                            ) : null}
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setSelectedDetailTarget({
-                                  kind: 'preset',
-                                  presetId: preset.presetId,
-                                })
-                              }
-                              aria-label={`Open ${preset.name} details`}
-                              className="p-1 text-[#9A9AA2] group-hover:text-[#111111] dark:group-hover:text-white transition-colors"
-                            >
-                              <ChevronRight className="w-[18px] h-[18px]" />
-                            </button>
+                          <div className="w-10 h-10 rounded-[12px] bg-[#EFEFF1] dark:bg-[#2E2E32] shrink-0" />
+                          <div className="flex-1 space-y-2">
+                            <div className="h-4 w-32 rounded bg-[#EFEFF1] dark:bg-[#2E2E32]" />
+                            <div className="h-3 w-4/5 rounded bg-[#F4F4F6] dark:bg-[#2A2A2E]" />
                           </div>
                         </div>
-                      );
-                    })}
-                  </div>
+                      ))}
+                    </div>
+                  ) : filteredSkills.length > 0 ? (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3">
+                      {filteredSkills.map((skill) => {
+                        const isActive = skill.isEnabled && selectedSkillIds.includes(skill.id);
+                        const limitReached =
+                          !isActive && activeSkillsCount >= MAX_ACTIVE_SKILLS_PER_CHAT;
+                        return (
+                          <div
+                            key={skill.id}
+                            className={`rounded-[18px] border px-4 py-3.5 flex items-start gap-3.5 transition-all duration-150 shadow-[0_1px_2px_rgba(0,0,0,0.02)] ${
+                              isActive
+                                ? 'border-emerald-500/35 bg-emerald-50/45 dark:bg-emerald-500/8'
+                                : 'border-black/[0.055] dark:border-white/[0.07] bg-white dark:bg-[#222224]'
+                            }`}
+                          >
+                            <div className="w-10 h-10 mt-0.5 rounded-[12px] border border-black/[0.06] dark:border-white/[0.08] bg-[#FAFAFB] dark:bg-[#2B2B2E] flex items-center justify-center shrink-0">
+                              <Sparkles
+                                className={`w-4.5 h-4.5 ${
+                                  isActive
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-[#52525B] dark:text-[#A1A1AA]'
+                                }`}
+                              />
+                            </div>
 
-                  {filteredPresetRows.length === 0 && filteredExtraServers.length === 0 && (
-                    <div className="rounded-[20px] border border-black/[0.06] dark:border-white/[0.07] bg-white dark:bg-[#222224] p-10 text-center space-y-2.5">
-                      <p className="text-sm font-semibold text-[#0D0D0D] dark:text-white">
-                        No matching connectors found
-                      </p>
-                      <p className="text-xs text-[#6E6E73] dark:text-[#A1A1AA]">
-                        Try another keyword or connect any custom HTTPS MCP endpoint directly.
-                      </p>
-                      {searchQuery && (
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-[15px] font-semibold tracking-[-0.01em] text-[#0D0D0D] dark:text-[#F5F5F7] truncate">
+                                  {skill.name}
+                                </span>
+                                <span className="text-[11.5px] text-[#6E6E73] dark:text-[#9A9AA2] whitespace-nowrap">
+                                  · {SKILL_SOURCE_LABELS[skill.sourceType]}
+                                </span>
+                                {isActive && (
+                                  <span className="text-[11.5px] font-medium text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                                    · Active
+                                  </span>
+                                )}
+                              </div>
+                              <p className="mt-1 text-[13px] leading-[1.42] text-[#636366] dark:text-[#A1A1AA] line-clamp-2">
+                                {skill.description || skill.instructions}
+                              </p>
+
+                              <div className="mt-2.5 flex items-center gap-2">
+                                {confirmDeleteSkillId === skill.id ? (
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteSkillId(null)}
+                                      className="text-[11.5px] text-[#6E6E73] dark:text-[#A1A1AA] hover:underline whitespace-nowrap"
+                                    >
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={deletingSkillId === skill.id}
+                                      onClick={() => void handleDeleteSkill(skill)}
+                                      className="px-2.5 py-0.5 rounded-md text-[11.5px] font-medium bg-red-600 text-white hover:bg-red-700 disabled:opacity-50 whitespace-nowrap"
+                                    >
+                                      {deletingSkillId === skill.id ? 'Deleting...' : 'Confirm Delete'}
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingSkill(skill);
+                                        setSkillsModalMode('edit');
+                                        setSkillsModalOpen(true);
+                                      }}
+                                      className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white whitespace-nowrap"
+                                    >
+                                      <Pencil className="w-3 h-3" />
+                                      <span>Edit</span>
+                                    </button>
+                                    <span aria-hidden="true" className="text-[#D4D4D8] dark:text-[#3F3F46]">
+                                      ·
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteSkillId(skill.id)}
+                                      className="inline-flex items-center gap-1 text-[11.5px] font-medium text-red-600 dark:text-red-400 hover:underline whitespace-nowrap"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                      <span>Delete</span>
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={isActive}
+                              aria-label={`Toggle skill ${skill.name} in chat`}
+                              disabled={limitReached}
+                              title={
+                                limitReached
+                                  ? `Maximum ${MAX_ACTIVE_SKILLS_PER_CHAT} skills active at once`
+                                  : isActive
+                                    ? 'Disable in chat'
+                                    : 'Enable in chat'
+                              }
+                              onClick={() => toggleSkillActiveInChat(skill.id)}
+                              className={`mt-1 relative inline-flex h-[24px] w-[42px] shrink-0 items-center rounded-full transition-colors disabled:opacity-40 ${
+                                isActive ? 'bg-emerald-600' : 'bg-[#D6D6DA] dark:bg-[#46464C]'
+                              }`}
+                            >
+                              <span
+                                className={`inline-block h-[18px] w-[18px] transform rounded-full bg-white shadow-xs transition-transform ${
+                                  isActive ? 'translate-x-[21px]' : 'translate-x-[3px]'
+                                }`}
+                              />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : skills.length === 0 && !onlyConnectedFilter && !normalizedQuery ? (
+                    <div className="rounded-[18px] border border-dashed border-[#CFCFD5] dark:border-[#3D3D42] bg-white/80 dark:bg-[#202022] px-5 py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="flex items-start gap-3.5 min-w-0">
+                        <div className="w-10 h-10 rounded-[12px] bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                          <BookOpen className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[14.5px] font-semibold text-[#0D0D0D] dark:text-white">
+                            Install ChatGPT, Gemini Gem, or Claude Skills
+                          </p>
+                          <p className="mt-0.5 text-[12.5px] text-[#6E6E73] dark:text-[#A1A1AA] leading-relaxed">
+                            Import <code className="font-mono">.skill</code> ZIP packages, <code className="font-mono">SKILL.md</code> files, or paste custom system instructions to apply across every model.
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
                         <button
                           type="button"
                           onClick={() => {
-                            setSearchQuery('');
-                            setActiveCategory('All');
-                            setOnlyConnectedFilter(false);
+                            setEditingSkill(null);
+                            setSkillsModalMode('import');
+                            setSkillsModalOpen(true);
                           }}
-                          className="mt-1 px-4 py-1.5 rounded-full bg-[#EFEFF1] dark:bg-[#323236] text-xs font-medium text-[#0D0D0D] dark:text-white hover:bg-[#E4E4E7] dark:hover:bg-[#3C3C42] transition-colors"
+                          className="h-9 px-3.5 rounded-full border border-black/[0.1] dark:border-white/[0.14] bg-white dark:bg-[#2A2A2E] text-[12.5px] font-semibold text-[#0D0D0D] dark:text-white whitespace-nowrap shrink-0"
                         >
-                          Reset filters
+                          Import .skill
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingSkill(null);
+                            setSkillsModalMode('create');
+                            setSkillsModalOpen(true);
+                          }}
+                          className="h-9 px-3.5 rounded-full bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] text-[12.5px] font-semibold whitespace-nowrap shrink-0"
+                        >
+                          Create Skill
+                        </button>
+                      </div>
+                    </div>
+                  ) : hubTab === 'skills' ? (
+                    <div className="rounded-[20px] border border-black/[0.06] dark:border-white/[0.07] bg-white dark:bg-[#222224] p-10 text-center space-y-2.5">
+                      <p className="text-sm font-semibold text-[#0D0D0D] dark:text-white">
+                        No matching skills found
+                      </p>
+                      <p className="text-xs text-[#6E6E73] dark:text-[#A1A1AA]">
+                        Try another keyword or clear active filters.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery('');
+                          setOnlyConnectedFilter(false);
+                        }}
+                        className="mt-1 px-4 py-1.5 rounded-full bg-[#EFEFF1] dark:bg-[#323236] text-xs font-medium text-[#0D0D0D] dark:text-white hover:bg-[#E4E4E7] dark:hover:bg-[#3C3C42] transition-colors"
+                      >
+                        Reset filters
+                      </button>
+                    </div>
+                  ) : null}
+                </section>
+              )}
+
+              {/* Connectors & Built-in Plugins Section */}
+              {(hubTab === 'all' || hubTab === 'connectors' || hubTab === 'plugins') && (
+                <>
+                  {/* Plan / Disabled Gate */}
+                  {loading && !status ? (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                      {[0, 1, 2, 3, 4, 5].map((i) => (
+                        <div
+                          key={i}
+                          className="h-[86px] rounded-[18px] bg-white dark:bg-[#222224] border border-black/[0.05] dark:border-white/[0.06] px-4 py-4 flex items-center gap-3.5 animate-pulse"
+                        >
+                          <div className="w-10 h-10 rounded-xl bg-[#EFEFF1] dark:bg-[#2E2E32] shrink-0" />
+                          <div className="flex-1 space-y-2">
+                            <div className="h-4 w-32 rounded bg-[#EFEFF1] dark:bg-[#2E2E32]" />
+                            <div className="h-3 w-4/5 rounded bg-[#F4F4F6] dark:bg-[#2A2A2E]" />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : status && !status.enabled ? (
+                    <div className="rounded-[22px] border border-black/[0.06] dark:border-white/[0.08] bg-white dark:bg-[#222224] p-10 text-center space-y-2">
+                      <Lock className="w-6 h-6 mx-auto text-[#7A7A80]" />
+                      <p className="text-sm font-semibold">Connectors &amp; Plugins Are Paused</p>
+                      <p className="text-xs text-[#6E6E73] dark:text-[#A1A1AA]">
+                        Your workspace administrator has temporarily disabled MCP connectors.
+                      </p>
+                    </div>
+                  ) : status && !status.planAllowed ? (
+                    <div className="rounded-[22px] border border-[#2563EB]/20 bg-white dark:bg-[#222224] p-8 text-center space-y-3">
+                      <Sparkles className="w-6 h-6 mx-auto text-[#2563EB] dark:text-[#7AB3FF]" />
+                      <div>
+                        <h2 className="text-base font-semibold text-[#0D0D0D] dark:text-white">
+                          Upgrade to Unlock Live Connectors &amp; MCP Plugins
+                        </h2>
+                        <p className="mt-1 text-xs text-[#636366] dark:text-[#A1A1AA] max-w-md mx-auto leading-relaxed">
+                          Connect live web search, Context7 docs, GitHub codebases, HubSpot, Slack, Notion, Shopify, Supabase, and custom HTTPS MCP servers.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={onOpenUpgrade}
+                        className="px-5 py-2.5 rounded-full bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold transition-colors"
+                      >
+                        View Plans &amp; Upgrade
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      {/* Extra Custom / Workspace Plugins */}
+                      {filteredExtraServers.length > 0 && (
+                        <div className="space-y-2">
+                          <p className="px-0.5 text-[14px] font-semibold tracking-[-0.01em] text-[#0D0D0D] dark:text-white">
+                            Custom &amp; Workspace Plugins
+                          </p>
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3">
+                            {filteredExtraServers.map((srv) => {
+                              const isActive = selectedIds.includes(srv.id) && srv.enabled;
+                              return (
+                                <div
+                                  key={srv.id}
+                                  className="group w-full rounded-[18px] border border-black/[0.055] dark:border-white/[0.07] hover:border-black/[0.12] dark:hover:border-white/[0.15] bg-white dark:bg-[#222224] px-4 py-3.5 flex items-center gap-3.5 transition-all duration-150 shadow-[0_1px_2px_rgba(0,0,0,0.02)]"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSelectedDetailTarget({ kind: 'server', serverId: srv.id })
+                                    }
+                                    className="flex-1 min-w-0 flex items-start gap-3.5 text-left"
+                                  >
+                                    <div className="w-10 h-10 mt-0.5 rounded-[12px] border border-black/[0.06] dark:border-white/[0.08] bg-[#FAFAFB] dark:bg-[#2B2B2E] flex items-center justify-center shrink-0">
+                                      <BrandConnectorLogo
+                                        iconKey={resolveConnectorIconKey(srv.name, srv.connectorType)}
+                                        size="md"
+                                      />
+                                    </div>
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#0D0D0D] dark:text-[#F5F5F7] truncate">
+                                          {srv.name}
+                                        </span>
+                                        {srv.scope === 'global' && <VerifiedSealIcon />}
+                                      </div>
+                                      <p className="mt-0.5 text-[13.5px] leading-[1.42] text-[#636366] dark:text-[#A1A1AA] line-clamp-2">
+                                        {srv.description || srv.endpointUrl}
+                                      </p>
+                                    </div>
+                                  </button>
+
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <button
+                                      type="button"
+                                      role="switch"
+                                      aria-checked={isActive}
+                                      aria-label={`Toggle ${srv.name} in chat`}
+                                      onClick={() => toggleActiveInChat(srv.id)}
+                                      className={`relative inline-flex h-[24px] w-[42px] items-center rounded-full transition-colors ${
+                                        isActive ? 'bg-[#2563EB]' : 'bg-[#D6D6DA] dark:bg-[#46464C]'
+                                      }`}
+                                    >
+                                      <span
+                                        className={`inline-block h-[18px] w-[18px] transform rounded-full bg-white shadow-xs transition-transform ${
+                                          isActive ? 'translate-x-[21px]' : 'translate-x-[3px]'
+                                        }`}
+                                      />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSelectedDetailTarget({ kind: 'server', serverId: srv.id })
+                                      }
+                                      aria-label={`Open ${srv.name} details`}
+                                      className="p-1 text-[#9A9AA2] group-hover:text-[#111111] dark:group-hover:text-white transition-colors"
+                                    >
+                                      <ChevronRight className="w-[18px] h-[18px]" />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Curated Connectors / Built-in Plugins Grid */}
+                      {filteredPresetRows.length > 0 && (
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between px-0.5">
+                            <div className="flex items-center gap-2">
+                              <Puzzle className="w-4 h-4 text-[#6E6E73] dark:text-[#A1A1AA]" />
+                              <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-[#0D0D0D] dark:text-white">
+                                {hubTab === 'plugins'
+                                  ? 'Built-in Workspace Plugins'
+                                  : 'App Connectors & Built-in Plugins'}
+                              </h2>
+                            </div>
+                            <span className="text-[12px] text-[#6E6E73] dark:text-[#9A9AA2] tabular-nums">
+                              {filteredPresetRows.length} available
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3">
+                            {filteredPresetRows.map(({ preset, server }) => {
+                              const isConnected = Boolean(server && server.enabled);
+                              const isActiveInChat = Boolean(
+                                server && selectedIds.includes(server.id) && server.enabled
+                              );
+
+                              return (
+                                <div
+                                  key={preset.presetId}
+                                  className="group w-full rounded-[18px] border border-black/[0.055] dark:border-white/[0.07] hover:border-black/[0.12] dark:hover:border-white/[0.15] bg-white dark:bg-[#222224] px-4 py-3.5 flex items-center gap-3.5 transition-all duration-150 shadow-[0_1px_2px_rgba(0,0,0,0.02)]"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSelectedDetailTarget({
+                                        kind: 'preset',
+                                        presetId: preset.presetId,
+                                      })
+                                    }
+                                    className="flex-1 min-w-0 flex items-start gap-3.5 text-left"
+                                  >
+                                    <div className="w-10 h-10 mt-0.5 rounded-[12px] border border-black/[0.06] dark:border-white/[0.08] bg-[#FAFAFB] dark:bg-[#2B2B2E] flex items-center justify-center shrink-0">
+                                      <BrandConnectorLogo iconKey={preset.iconKey} size="md" />
+                                    </div>
+
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        <span className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#0D0D0D] dark:text-[#F5F5F7] truncate">
+                                          {preset.name}
+                                        </span>
+                                        {preset.verified && <VerifiedSealIcon />}
+                                        {preset.interactive && (
+                                          <span className="text-[11.5px] text-[#6E6E73] dark:text-[#9A9AA2] whitespace-nowrap">
+                                            · In-chat UI
+                                          </span>
+                                        )}
+                                        {preset.defaultAuto && isActiveInChat && (
+                                          <span className="text-[11.5px] font-medium text-[#2563EB] dark:text-[#7AB3FF] whitespace-nowrap">
+                                            · Auto
+                                          </span>
+                                        )}
+                                      </div>
+                                      <p className="mt-1 text-[13.5px] leading-[1.42] text-[#636366] dark:text-[#A1A1AA] line-clamp-2">
+                                        {preset.description}
+                                      </p>
+                                    </div>
+                                  </button>
+
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    {isConnected && server ? (
+                                      <button
+                                        type="button"
+                                        role="switch"
+                                        aria-checked={isActiveInChat}
+                                        aria-label={`Toggle ${preset.name} in chat`}
+                                        onClick={() => toggleActiveInChat(server.id)}
+                                        className={`relative inline-flex h-[24px] w-[42px] items-center rounded-full transition-colors ${
+                                          isActiveInChat ? 'bg-[#2563EB]' : 'bg-[#D6D6DA] dark:bg-[#46464C]'
+                                        }`}
+                                      >
+                                        <span
+                                          className={`inline-block h-[18px] w-[18px] transform rounded-full bg-white shadow-xs transition-transform ${
+                                            isActiveInChat ? 'translate-x-[21px]' : 'translate-x-[3px]'
+                                          }`}
+                                        />
+                                      </button>
+                                    ) : null}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSelectedDetailTarget({
+                                          kind: 'preset',
+                                          presetId: preset.presetId,
+                                        })
+                                      }
+                                      aria-label={`Open ${preset.name} details`}
+                                      className="p-1 text-[#9A9AA2] group-hover:text-[#111111] dark:group-hover:text-white transition-colors"
+                                    >
+                                      <ChevronRight className="w-[18px] h-[18px]" />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {filteredPresetRows.length === 0 &&
+                        filteredExtraServers.length === 0 &&
+                        (hubTab !== 'all' || filteredSkills.length === 0) && (
+                          <div className="rounded-[20px] border border-black/[0.06] dark:border-white/[0.07] bg-white dark:bg-[#222224] p-10 text-center space-y-2.5">
+                            <p className="text-sm font-semibold text-[#0D0D0D] dark:text-white">
+                              No matching plugins or connectors found
+                            </p>
+                            <p className="text-xs text-[#6E6E73] dark:text-[#A1A1AA]">
+                              Try another keyword or connect any custom HTTPS MCP endpoint directly.
+                            </p>
+                            {(searchQuery || onlyConnectedFilter || activeCategory !== 'All') && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSearchQuery('');
+                                  setActiveCategory('All');
+                                  setOnlyConnectedFilter(false);
+                                }}
+                                className="mt-1 px-4 py-1.5 rounded-full bg-[#EFEFF1] dark:bg-[#323236] text-xs font-medium text-[#0D0D0D] dark:text-white hover:bg-[#E4E4E7] dark:hover:bg-[#3C3C42] transition-colors"
+                              >
+                                Reset filters
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                      {/* Separate Custom Remote MCP Card */}
+                      {status?.allowCustomUserServers && (
+                        <div className="pt-2">
+                          <button
+                            type="button"
+                            onClick={() => openCustomServerModal()}
+                            className="w-full rounded-[18px] border border-dashed border-[#CFCFD5] dark:border-[#3D3D42] hover:border-[#2563EB] dark:hover:border-[#7AB3FF] bg-white/80 dark:bg-[#202022] px-4 py-4 flex items-center justify-between gap-3 transition-colors text-left"
+                          >
+                            <div className="flex items-center gap-3.5 min-w-0">
+                              <div className="w-10 h-10 rounded-[12px] bg-[#EBF3FF] dark:bg-[#1E314F] text-[#2563EB] dark:text-[#8FB7FF] flex items-center justify-center shrink-0">
+                                <Plus className="w-5 h-5" />
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-[14.5px] font-semibold text-[#0D0D0D] dark:text-white">
+                                  Add Custom Remote MCP Plugin
+                                </p>
+                                <p className="text-[12.5px] text-[#6E6E73] dark:text-[#A1A1AA] tabular-nums">
+                                  Connect any public HTTPS Streamable HTTP / SSE MCP server · {customCount}/{status.maxCustomServersPerUser} used
+                                </p>
+                              </div>
+                            </div>
+                            <ChevronRight className="w-[18px] h-[18px] text-[#9A9AA2] shrink-0" />
+                          </button>
+                        </div>
                       )}
                     </div>
                   )}
-
-                  {/* Separate Custom Remote MCP Card */}
-                  {status?.allowCustomUserServers && (
-                    <div className="pt-2">
-                      <button
-                        type="button"
-                        onClick={() => openCustomServerModal()}
-                        className="w-full rounded-[18px] border border-dashed border-[#CFCFD5] dark:border-[#3D3D42] hover:border-[#2563EB] dark:hover:border-[#7AB3FF] bg-white/80 dark:bg-[#202022] px-4 py-4 flex items-center justify-between gap-3 transition-colors text-left"
-                      >
-                        <div className="flex items-center gap-3.5 min-w-0">
-                          <div className="w-10 h-10 rounded-[12px] bg-[#EBF3FF] dark:bg-[#1E314F] text-[#2563EB] dark:text-[#8FB7FF] flex items-center justify-center shrink-0">
-                            <Plus className="w-5 h-5" />
-                          </div>
-                          <div className="min-w-0">
-                            <p className="text-[14.5px] font-semibold text-[#0D0D0D] dark:text-white">
-                              Add Custom Remote MCP Server
-                            </p>
-                            <p className="text-[12.5px] text-[#6E6E73] dark:text-[#A1A1AA] tabular-nums">
-                              Connect any public HTTPS Streamable HTTP / SSE MCP server · {customCount}/{status.maxCustomServersPerUser} used
-                            </p>
-                          </div>
-                        </div>
-                        <ChevronRight className="w-[18px] h-[18px] text-[#9A9AA2] shrink-0" />
-                      </button>
-                    </div>
-                  )}
-                </div>
+                </>
               )}
             </div>
           </div>
@@ -1625,6 +2175,17 @@ export function ConnectorsDirectoryView({
           </div>
         </div>
       )}
+
+      <SkillsManagerModal
+        open={skillsModalOpen}
+        initialMode={skillsModalMode}
+        editingSkill={editingSkill}
+        onClose={() => {
+          setSkillsModalOpen(false);
+          setEditingSkill(null);
+        }}
+        onSkillSaved={handleSkillSaved}
+      />
     </div>
   );
 }

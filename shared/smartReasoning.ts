@@ -1,0 +1,124 @@
+import type { ReasoningEffortLevel, WorkspaceMode } from './types';
+
+export type ActiveThinkingLevel = 'medium' | 'high' | 'xhigh';
+export type UserThinkingPreference = 'off' | ActiveThinkingLevel;
+
+export const THINKING_STORAGE_KEY = 'sostaai_thinking_level_v2';
+
+export const THINKING_LEVEL_OPTIONS: readonly {
+  id: ActiveThinkingLevel;
+  label: string;
+  shortLabel: string;
+  description: string;
+}[] = [
+  {
+    id: 'medium',
+    label: 'Medium',
+    shortLabel: 'Med',
+    description: 'Balanced step-by-step reasoning',
+  },
+  {
+    id: 'high',
+    label: 'High',
+    shortLabel: 'High',
+    description: 'Deeper analysis for harder problems',
+  },
+  {
+    id: 'xhigh',
+    label: 'Max',
+    shortLabel: 'Max',
+    description: 'Maximum reasoning depth',
+  },
+] as const;
+
+const CASUAL_GREETING_RE =
+  /^(?:hi+|hello+|hey+|yo+|sup|hola|namaste|salam|assalamu\s*alaikum|wa\s*alaikum\s*salam|good\s*(?:morning|afternoon|evening|night)|how\s+are\s+you|how\s+r\s+u|what'?s\s+up|thanks?|thank\s+you|ok(?:ay)?|cool|nice|great|bye+|kmn\s*(?:aco|acho|achen|asis|aso)|kemon\s*(?:aco|acho|achen|asis)|ki\s*(?:obostha|khobor|korco|korcho|koro)|bh?alo\s*(?:aci|achi)|কেমন\s*(?:আছ|আছো|আছেন)|হ্যালো|হাই|সালাম|আসসালামু\s*আলাইকুম|ধন্যবাদ|ঠিক\s*আছে)[\s!?.।,]*$/i;
+
+const COMPLEX_REASONING_SIGNAL_RE =
+  /(?:\b(?:architect(?:ure)?|algorithm|time\s+complexity|space\s+complexity|big[\s-]?o|prove|proof|theorem|calculus|integral|derivative|differential\s+equation|linear\s+algebra|eigenvalue|matrix|probability|combinatorics|debug|race\s+condition|deadlock|memory\s+leak|concurrency|distributed\s+system|security\s+audit|vulnerability|sql\s+injection|refactor|system\s+design|trade[\s-]?offs?|step[\s-]by[\s-]step|think\s+(?:carefully|deeply|hard)|reason\s+through|logic\s+puzzle|riddle)\b|প্রমাণ\s*কর|ধাপে\s*ধাপে|বিশ্লেষণ\s*কর|সিস্টেম\s*ডিজাইন|ডিবাগ)/i;
+
+const HEAVY_CODING_REASONING_RE =
+  /(?:\b(?:full[\s-]?stack|multi[\s-]?file|authentication|oauth|database\s+schema|migration|websocket|real[\s-]?time|state\s+machine|compiler|parser|engine)\b)/i;
+
+export function normalizeUserThinkingPreference(raw: unknown): UserThinkingPreference {
+  if (raw === 'medium' || raw === 'high' || raw === 'xhigh') {
+    return raw;
+  }
+  return 'off';
+}
+
+export function loadSavedThinkingPreference(): UserThinkingPreference {
+  if (typeof window === 'undefined') return 'off';
+  try {
+    return normalizeUserThinkingPreference(window.localStorage.getItem(THINKING_STORAGE_KEY));
+  } catch {
+    return 'off';
+  }
+}
+
+export function saveThinkingPreference(level: UserThinkingPreference): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(THINKING_STORAGE_KEY, level);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+/**
+ * Smart Auto Reasoning resolver:
+ * - When the user explicitly selects Medium, High, or Max, honors that choice directly.
+ * - When Thinking is OFF (default), keeps casual chat, greetings ("Kmn aco"), translations,
+ *   and simple Q&A completely free of hidden reasoning overhead for instant responses,
+ *   while automatically engaging balanced `'medium'` reasoning only on complex logic,
+ *   math proofs, debugging, or multi-constraint architecture prompts.
+ */
+export function resolveSmartReasoningEffort(params: {
+  prompt: string;
+  mode: WorkspaceMode;
+  requestedEffort?: ReasoningEffortLevel;
+  hasAttachments?: boolean;
+  isVoiceMode?: boolean;
+}): ReasoningEffortLevel {
+  if (
+    params.requestedEffort === 'medium' ||
+    params.requestedEffort === 'high' ||
+    params.requestedEffort === 'xhigh'
+  ) {
+    return params.requestedEffort;
+  }
+
+  if (params.requestedEffort === 'low') {
+    return 'low';
+  }
+
+  // Default ('off') -> Smart Auto Reasoning
+  if (params.isVoiceMode) {
+    return 'off';
+  }
+
+  const trimmed = (params.prompt || '').trim();
+  if (!trimmed || CASUAL_GREETING_RE.test(trimmed)) {
+    return 'off';
+  }
+
+  if (COMPLEX_REASONING_SIGNAL_RE.test(trimmed)) {
+    return 'medium';
+  }
+
+  if (params.mode === 'coding' && (HEAVY_CODING_REASONING_RE.test(trimmed) || trimmed.length >= 220)) {
+    return 'medium';
+  }
+
+  // Code blocks or multi-paragraph analytical prompts benefit from balanced reasoning
+  const hasCodeFence = /```[\s\S]{30,}```/.test(trimmed);
+  if (hasCodeFence && trimmed.length >= 160) {
+    return 'medium';
+  }
+
+  if (params.hasAttachments && trimmed.length >= 160) {
+    return 'medium';
+  }
+
+  return 'off';
+}

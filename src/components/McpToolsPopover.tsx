@@ -715,7 +715,7 @@ export function McpToolsPopover({
                       ))}
                     </div>
                     <span className="text-[12.5px] font-semibold text-[#0D0D0D] dark:text-white truncate">
-                      Browse 35+ connectors
+                      Browse plugins &amp; connectors
                     </span>
                   </div>
                   <ChevronRight className="w-4 h-4 text-[#7A7A80] shrink-0" />

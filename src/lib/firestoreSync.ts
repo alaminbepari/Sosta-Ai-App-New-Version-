@@ -24,8 +24,15 @@ import type {
   ManualAccountType,
   ManualPaymentConfig,
   ProjectRecord,
+  UserSkillRecord,
   WorkspaceMode,
 } from '../../shared/types';
+import {
+  SKILL_DESCRIPTION_MAX_LEN,
+  SKILL_INSTRUCTIONS_MAX_LEN,
+  SKILL_NAME_MAX_LEN,
+  normalizeSkillSourceType,
+} from '../../shared/skillParser';
 import type {
   AdminCloudSnapshot,
   CloudAdminAccountsPayload,
@@ -43,6 +50,7 @@ import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import {
   isBrowserOffline,
   isFirestoreOfflineError,
+  isFirestorePermissionError,
   normalizeUsageLogMode,
   shouldReportFirestoreError,
   stripUndefinedDeep,
@@ -1896,3 +1904,148 @@ export async function reconcileAdminCloudState(params: {
   return run;
 }
 
+export async function upsertFirestoreSkill(
+  uid: string,
+  skill: {
+    id: string;
+    name: string;
+    description: string;
+    instructions: string;
+    sourceType: UserSkillRecord['sourceType'];
+    isEnabled: boolean;
+  }
+): Promise<void> {
+  const safeUid = sanitizeId(uid, 'usr');
+  const safeId = sanitizeId(skill.id, 'skl');
+  const path = `users/${safeUid}/skills/${safeId}`;
+  const ref = doc(db, 'users', safeUid, 'skills', safeId);
+
+  const name = clampString(skill.name, SKILL_NAME_MAX_LEN, 'Custom Skill');
+  const description = clampString(skill.description, SKILL_DESCRIPTION_MAX_LEN, '');
+  const instructions = clampString(skill.instructions, SKILL_INSTRUCTIONS_MAX_LEN, 'Be helpful.');
+  const sourceType = normalizeSkillSourceType(skill.sourceType, 'custom');
+  const isEnabled = Boolean(skill.isEnabled);
+
+  if (isBrowserOffline()) {
+    scheduleRetryWhenOnline(path, () => upsertFirestoreSkill(uid, skill));
+    return;
+  }
+
+  const hasUserDoc = await ensureActiveUserDocExists(safeUid);
+  if (!hasUserDoc) {
+    scheduleRetryWhenOnline(path, () => upsertFirestoreSkill(uid, skill));
+    return;
+  }
+
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        id: safeId,
+        userId: safeUid,
+        name,
+        description,
+        instructions,
+        sourceType,
+        isEnabled,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        name,
+        description,
+        instructions,
+        sourceType,
+        isEnabled,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    pendingOnlineRetries.delete(path);
+  } catch (error) {
+    if (isFirestoreOfflineError(error)) {
+      scheduleRetryWhenOnline(path, () => upsertFirestoreSkill(uid, skill));
+      return;
+    }
+    if (isFirestorePermissionError(error)) {
+      // Optional cloud mirror: SQLite persistence succeeds even before updated firestore.rules are deployed externally
+      return;
+    }
+    reportFirestoreFailure(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteFirestoreSkill(uid: string, skillId: string): Promise<boolean> {
+  const safeUid = sanitizeId(uid, 'usr');
+  const safeId = sanitizeId(skillId, 'skl');
+  const path = `users/${safeUid}/skills/${safeId}`;
+  if (isBrowserOffline()) {
+    scheduleRetryWhenOnline(`delete:${path}`, async () => {
+      await deleteFirestoreSkill(uid, skillId);
+    });
+    return true;
+  }
+  const hasUserDoc = await ensureActiveUserDocExists(safeUid);
+  if (!hasUserDoc) {
+    return false;
+  }
+  try {
+    await deleteDoc(doc(db, 'users', safeUid, 'skills', safeId));
+    pendingOnlineRetries.delete(`delete:${path}`);
+    return true;
+  } catch (error) {
+    if (isFirestoreOfflineError(error)) {
+      scheduleRetryWhenOnline(`delete:${path}`, async () => {
+        await deleteFirestoreSkill(uid, skillId);
+      });
+      return true;
+    }
+    if (isFirestorePermissionError(error)) {
+      return false;
+    }
+    reportFirestoreFailure(error, OperationType.DELETE, path);
+    return false;
+  }
+}
+
+export function subscribeFirestoreSkills(
+  uid: string,
+  onSkills: (skills: UserSkillRecord[]) => void
+): Unsubscribe {
+  const safeUid = sanitizeId(uid, 'usr');
+  const path = `users/${safeUid}/skills`;
+  const q = query(
+    collection(db, 'users', safeUid, 'skills'),
+    where('userId', '==', safeUid),
+    limit(50)
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: UserSkillRecord[] = snapshot.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: String(data.id || d.id),
+            userId: String(data.userId || safeUid),
+            name: String(data.name || 'Custom Skill'),
+            description: String(data.description || ''),
+            instructions: String(data.instructions || ''),
+            sourceType: normalizeSkillSourceType(data.sourceType, 'custom'),
+            isEnabled: data.isEnabled !== false,
+            createdAt: timestampToIso(data.createdAt),
+            updatedAt: timestampToIso(data.updatedAt),
+          };
+        })
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      onSkills(items);
+    },
+    (error) => {
+      if (isFirestorePermissionError(error) || isFirestoreOfflineError(error)) {
+        return;
+      }
+      reportFirestoreFailure(error, OperationType.LIST, path);
+    }
+  );
+}

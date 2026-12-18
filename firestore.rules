@@ -411,5 +411,39 @@ service cloud.firestore {
       allow update: if false;
       allow delete: if false;
     }
+
+    match /users/{userId}/skills/{skillId} {
+      function isValidSkill(data) {
+        return data.keys().hasAll([
+            'id', 'userId', 'name', 'description', 'instructions', 'sourceType', 'isEnabled', 'createdAt', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'userId', 'name', 'description', 'instructions', 'sourceType', 'isEnabled', 'createdAt', 'updatedAt'
+          ])
+          && data.id == skillId && data.userId == userId
+          && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+          && data.description is string && data.description.size() <= 300
+          && data.instructions is string && data.instructions.size() >= 1 && data.instructions.size() <= 24000
+          && data.sourceType in ['custom', 'skill_md', 'claude_skill', 'gpt_instruction', 'gemini_gem']
+          && data.isEnabled is bool;
+      }
+
+      allow get: if isValidId(skillId) && ((request.auth != null && request.auth.uid == userId) || isAdmin());
+      allow list: if isVerifiedOwner(userId) && resource.data.userId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(skillId)
+        && isValidSkill(request.resource.data)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(skillId)
+        && isValidSkill(request.resource.data)
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name', 'description', 'instructions', 'sourceType', 'isEnabled', 'updatedAt'
+        ]);
+      allow delete: if isValidId(skillId) && (isVerifiedOwner(userId) || isAdmin());
+    }
   }
 }

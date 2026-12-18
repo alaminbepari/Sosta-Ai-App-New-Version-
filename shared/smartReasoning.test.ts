@@ -1,0 +1,88 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  normalizeUserThinkingPreference,
+  resolveSmartReasoningEffort,
+} from './smartReasoning';
+
+test('normalizeUserThinkingPreference defaults to off and accepts medium, high, xhigh', () => {
+  assert.equal(normalizeUserThinkingPreference(undefined), 'off');
+  assert.equal(normalizeUserThinkingPreference(null), 'off');
+  assert.equal(normalizeUserThinkingPreference('low'), 'off');
+  assert.equal(normalizeUserThinkingPreference('medium'), 'medium');
+  assert.equal(normalizeUserThinkingPreference('high'), 'high');
+  assert.equal(normalizeUserThinkingPreference('xhigh'), 'xhigh');
+});
+
+test('resolveSmartReasoningEffort keeps casual greetings and simple prompts off when default off', () => {
+  assert.equal(
+    resolveSmartReasoningEffort({ prompt: 'Kmn aco', mode: 'chat' }),
+    'off'
+  );
+  assert.equal(
+    resolveSmartReasoningEffort({ prompt: 'Hello!', mode: 'chat', requestedEffort: 'off' }),
+    'off'
+  );
+  assert.equal(
+    resolveSmartReasoningEffort({
+      prompt: 'What is the capital of Bangladesh?',
+      mode: 'chat',
+      requestedEffort: 'off',
+    }),
+    'off'
+  );
+  assert.equal(
+    resolveSmartReasoningEffort({
+      prompt: 'Translate Good morning into Bangla',
+      mode: 'writing',
+      requestedEffort: 'off',
+    }),
+    'off'
+  );
+});
+
+test('resolveSmartReasoningEffort engages medium automatically on complex logic, proof, or debug prompts', () => {
+  assert.equal(
+    resolveSmartReasoningEffort({
+      prompt: 'Prove that the square root of 2 is irrational step by step',
+      mode: 'chat',
+      requestedEffort: 'off',
+    }),
+    'medium'
+  );
+  assert.equal(
+    resolveSmartReasoningEffort({
+      prompt: 'Debug this race condition in our distributed locking algorithm',
+      mode: 'coding',
+      requestedEffort: 'off',
+    }),
+    'medium'
+  );
+});
+
+test('resolveSmartReasoningEffort strictly honors explicit Medium, High, and Max selections', () => {
+  assert.equal(
+    resolveSmartReasoningEffort({
+      prompt: 'Kmn aco',
+      mode: 'chat',
+      requestedEffort: 'medium',
+    }),
+    'medium'
+  );
+  assert.equal(
+    resolveSmartReasoningEffort({
+      prompt: 'Kmn aco',
+      mode: 'chat',
+      requestedEffort: 'high',
+    }),
+    'high'
+  );
+  assert.equal(
+    resolveSmartReasoningEffort({
+      prompt: 'Kmn aco',
+      mode: 'chat',
+      requestedEffort: 'xhigh',
+    }),
+    'xhigh'
+  );
+});

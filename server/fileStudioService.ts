@@ -19,7 +19,7 @@ import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { chromium } from 'playwright';
 import PptxGenJS from 'pptxgenjs';
 import * as XLSX from 'xlsx';
-import type { AttachmentPayload, ImageAspectRatio, ModelCapability, ProviderSlug } from '../shared/types';
+import type { AttachmentPayload, ImageAspectRatio, ModelCapability, ProviderSlug, ReasoningEffortLevel } from '../shared/types';
 import { isChatCapableModel } from '../shared/billingLogic';
 import { classifyModelProviderFamily } from '../shared/providerFamilies';
 import {
@@ -334,7 +334,7 @@ async function runFileStudioLlm(params: {
   userPrompt: string;
   maxOutputTokens?: number;
   preferredModelId?: string;
-  reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh';
+  reasoningEffort?: ReasoningEffortLevel;
   attachments?: AttachmentPayload[];
   signal?: AbortSignal;
 }): Promise<{ text: string; modelDisplayName: string }> {
@@ -507,7 +507,7 @@ async function generateBuiltInDesignSvg(params: {
   aspectRatio: FileStudioAspectRatio;
   style: FileStudioImageStyle;
   preferredModelId?: string;
-  reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh';
+  reasoningEffort?: ReasoningEffortLevel;
   attachments?: AttachmentPayload[];
   signal?: AbortSignal;
 }): Promise<{ svg: string; modelDisplayName: string }> {
@@ -549,7 +549,7 @@ export async function generateHybridImage(params: {
   style: FileStudioImageStyle;
   config: FileStudioAdminConfig;
   preferredModel?: PreferredStudioModelContext;
-  reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh';
+  reasoningEffort?: ReasoningEffortLevel;
   attachments?: AttachmentPayload[];
   signal?: AbortSignal;
 }): Promise<{
@@ -1717,7 +1717,7 @@ export async function generateFileStudioAsset(params: {
   config: FileStudioAdminConfig;
   preferredModelId?: string;
   preferredModel?: PreferredStudioModelContext;
-  reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh';
+  reasoningEffort?: ReasoningEffortLevel;
   attachments?: AttachmentPayload[];
   signal?: AbortSignal;
 }): Promise<FileStudioItemRecord> {

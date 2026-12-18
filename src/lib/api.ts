@@ -23,6 +23,7 @@ import type {
   PaymentRecord,
   ProjectRecord,
   PromoCampaignConfig,
+  ReasoningEffortLevel,
   RuntimeConfigMap,
   StructuredOutputConfig,
   SubscriptionPlanRecord,
@@ -30,6 +31,8 @@ import type {
   SystemSettingsMap,
   UsageLogRecord,
   UserProfile,
+  UserSkillRecord,
+  UserSkillSourceType,
   WorkspaceMode,
 } from '../../shared/types';
 import type { UserQuotaStatus } from '../../shared/quotaPolicy';
@@ -567,7 +570,7 @@ export const api = {
     schemaDescription?: string;
     schema: Record<string, unknown>;
     strict?: boolean;
-    reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh';
+    reasoningEffort?: ReasoningEffortLevel;
     maxOutputTokens?: number;
   }) =>
     requestJson<{
@@ -2040,6 +2043,58 @@ export const api = {
       method: 'DELETE',
     }),
 
+  // User Custom Skills (GPT / Gemini / Claude compatible)
+  getSkills: () => requestJson<{ skills: UserSkillRecord[] }>('/api/skills'),
+
+  createSkill: (payload: {
+    name: string;
+    description?: string;
+    instructions: string;
+    sourceType?: UserSkillSourceType;
+    isEnabled?: boolean;
+  }) =>
+    requestJson<{ ok: boolean; skill: UserSkillRecord }>('/api/skills', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  importSkill: (payload: {
+    fileName?: string;
+    contentBase64?: string;
+    rawText?: string;
+    sourceType?: UserSkillSourceType;
+  }) =>
+    requestJson<{ ok: boolean; skill: UserSkillRecord }>('/api/skills/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  syncSkillsFromCloud: (skills: UserSkillRecord[]) =>
+    requestJson<{ ok: boolean; skills: UserSkillRecord[] }>('/api/skills/sync', {
+      method: 'POST',
+      body: JSON.stringify({ skills }),
+    }),
+
+  updateSkill: (
+    id: string,
+    payload: {
+      name?: string;
+      description?: string;
+      instructions?: string;
+      sourceType?: UserSkillSourceType;
+      isEnabled?: boolean;
+    }
+  ) =>
+    requestJson<{ ok: boolean; skill: UserSkillRecord }>(`/api/skills/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteSkill: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/skills/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
   // Admin MCP Control Center
   adminGetMcp: () =>
     requestJson<{
@@ -2182,10 +2237,11 @@ export async function streamChatRequest(
     capability?: UnifiedCapabilityMode;
     agentEnabled?: boolean;
     webSearchEnabled?: boolean;
-    reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh';
+    reasoningEffort?: ReasoningEffortLevel;
     thinkingBudgetTokens?: number;
     structuredOutput?: StructuredOutputConfig;
     mcpServerIds?: string[];
+    skillIds?: string[];
     content: string;
     autoMode?: boolean;
     modeOptions?: Record<string, string>;
@@ -2373,7 +2429,7 @@ export async function streamGuestChatRequest(
     capability?: UnifiedCapabilityMode;
     agentEnabled?: boolean;
     webSearchEnabled?: boolean;
-    reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh';
+    reasoningEffort?: ReasoningEffortLevel;
     thinkingBudgetTokens?: number;
     modeOptions?: Record<string, string>;
     isVoiceMode?: boolean;
