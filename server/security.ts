@@ -613,29 +613,3 @@ export function createRateLimiter(options: {
     next();
   };
 }
-
-export function verifyStripeWebhookSignature(
-  rawBody: Buffer | string,
-  signatureHeader: string | undefined,
-  webhookSecret: string | undefined
-): boolean {
-  if (!signatureHeader || !webhookSecret) return false;
-  const parts = Object.fromEntries(
-    signatureHeader.split(',').map((kv) => {
-      const idx = kv.indexOf('=');
-      return idx === -1 ? [kv, ''] : [kv.slice(0, idx), kv.slice(idx + 1)];
-    })
-  );
-  const timestamp = parts.t;
-  const v1 = parts.v1;
-  if (!timestamp || !v1) return false;
-  const ageSec = Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp));
-  if (Number.isNaN(ageSec) || ageSec > 300) return false;
-
-  const payload = `${timestamp}.${typeof rawBody === 'string' ? rawBody : rawBody.toString('utf8')}`;
-  const expected = crypto.createHmac('sha256', webhookSecret).update(payload).digest('hex');
-  const expectedBuf = Buffer.from(expected, 'hex');
-  const providedBuf = Buffer.from(v1, 'hex');
-  if (expectedBuf.length !== providedBuf.length) return false;
-  return crypto.timingSafeEqual(expectedBuf, providedBuf);
-}

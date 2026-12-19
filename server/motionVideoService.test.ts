@@ -300,8 +300,14 @@ describe('AI Motion Video Service & Runtime', () => {
       assert.ok(storyboardCandidates.length >= 3);
       assert.equal(storyboardCandidates[0].providerSlug, 'freemodel');
       assert.equal(storyboardCandidates[0].modelKey, 'claude-haiku-5.5');
-      assert.equal(storyboardCandidates[1].providerSlug, 'freemodel');
-      assert.equal(storyboardCandidates[1].modelKey, 'gpt-6.2-astra');
+      assert.ok(
+        storyboardCandidates.some(
+          (c) =>
+            c.providerSlug === 'freemodel' &&
+            (c.modelKey === 'gpt-6.2-astra' || c.modelKey === 'deepseek-v4.1-flash-1017')
+        ),
+        'Expected FreeModel free-tier backup model in storyboard candidates'
+      );
       assert.equal(
         storyboardCandidates.some(
           (c) => c.modelKey === 'claude-sonnet-5-5' || c.modelKey === 'claude-sonnet-5'
@@ -364,7 +370,7 @@ describe('AI Motion Video Service & Runtime', () => {
     }
   });
 
-  it('builds provider-diverse failover candidates across FreeModel, OpenRouter, DeepSeek, xAI, and Groq', async () => {
+  it('builds provider-diverse failover candidates across FreeModel, OpenRouter, OpenAI, Anthropic, and Gemini', async () => {
     const { resolveMotionModelCandidatesForStage } = await import('./motionVideoService');
     const keys = [
       'FREEMODEL_API_KEY',
@@ -372,11 +378,6 @@ describe('AI Motion Video Service & Runtime', () => {
       'OPENAI_API_KEY',
       'ANTHROPIC_API_KEY',
       'GEMINI_API_KEY',
-      'DEEPSEEK_API_KEY',
-      'XAI_API_KEY',
-      'GROQ_API_KEY',
-      'MISTRAL_API_KEY',
-      'TOGETHER_API_KEY',
     ];
     const savedEnv: Record<string, string | undefined> = {};
     keys.forEach((k) => {
@@ -387,17 +388,17 @@ describe('AI Motion Video Service & Runtime', () => {
     try {
       process.env.OPENROUTER_API_KEY = 'sk-or-test-key-12345';
       process.env.FREEMODEL_API_KEY = 'fm_test_key_12345';
-      process.env.DEEPSEEK_API_KEY = 'sk-deepseek-test-12345';
-      process.env.XAI_API_KEY = 'xai-test-12345';
-      process.env.GROQ_API_KEY = 'gsk-groq-test-12345';
+      process.env.OPENAI_API_KEY = 'sk-openai-test-12345';
+      process.env.ANTHROPIC_API_KEY = 'sk-ant-test-12345';
+      process.env.GEMINI_API_KEY = 'AIza-gemini-test-12345';
 
       const candidates = resolveMotionModelCandidatesForStage('storyboard');
       const providers = new Set(candidates.map((c) => c.envKeyName));
       assert.ok(providers.has('OPENROUTER_API_KEY'), 'OpenRouter should be included');
       assert.ok(providers.has('FREEMODEL_API_KEY'), 'FreeModel should be included');
-      assert.ok(providers.has('DEEPSEEK_API_KEY'), 'DeepSeek should be included');
-      assert.ok(providers.has('XAI_API_KEY'), 'xAI should be included');
-      assert.ok(providers.has('GROQ_API_KEY'), 'Groq should be included');
+      assert.ok(providers.has('OPENAI_API_KEY'), 'OpenAI should be included');
+      assert.ok(providers.has('ANTHROPIC_API_KEY'), 'Anthropic should be included');
+      assert.ok(providers.has('GEMINI_API_KEY'), 'Gemini should be included');
     } finally {
       for (const [k, v] of Object.entries(savedEnv)) {
         if (v === undefined) delete process.env[k];
@@ -414,11 +415,6 @@ describe('AI Motion Video Service & Runtime', () => {
       'OPENAI_API_KEY',
       'ANTHROPIC_API_KEY',
       'GEMINI_API_KEY',
-      'DEEPSEEK_API_KEY',
-      'XAI_API_KEY',
-      'GROQ_API_KEY',
-      'MISTRAL_API_KEY',
-      'TOGETHER_API_KEY',
     ];
     const savedEnv: Record<string, string | undefined> = {};
     keys.forEach((k) => {

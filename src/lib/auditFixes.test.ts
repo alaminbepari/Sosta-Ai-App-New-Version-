@@ -4,11 +4,7 @@ import {
   evaluateAdminLoginPolicy,
   formatPaymentAmount,
   isGuestEligibleModel,
-  isSafeExternalCheckoutUrl,
-  parseCheckoutReturnParams,
   validateStudioModelAvailability,
-  verifyBkashExecutePayload,
-  verifySslCommerzValidationPayload,
 } from '../../shared/billingLogic';
 import { parseBase64DataUrl, parseByteRangeHeader } from '../../server/mediaUtils';
 import {
@@ -18,69 +14,6 @@ import {
   resolveInitialTheme,
 } from './themeUtils';
 import { shouldAutoScrollOnStreamUpdate } from './viewportUtils';
-
-test('verifySslCommerzValidationPayload accepts exact valid BDT payment', () => {
-  const res = verifySslCommerzValidationPayload({
-    payload: {
-      status: 'VALID',
-      tran_id: 'pay-123',
-      amount: '1200.00',
-      currency: 'BDT',
-    },
-    expectedTranId: 'pay-123',
-    expectedAmountBdt: 1200,
-    expectedAmountUsd: 10,
-  });
-  assert.equal(res.valid, true);
-});
-
-test('verifySslCommerzValidationPayload rejects mismatched tran_id or underpayment', () => {
-  const wrongTran = verifySslCommerzValidationPayload({
-    payload: {
-      status: 'VALID',
-      tran_id: 'pay-other',
-      amount: '1200',
-      currency: 'BDT',
-    },
-    expectedTranId: 'pay-123',
-    expectedAmountBdt: 1200,
-    expectedAmountUsd: 10,
-  });
-  assert.equal(wrongTran.valid, false);
-
-  const underpaid = verifySslCommerzValidationPayload({
-    payload: {
-      status: 'VALIDATED',
-      tran_id: 'pay-123',
-      amount: '100',
-      currency: 'BDT',
-    },
-    expectedTranId: 'pay-123',
-    expectedAmountBdt: 1200,
-    expectedAmountUsd: 10,
-  });
-  assert.equal(underpaid.valid, false);
-
-  const failedStatus = verifySslCommerzValidationPayload({
-    payload: {
-      status: 'FAILED',
-      tran_id: 'pay-123',
-      amount: '1200',
-      currency: 'BDT',
-    },
-    expectedTranId: 'pay-123',
-    expectedAmountBdt: 1200,
-    expectedAmountUsd: 10,
-  });
-  assert.equal(failedStatus.valid, false);
-});
-
-test('isSafeExternalCheckoutUrl only allows valid https checkout URLs', () => {
-  assert.equal(isSafeExternalCheckoutUrl('https://checkout.stripe.com/c/pay/cs_test_123'), true);
-  assert.equal(isSafeExternalCheckoutUrl('http://insecure.example.com/pay'), false);
-  assert.equal(isSafeExternalCheckoutUrl('javascript:alert(1)'), false);
-  assert.equal(isSafeExternalCheckoutUrl(''), false);
-});
 
 test('parseBase64DataUrl decodes valid video/image data URLs and rejects invalid inputs', () => {
   const sample = Buffer.from('zelora-video-bytes').toString('base64');
@@ -282,68 +215,7 @@ test('validateStudioModelAvailability enforces active status and studio capabili
   );
 });
 
-test('verifyBkashExecutePayload validates completed bKash execution and rejects tampering', () => {
-  const valid = verifyBkashExecutePayload({
-    payload: {
-      statusCode: '0000',
-      transactionStatus: 'Completed',
-      paymentID: 'TR0011-xyz',
-      merchantInvoiceNumber: 'pay-999',
-      amount: '2280',
-      currency: 'BDT',
-    },
-    expectedPaymentId: 'TR0011-xyz',
-    expectedInvoice: 'pay-999',
-    expectedAmountBdt: 2280,
-  });
-  assert.equal(valid.valid, true);
-
-  assert.equal(
-    verifyBkashExecutePayload({
-      payload: {
-        statusCode: '2029',
-        transactionStatus: 'Completed',
-        paymentID: 'TR0011-xyz',
-        merchantInvoiceNumber: 'pay-999',
-        amount: '2280',
-      },
-      expectedPaymentId: 'TR0011-xyz',
-      expectedInvoice: 'pay-999',
-      expectedAmountBdt: 2280,
-    }).valid,
-    false
-  );
-
-  assert.equal(
-    verifyBkashExecutePayload({
-      payload: {
-        statusCode: '0000',
-        transactionStatus: 'Completed',
-        paymentID: 'TR0011-xyz',
-        merchantInvoiceNumber: 'pay-999',
-        amount: '100',
-      },
-      expectedPaymentId: 'TR0011-xyz',
-      expectedInvoice: 'pay-999',
-      expectedAmountBdt: 2280,
-    }).valid,
-    false
-  );
-});
-
-test('parseCheckoutReturnParams and formatPaymentAmount handle all checkout return states and currencies', () => {
-  assert.deepEqual(
-    parseCheckoutReturnParams('?checkout=success&gateway=bkash&payment_id=pay-1'),
-    { status: 'success', gateway: 'bkash', paymentId: 'pay-1' }
-  );
-  assert.deepEqual(parseCheckoutReturnParams('?checkout=canceled'), {
-    status: 'canceled',
-    gateway: null,
-    paymentId: null,
-  });
-  assert.equal(parseCheckoutReturnParams('?checkout=unknown'), null);
-  assert.equal(parseCheckoutReturnParams(''), null);
-
+test('formatPaymentAmount formats USD and BDT amounts accurately', () => {
   assert.equal(formatPaymentAmount(19, 'USD'), '$19.00 USD');
   assert.equal(formatPaymentAmount(19, 'BDT'), '৳2,280 BDT ($19.00)');
 });

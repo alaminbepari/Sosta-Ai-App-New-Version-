@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertCircle,
-  ArrowRight,
   Check,
   CheckCircle2,
   Clock,
@@ -15,7 +14,6 @@ import {
 } from 'lucide-react';
 import type {
   BillingCycle,
-  GatewayStatusInfo,
   ManualPaymentConfig,
   ManualPaymentMethod,
   PromoCampaignConfig,
@@ -37,29 +35,17 @@ import {
 } from '../../shared/quotaPolicy';
 import { api } from '../lib/api';
 import { modalBackdropVariants, modalDialogVariants } from '../lib/motionConfig';
-import {
-  BkashBrandIcon,
-  CardGatewayBrandIcon,
-  NagadBrandIcon,
-  SslCommerzBrandIcon,
-} from './PaymentBrandIcons';
-
-type CheckoutSelection = 'bkash' | 'nagad' | 'stripe' | 'sslcommerz' | 'auto_bkash';
+import { BkashBrandIcon, NagadBrandIcon } from './PaymentBrandIcons';
 
 interface ManualPaymentModalProps {
   open: boolean;
   plan: SubscriptionPlanRecord | null;
   billingCycle: BillingCycle;
   config: ManualPaymentConfig | null;
-  automatedGateways?: GatewayStatusInfo[];
   promoCampaign?: PromoCampaignConfig | null;
   initialMethod?: ManualPaymentMethod;
   onClose: () => void;
   onSubmitted: (message: string) => void;
-  onAutomatedCheckout?: (
-    plan: SubscriptionPlanRecord,
-    gateway: 'stripe' | 'sslcommerz' | 'bkash'
-  ) => Promise<void> | void;
 }
 
 export function ManualPaymentModal({
@@ -67,14 +53,12 @@ export function ManualPaymentModal({
   plan,
   billingCycle,
   config,
-  automatedGateways = [],
   promoCampaign = null,
   initialMethod = 'bkash',
   onClose,
   onSubmitted,
-  onAutomatedCheckout,
 }: ManualPaymentModalProps) {
-  const [selection, setSelection] = useState<CheckoutSelection>(initialMethod);
+  const [selection, setSelection] = useState<ManualPaymentMethod>(initialMethod);
   const [senderNumber, setSenderNumber] = useState('');
   const [trxId, setTrxId] = useState('');
   const [note, setNote] = useState('');
@@ -93,7 +77,6 @@ export function ManualPaymentModal({
 
   const manualBkashEnabled = Boolean(config?.enabled && config.bkashEnabled);
   const manualNagadEnabled = Boolean(config?.enabled && config.nagadEnabled);
-  const activeAutoGateways = automatedGateways.filter((g) => g.enabled);
 
   useEffect(() => {
     if (!open) return;
@@ -120,13 +103,8 @@ export function ManualPaymentModal({
       setSelection('nagad');
       return;
     }
-    if (activeAutoGateways.length > 0) {
-      const firstGw = activeAutoGateways[0].gateway;
-      setSelection(firstGw === 'bkash' ? 'auto_bkash' : firstGw);
-    } else {
-      setSelection(initialMethod);
-    }
-  }, [open, initialMethod, config, manualBkashEnabled, manualNagadEnabled, activeAutoGateways.length]);
+    setSelection(initialMethod);
+  }, [open, initialMethod, config, manualBkashEnabled, manualNagadEnabled]);
 
   useEffect(() => {
     if (!open) return;
@@ -167,8 +145,7 @@ export function ManualPaymentModal({
   const dailyChatsTotal = planQuotas ? getPlanTotalDailyChat(planQuotas) : 0;
   const weeklyChatsTotal = planQuotas ? getPlanTotalWeeklyChat(planQuotas) : 0;
 
-  const isManualSelection = selection === 'bkash' || selection === 'nagad';
-  const manualMethod: ManualPaymentMethod = selection === 'nagad' ? 'nagad' : 'bkash';
+  const manualMethod: ManualPaymentMethod = selection;
   const isBkash = selection === 'bkash';
   const methodLabel = isBkash ? 'bKash' : 'Nagad';
   const receiverNumber = isBkash ? config?.bkashNumber || '' : config?.nagadNumber || '';
@@ -176,13 +153,7 @@ export function ManualPaymentModal({
     ? config?.bkashAccountType || 'personal'
     : config?.nagadAccountType || 'personal';
   const transferAction = getManualTransferActionLabel(accountType);
-  const methodReady = isManualSelection && isManualMethodReady(config, manualMethod);
-
-  const selectedAutoGateway = !isManualSelection
-    ? activeAutoGateways.find(
-        (g) => (g.gateway === 'bkash' ? 'auto_bkash' : g.gateway) === selection
-      ) ?? null
-    : null;
+  const methodReady = isManualMethodReady(config, manualMethod);
 
   const handleCopy = async (text: string, field: 'number' | 'amount') => {
     if (!text) return;
@@ -199,23 +170,6 @@ export function ManualPaymentModal({
     e.preventDefault();
     if (!plan || submitting) return;
     setError(null);
-
-    if (!isManualSelection && selectedAutoGateway) {
-      if (!onAutomatedCheckout) {
-        setError('Automated checkout handler is not available right now.');
-        return;
-      }
-      setSubmitting(true);
-      try {
-        await onAutomatedCheckout(plan, selectedAutoGateway.gateway);
-        onClose();
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unable to start automated checkout.');
-      } finally {
-        setSubmitting(false);
-      }
-      return;
-    }
 
     if (!methodReady) {
       setError(`${methodLabel} receiving number is not configured yet by the administrator.`);
@@ -305,12 +259,8 @@ export function ManualPaymentModal({
                   </div>
                 ) : selection === 'bkash' ? (
                   <BkashBrandIcon size={36} className="shrink-0 shadow-xs" />
-                ) : selection === 'nagad' ? (
-                  <NagadBrandIcon size={36} className="shrink-0 shadow-xs" />
-                ) : selection === 'sslcommerz' ? (
-                  <SslCommerzBrandIcon size={36} className="shrink-0 shadow-xs" />
                 ) : (
-                  <CardGatewayBrandIcon size={36} className="shrink-0 shadow-xs" />
+                  <NagadBrandIcon size={36} className="shrink-0 shadow-xs" />
                 )}
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
@@ -543,57 +493,10 @@ export function ManualPaymentModal({
                         </div>
                       </button>
                     )}
-
-                    {activeAutoGateways.map((gw) => {
-                      const selKey: CheckoutSelection =
-                        gw.gateway === 'bkash' ? 'auto_bkash' : gw.gateway;
-                      const isActive = selection === selKey;
-                      return (
-                        <button
-                          key={gw.gateway}
-                          type="button"
-                          role="tab"
-                          aria-selected={isActive}
-                          onClick={() => {
-                            setSelection(selKey);
-                            setError(null);
-                          }}
-                          className={`min-h-[60px] rounded-xl border p-3 text-left transition-all flex items-center gap-3 ${
-                            isActive
-                              ? 'border-[#4F6BFF] bg-[#4F6BFF]/[0.08] dark:bg-[#4F6BFF]/[0.14] ring-1 ring-[#4F6BFF]/35'
-                              : 'border-slate-200 dark:border-[#242B3E] bg-white dark:bg-[#121726] hover:border-[#4F6BFF]/45'
-                          }`}
-                        >
-                          {gw.gateway === 'sslcommerz' ? (
-                            <SslCommerzBrandIcon size={34} className="shrink-0" />
-                          ) : gw.gateway === 'bkash' ? (
-                            <BkashBrandIcon size={34} className="shrink-0" />
-                          ) : (
-                            <CardGatewayBrandIcon size={34} className="shrink-0" />
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="font-display text-sm font-bold text-slate-950 dark:text-white truncate">
-                                {gw.label}
-                              </span>
-                              {isActive && (
-                                <span className="w-4 h-4 rounded-full bg-[#4F6BFF] text-white inline-flex items-center justify-center shrink-0">
-                                  <Check className="w-2.5 h-2.5" />
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                              Instant checkout · {gw.currencies[0]}
-                            </p>
-                          </div>
-                        </button>
-                      );
-                    })}
                   </div>
                 </div>
 
-                {/* Step 2: Payment Instructions (Manual bKash/Nagad OR Automated Redirect) */}
-                {isManualSelection ? (
+                {/* Step 2: Payment Instructions (Manual bKash/Nagad) */}
                   <>
                     <div
                       className={`rounded-xl border p-4 space-y-3.5 ${
@@ -818,57 +721,6 @@ export function ManualPaymentModal({
                       </div>
                     </form>
                   </>
-                ) : (
-                  <form onSubmit={handleSubmit} className="space-y-4">
-                    <div className="rounded-xl border border-slate-200 dark:border-[#242B3E] bg-slate-50/80 dark:bg-[#0B0E18] p-4 space-y-2">
-                      <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                        Instant Automated Checkout via {selectedAutoGateway?.label}
-                      </p>
-                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                        You will be redirected to {selectedAutoGateway?.label}&apos;s encrypted
-                        payment page. Your {plan.name} quotas activate immediately after payment.
-                      </p>
-                    </div>
-
-                    {error && (
-                      <div
-                        role="alert"
-                        className="rounded-xl border border-red-200 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300 flex items-start gap-2"
-                      >
-                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                        <span>{error}</span>
-                      </div>
-                    )}
-
-                    <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5">
-                      <button
-                        type="button"
-                        onClick={onClose}
-                        disabled={submitting}
-                        className="min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-300 dark:border-[#2A334B] text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#192033]"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={submitting}
-                        className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#4F6BFF] hover:bg-[#3E58E8] text-xs font-semibold text-white transition-colors disabled:opacity-50"
-                      >
-                        {submitting ? (
-                          <>
-                            <Loader2 className="w-4 h-4 animate-spin" />
-                            <span>Redirecting…</span>
-                          </>
-                        ) : (
-                          <>
-                            <span>Continue to {selectedAutoGateway?.label}</span>
-                            <ArrowRight className="w-4 h-4" />
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </form>
-                )}
               </div>
             )}
           </motion.div>

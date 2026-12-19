@@ -1,6 +1,4 @@
 import type {
-  AutomatedGatewayConfig,
-  GatewayStatusInfo,
   ManualAccountType,
   ManualPaymentConfig,
   ManualPaymentMeta,
@@ -8,12 +6,6 @@ import type {
 } from './types';
 
 export const DEFAULT_MANUAL_BDT_RATE = 120;
-
-export const DEFAULT_AUTOMATED_GATEWAY_CONFIG: AutomatedGatewayConfig = {
-  stripe: false,
-  sslcommerz: false,
-  bkash: false,
-};
 
 export function normalizeBdMobileNumber(raw: string): string {
   const digits = String(raw ?? '').replace(/[^\d]/g, '');
@@ -144,21 +136,4 @@ export function parseManualPaymentMetadata(rawJson: unknown): ManualPaymentMeta 
         : undefined,
     promoTitle: typeof obj.promoTitle === 'string' ? obj.promoTitle : undefined,
   };
-}
-
-export function isAutomatedGatewayEnabled(
-  config: AutomatedGatewayConfig | null | undefined,
-  gateway: 'stripe' | 'sslcommerz' | 'bkash'
-): boolean {
-  if (!config) return false;
-  return Boolean(config[gateway]);
-}
-
-export function filterVisibleAutomatedGateways(
-  gateways: GatewayStatusInfo[],
-  config: AutomatedGatewayConfig | null | undefined
-): GatewayStatusInfo[] {
-  return gateways
-    .filter((gw) => isAutomatedGatewayEnabled(config, gw.gateway))
-    .map((gw) => ({ ...gw, enabled: true }));
 }

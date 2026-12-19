@@ -90,78 +90,6 @@ export const OFFICIAL_PROVIDER_PRESETS: readonly ProviderPreset[] = [
     defaultRateLimitRpm: 60,
     protocol: 'anthropic',
   },
-  {
-    id: 'prov-deepseek',
-    slug: 'deepseek',
-    name: 'DeepSeek Official',
-    shortDescription: 'Official DeepSeek API (DeepSeek V3 Chat & R1 Reasoner)',
-    baseUrl: 'https://api.deepseek.com/v1',
-    envKeyName: 'DEEPSEEK_API_KEY',
-    defaultFamilyId: 'deepseek',
-    defaultTimeoutMs: 90000,
-    defaultRateLimitRpm: 60,
-    protocol: 'openai_compatible',
-  },
-  {
-    id: 'prov-xai',
-    slug: 'xai',
-    name: 'xAI (Grok)',
-    shortDescription: 'Official xAI Grok API (Grok 3, Grok 3 Mini, Grok Vision)',
-    baseUrl: 'https://api.x.ai/v1',
-    envKeyName: 'XAI_API_KEY',
-    defaultFamilyId: 'grok',
-    defaultTimeoutMs: 90000,
-    defaultRateLimitRpm: 60,
-    protocol: 'openai_compatible',
-  },
-  {
-    id: 'prov-mistral',
-    slug: 'mistral',
-    name: 'Mistral AI',
-    shortDescription: 'Official Mistral API (Mistral Large, Codestral, Pixtral)',
-    baseUrl: 'https://api.mistral.ai/v1',
-    envKeyName: 'MISTRAL_API_KEY',
-    defaultFamilyId: 'mistralai',
-    defaultTimeoutMs: 60000,
-    defaultRateLimitRpm: 60,
-    protocol: 'openai_compatible',
-  },
-  {
-    id: 'prov-groq',
-    slug: 'groq',
-    name: 'Groq',
-    shortDescription: 'Ultra-low-latency Llama, Qwen & DeepSeek inference',
-    baseUrl: 'https://api.groq.com/openai/v1',
-    envKeyName: 'GROQ_API_KEY',
-    defaultFamilyId: 'meta-llama',
-    defaultTimeoutMs: 45000,
-    defaultRateLimitRpm: 90,
-    protocol: 'openai_compatible',
-  },
-  {
-    id: 'prov-together',
-    slug: 'together',
-    name: 'Together AI',
-    shortDescription: 'Open-weight Llama, Qwen, DeepSeek & Flux models',
-    baseUrl: 'https://api.together.xyz/v1',
-    envKeyName: 'TOGETHER_API_KEY',
-    defaultFamilyId: 'meta-llama',
-    defaultTimeoutMs: 60000,
-    defaultRateLimitRpm: 60,
-    protocol: 'openai_compatible',
-  },
-  {
-    id: 'prov-perplexity',
-    slug: 'perplexity',
-    name: 'Perplexity',
-    shortDescription: 'Official Sonar live web-search grounded models',
-    baseUrl: 'https://api.perplexity.ai',
-    envKeyName: 'PERPLEXITY_API_KEY',
-    defaultFamilyId: 'perplexity',
-    defaultTimeoutMs: 60000,
-    defaultRateLimitRpm: 60,
-    protocol: 'openai_compatible',
-  },
 ];
 
 export interface HubProviderRow {
@@ -516,41 +444,6 @@ function getCuratedCatalogForProvider(provider: HubProviderRow): HubDiscoveredMo
         'catalog'
       );
     });
-  }
-
-  if (slug === 'deepseek') {
-    return [
-      buildDiscoveredModel(provider, { modelKey: 'deepseek-chat', displayName: 'DeepSeek V3 (Chat)', description: 'Official DeepSeek V3 model for fast chat, writing, and software engineering.', capabilities: ['chat', 'writing', 'coding'], providerInputCostPer1m: 0.27, providerOutputCostPer1m: 1.1, maxInputTokens: 128000, maxOutputTokens: 8192 }, 'catalog'),
-      buildDiscoveredModel(provider, { modelKey: 'deepseek-reasoner', displayName: 'DeepSeek R1 (Reasoner)', description: 'Official DeepSeek R1 chain-of-thought reasoning model for math and code.', capabilities: ['chat', 'writing', 'coding', 'reasoning'], providerInputCostPer1m: 0.55, providerOutputCostPer1m: 2.19, maxInputTokens: 128000, maxOutputTokens: 16384 }, 'catalog'),
-    ];
-  }
-
-  if (slug === 'xai') {
-    return [
-      buildDiscoveredModel(provider, { modelKey: 'grok-3', displayName: 'Grok 3', description: 'Official xAI Grok 3 flagship reasoning and chat model.', capabilities: ['chat', 'writing', 'coding', 'reasoning'], providerInputCostPer1m: 3.0, providerOutputCostPer1m: 15.0, maxInputTokens: 131072, maxOutputTokens: 16384 }, 'catalog'),
-      buildDiscoveredModel(provider, { modelKey: 'grok-3-mini', displayName: 'Grok 3 Mini', description: 'Fast, economical xAI Grok 3 Mini reasoning model.', capabilities: ['chat', 'writing', 'coding', 'reasoning'], providerInputCostPer1m: 0.3, providerOutputCostPer1m: 0.5, maxInputTokens: 131072, maxOutputTokens: 16384 }, 'catalog'),
-    ];
-  }
-
-  if (slug === 'mistral') {
-    return [
-      buildDiscoveredModel(provider, { modelKey: 'mistral-large-latest', displayName: 'Mistral Large', description: 'Official Mistral flagship multilingual & reasoning model.', capabilities: ['chat', 'writing', 'coding'], providerInputCostPer1m: 2.0, providerOutputCostPer1m: 6.0, maxInputTokens: 128000, maxOutputTokens: 16384 }, 'catalog'),
-      buildDiscoveredModel(provider, { modelKey: 'codestral-latest', displayName: 'Codestral', description: 'Official Mistral high-speed coding specialist model.', capabilities: ['chat', 'coding'], providerInputCostPer1m: 0.3, providerOutputCostPer1m: 0.9, maxInputTokens: 256000, maxOutputTokens: 16384 }, 'catalog'),
-    ];
-  }
-
-  if (slug === 'groq') {
-    return [
-      buildDiscoveredModel(provider, { modelKey: 'llama-3.3-70b-versatile', displayName: 'Llama 3.3 70B (Groq)', description: 'Ultra-fast Meta Llama 3.3 70B served on Groq LPU hardware.', capabilities: ['chat', 'writing', 'coding'], providerInputCostPer1m: 0.59, providerOutputCostPer1m: 0.79, maxInputTokens: 128000, maxOutputTokens: 32768 }, 'catalog'),
-      buildDiscoveredModel(provider, { modelKey: 'deepseek-r1-distill-llama-70b', displayName: 'DeepSeek R1 Distill 70B (Groq)', description: 'Lightning-fast DeepSeek R1 distilled reasoning on Groq.', capabilities: ['chat', 'writing', 'coding', 'reasoning'], providerInputCostPer1m: 0.75, providerOutputCostPer1m: 0.99, maxInputTokens: 128000, maxOutputTokens: 16384 }, 'catalog'),
-    ];
-  }
-
-  if (slug === 'perplexity') {
-    return [
-      buildDiscoveredModel(provider, { modelKey: 'sonar-pro', displayName: 'Sonar Pro', description: 'Official Perplexity web-grounded research model with citations.', capabilities: ['chat', 'writing', 'reasoning'], providerInputCostPer1m: 3.0, providerOutputCostPer1m: 15.0, maxInputTokens: 200000, maxOutputTokens: 8192 }, 'catalog'),
-      buildDiscoveredModel(provider, { modelKey: 'sonar', displayName: 'Sonar', description: 'Fast official Perplexity search-grounded chat model.', capabilities: ['chat', 'writing'], providerInputCostPer1m: 1.0, providerOutputCostPer1m: 1.0, maxInputTokens: 128000, maxOutputTokens: 8192 }, 'catalog'),
-    ];
   }
 
   if (slug === 'freemodel') {

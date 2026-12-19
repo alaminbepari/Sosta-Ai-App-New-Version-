@@ -36,7 +36,6 @@ import {
   formatUsdPrice,
   isChatCapableModel,
   isPromoCampaignActive,
-  isSafeExternalCheckoutUrl,
 } from '../../shared/billingLogic';
 import { calculateManualBdtAmount } from '../../shared/manualPaymentLogic';
 import {
@@ -48,7 +47,6 @@ import {
 import type {
   AIModelRecord,
   BillingCycle,
-  GatewayStatusInfo,
   ManualPaymentConfig,
   PaymentRecord,
   PromoCampaignConfig,
@@ -442,7 +440,6 @@ export function SubscriptionBillingView({
   onUserUpdated: (u: UserProfile) => void;
 }) {
   const [plans, setPlans] = useState<SubscriptionPlanRecord[]>([]);
-  const [gateways, setGateways] = useState<GatewayStatusInfo[]>([]);
   const [manualPayment, setManualPayment] = useState<ManualPaymentConfig | null>(null);
   const [promoCampaign, setPromoCampaign] = useState<PromoCampaignConfig | null>(null);
   const [subscription, setSubscription] = useState<SubscriptionRecord | null>(null);
@@ -455,8 +452,6 @@ export function SubscriptionBillingView({
   const [notice, setNotice] = useState<{
     type: 'info' | 'error';
     text: string;
-    checkoutUrl?: string;
-    gatewayLabel?: string;
   } | null>(null);
 
   const loadBilling = () => {
@@ -465,7 +460,6 @@ export function SubscriptionBillingView({
       .getBilling()
       .then(async (d) => {
         setPlans(d.plans);
-        setGateways(d.gateways);
         setPromoCampaign(d.promoCampaign ?? null);
         let manualCfg = d.manualPayment ?? null;
         if (manualCfg && !manualCfg.bkashNumber.trim() && !manualCfg.nagadNumber.trim()) {
@@ -499,38 +493,24 @@ export function SubscriptionBillingView({
   const hasManualOption = Boolean(
     manualPayment?.enabled && (manualPayment.bkashEnabled || manualPayment.nagadEnabled)
   );
-  const hasAnyPaymentMethod = hasManualOption || gateways.length > 0;
 
-  const runAutomatedCheckout = async (
-    plan: SubscriptionPlanRecord,
-    automatedGateway: 'stripe' | 'sslcommerz' | 'bkash'
-  ) => {
+  const switchToFreePlan = async (plan: SubscriptionPlanRecord) => {
     setNotice(null);
     setCheckoutBusyId(plan.id);
     try {
       const res = await api.initiateCheckout({
         planId: plan.id,
         billingCycle,
-        gateway: automatedGateway,
       });
       if (res.user) {
         onUserUpdated(res.user);
       }
-      if (res.checkoutUrl && isSafeExternalCheckoutUrl(res.checkoutUrl)) {
-        setNotice({
-          type: 'info',
-          text: `Checkout session created via ${automatedGateway.toUpperCase()}. Click below to complete payment securely.`,
-          checkoutUrl: res.checkoutUrl,
-          gatewayLabel: automatedGateway.toUpperCase(),
-        });
-      } else {
-        setNotice({ type: 'info', text: res.message });
-      }
+      setNotice({ type: 'info', text: res.message });
       loadBilling();
     } catch (err) {
       setNotice({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Unable to initiate payment checkout.',
+        text: err instanceof Error ? err.message : 'Unable to switch plan right now.',
       });
       loadBilling();
     } finally {
@@ -545,19 +525,18 @@ export function SubscriptionBillingView({
       billingCycle === 'yearly' ? pricing.yearlyEffectiveUsd : pricing.monthlyEffectiveUsd;
 
     if (amountUsd <= 0) {
-      await runAutomatedCheckout(plan, gateways[0]?.gateway || 'stripe');
+      await switchToFreePlan(plan);
       return;
     }
 
-    if (!hasAnyPaymentMethod) {
+    if (!hasManualOption) {
       setNotice({
         type: 'error',
-        text: 'No payment methods are currently enabled. Please contact the administrator.',
+        text: 'Manual bKash / Nagad payment is currently unavailable. Please contact the administrator.',
       });
       return;
     }
 
-    // Open the dedicated Secure Checkout Modal where user chooses bKash / Nagad or automated gateway
     setCheckoutModalPlan(plan);
   };
 
@@ -707,17 +686,6 @@ export function SubscriptionBillingView({
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span className="break-words">{notice.text}</span>
             </div>
-            {notice.checkoutUrl && isSafeExternalCheckoutUrl(notice.checkoutUrl) && (
-              <a
-                href={notice.checkoutUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#4F6BFF] hover:bg-[#3E58E8] text-white font-semibold whitespace-nowrap shrink-0 transition-colors"
-              >
-                <span>Continue to {notice.gatewayLabel || 'Payment'}</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            )}
           </div>
         )}
 
@@ -892,7 +860,7 @@ export function SubscriptionBillingView({
                   ? 'Current Plan'
                   : effectiveCycleUsd <= 0
                     ? 'Switch to Free'
-                    : !hasAnyPaymentMethod
+                    : !hasManualOption
                       ? 'Payments Disabled'
                       : showBdtPrimary
                         ? `Purchase ${plan.name} · ৳${bdtCycleTotal.toLocaleString()}`
@@ -1049,7 +1017,7 @@ export function SubscriptionBillingView({
                     <button
                       type="button"
                       data-testid={`purchase-plan-${plan.slug}`}
-                      disabled={isCurrent || checkoutBusyId === plan.id || (effectiveCycleUsd > 0 && !hasAnyPaymentMethod)}
+                      disabled={isCurrent || checkoutBusyId === plan.id || (effectiveCycleUsd > 0 && !hasManualOption)}
                       onClick={() => handleCheckout(plan)}
                       className={`mt-5 w-full min-h-[44px] py-2.5 px-4 rounded-xl text-xs font-semibold transition-all inline-flex items-center justify-center gap-1.5 ${
                         isCurrent
@@ -1178,10 +1146,8 @@ export function SubscriptionBillingView({
               plan={checkoutModalPlan}
               billingCycle={billingCycle}
               config={manualPayment}
-              automatedGateways={gateways}
               promoCampaign={promoCampaign}
               onClose={() => setCheckoutModalPlan(null)}
-              onAutomatedCheckout={runAutomatedCheckout}
               onSubmitted={(message) => {
                 setNotice({ type: 'info', text: message });
                 loadBilling();
@@ -1603,14 +1569,14 @@ export function SettingsProfileView({
               className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] p-6 space-y-5"
             >
               <div className="flex items-center gap-4">
-                <div className="w-14 h-14 rounded-full bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] flex items-center justify-center font-display font-bold text-lg select-none">
+                <div className="w-14 h-14 shrink-0 aspect-square rounded-full bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] flex items-center justify-center font-display font-bold text-lg select-none">
                   {initials}
                 </div>
-                <div>
-                  <p className="font-display font-semibold text-slate-950 dark:text-white">
+                <div className="min-w-0 flex-1">
+                  <p className="font-display font-semibold text-slate-950 dark:text-white truncate">
                     {user.name}
                   </p>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 break-words">
                     {user.email} · Role: {user.role} · Plan: {user.planName}
                   </p>
                 </div>

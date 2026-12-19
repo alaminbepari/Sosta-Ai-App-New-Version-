@@ -4,12 +4,10 @@ import type {
   AdminActivityLogRecord,
   AdminSecurityEventRecord,
   AttachmentPayload,
-  AutomatedGatewayConfig,
   BillingCycle,
   ChatMessage,
   Conversation,
   CreditTransactionRecord,
-  GatewayStatusInfo,
   GeneratedMediaItem,
   GroundingSource,
   ImageAspectRatio,
@@ -779,7 +777,6 @@ export const api = {
     requestJson<{
       user: UserProfile;
       plans: SubscriptionPlanRecord[];
-      gateways: GatewayStatusInfo[];
       manualPayment?: ManualPaymentConfig;
       promoCampaign?: PromoCampaignConfig;
       subscription: SubscriptionRecord | null;
@@ -789,14 +786,12 @@ export const api = {
   initiateCheckout: (payload: {
     planId: string;
     billingCycle: BillingCycle;
-    gateway: 'stripe' | 'sslcommerz' | 'bkash';
+    gateway?: string;
   }) =>
     requestJson<{
       paymentId?: string;
       status: string;
-      checkoutUrl?: string;
       message: string;
-      missingEnvVars?: string[];
       user?: UserProfile;
     }>('/api/payments/checkout', {
       method: 'POST',
@@ -1214,8 +1209,6 @@ export const api = {
   adminFinancials: () =>
     requestJson<{
       manualPayment?: ManualPaymentConfig;
-      automatedGatewayConfig?: AutomatedGatewayConfig;
-      automatedGateways?: GatewayStatusInfo[];
       payments: PaymentRecord[];
       subscriptions: SubscriptionRecord[];
     }>('/api/admin/financials'),
@@ -1228,16 +1221,6 @@ export const api = {
         body: JSON.stringify(payload),
       }
     ),
-
-  adminUpdateAutomatedGatewayConfig: (payload: AutomatedGatewayConfig) =>
-    requestJson<{
-      ok: boolean;
-      automatedGatewayConfig: AutomatedGatewayConfig;
-      automatedGateways: GatewayStatusInfo[];
-    }>('/api/admin/gateway-config', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
 
   adminUpdatePayment: (
     id: string,

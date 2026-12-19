@@ -1,12 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DEFAULT_AUTOMATED_GATEWAY_CONFIG,
   buildManualGatewaySessionKey,
   calculateManualBdtAmount,
-  filterVisibleAutomatedGateways,
   getManualTransferActionLabel,
-  isAutomatedGatewayEnabled,
   isManualMethodReady,
   normalizeBdMobileNumber,
   normalizeTrxId,
@@ -14,7 +11,7 @@ import {
   validateBdMobileNumber,
   validateTrxId,
 } from './manualPaymentLogic';
-import type { GatewayStatusInfo, ManualPaymentConfig } from './types';
+import type { ManualPaymentConfig } from './types';
 
 test('normalizeBdMobileNumber and validateBdMobileNumber handle BD formats accurately', () => {
   assert.equal(normalizeBdMobileNumber('+880 1712-345678'), '01712345678');
@@ -88,26 +85,4 @@ test('parseManualPaymentMetadata safely parses valid JSON and ignores non-manual
   assert.equal(parsed.accountType, 'merchant');
   assert.equal(parseManualPaymentMetadata('{}'), null);
   assert.equal(parseManualPaymentMetadata('not-json'), null);
-});
-
-test('automated gateways default to disabled and filterVisibleAutomatedGateways only returns enabled ones', () => {
-  const sampleGateways: GatewayStatusInfo[] = [
-    { gateway: 'stripe', label: 'Stripe Checkout', region: 'Global', currencies: ['USD'], configured: false, requiredEnvVars: [] },
-    { gateway: 'sslcommerz', label: 'SSLCommerz', region: 'BD', currencies: ['BDT'], configured: false, requiredEnvVars: [] },
-    { gateway: 'bkash', label: 'bKash Tokenized Checkout', region: 'BD', currencies: ['BDT'], configured: false, requiredEnvVars: [] },
-  ];
-
-  assert.equal(isAutomatedGatewayEnabled(DEFAULT_AUTOMATED_GATEWAY_CONFIG, 'stripe'), false);
-  assert.equal(isAutomatedGatewayEnabled(DEFAULT_AUTOMATED_GATEWAY_CONFIG, 'sslcommerz'), false);
-  assert.equal(isAutomatedGatewayEnabled(DEFAULT_AUTOMATED_GATEWAY_CONFIG, 'bkash'), false);
-  assert.deepEqual(filterVisibleAutomatedGateways(sampleGateways, DEFAULT_AUTOMATED_GATEWAY_CONFIG), []);
-
-  const enabledBkash = filterVisibleAutomatedGateways(sampleGateways, {
-    stripe: false,
-    sslcommerz: false,
-    bkash: true,
-  });
-  assert.equal(enabledBkash.length, 1);
-  assert.equal(enabledBkash[0].gateway, 'bkash');
-  assert.equal(enabledBkash[0].enabled, true);
 });

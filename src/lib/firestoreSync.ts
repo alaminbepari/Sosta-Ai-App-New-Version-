@@ -16,7 +16,6 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import type {
-  AutomatedGatewayConfig,
   ChatMessage,
   Conversation,
   ImageAspectRatio,
@@ -924,7 +923,6 @@ function normalizeManualAccountType(raw: unknown): ManualAccountType {
 
 export async function loadFirestorePaymentConfig(): Promise<{
   manualPayment: ManualPaymentConfig;
-  automatedGateways?: AutomatedGatewayConfig;
 } | null> {
   if (isBrowserOffline()) return null;
   const ref = doc(db, 'appConfig', 'payments');
@@ -949,21 +947,8 @@ export async function loadFirestorePaymentConfig(): Promise<{
           ? d.instructions.trim().slice(0, 600)
           : 'Send the exact BDT amount using bKash or Nagad, then enter your sender mobile number and Transaction ID (TrxID) below. Your plan activates immediately once verified by the admin.',
     };
-    const hasAuto =
-      typeof d.stripeEnabled === 'boolean' ||
-      typeof d.sslcommerzEnabled === 'boolean' ||
-      typeof d.bkashTokenizedEnabled === 'boolean';
     return {
       manualPayment,
-      ...(hasAuto
-        ? {
-            automatedGateways: {
-              stripe: Boolean(d.stripeEnabled),
-              sslcommerz: Boolean(d.sslcommerzEnabled),
-              bkash: Boolean(d.bkashTokenizedEnabled),
-            },
-          }
-        : {}),
     };
   } catch {
     return null;
@@ -972,7 +957,6 @@ export async function loadFirestorePaymentConfig(): Promise<{
 
 export async function saveFirestorePaymentConfig(params: {
   manualPayment: ManualPaymentConfig;
-  automatedGateways?: AutomatedGatewayConfig;
   updatedBy?: string;
 }): Promise<boolean> {
   if (isBrowserOffline()) return false;
@@ -997,13 +981,6 @@ export async function saveFirestorePaymentConfig(params: {
       nagadAccountType: normalizeManualAccountType(m.nagadAccountType),
       bdtRate: safeRate,
       instructions: m.instructions.trim().slice(0, 600),
-      ...(params.automatedGateways
-        ? {
-            stripeEnabled: Boolean(params.automatedGateways.stripe),
-            sslcommerzEnabled: Boolean(params.automatedGateways.sslcommerz),
-            bkashTokenizedEnabled: Boolean(params.automatedGateways.bkash),
-          }
-        : {}),
       ...(params.updatedBy ? { updatedBy: clampString(params.updatedBy, 254, '') } : {}),
       updatedAt: serverTimestamp(),
     });
@@ -1115,7 +1092,6 @@ function sanitizePaymentsForFirestore(
   updatedBy?: string
 ): Record<string, unknown> {
   const m = payments.manualPayment;
-  const ag = payments.automatedGateways;
   const rawRate = Number(m.bdtRate);
   const safeRate =
     Number.isFinite(rawRate) && rawRate >= 50 && rawRate <= 500 ? Math.round(rawRate) : 122;
@@ -1130,9 +1106,6 @@ function sanitizePaymentsForFirestore(
     nagadAccountType: normalizeManualAccountType(m.nagadAccountType),
     bdtRate: safeRate,
     instructions: m.instructions.trim().slice(0, 600),
-    stripeEnabled: Boolean(ag.stripe),
-    sslcommerzEnabled: Boolean(ag.sslcommerz),
-    bkashTokenizedEnabled: Boolean(ag.bkash),
     ...(updatedBy ? { updatedBy: clampString(updatedBy, 254, '') } : {}),
     updatedAt: serverTimestamp(),
   });
@@ -1236,10 +1209,6 @@ export async function loadAllCloudAdminBackups(): Promise<
     const rawRate = Number(paymentsData.bdtRate);
     const bdtRate =
       Number.isFinite(rawRate) && rawRate >= 50 && rawRate <= 500 ? Math.round(rawRate) : 122;
-    const hasAuto =
-      typeof paymentsData.stripeEnabled === 'boolean' ||
-      typeof paymentsData.sslcommerzEnabled === 'boolean' ||
-      typeof paymentsData.bkashTokenizedEnabled === 'boolean';
     payload.payments = {
       manualPayment: {
         enabled: paymentsData.enabled !== false,
@@ -1259,15 +1228,6 @@ export async function loadAllCloudAdminBackups(): Promise<
         instructions:
           typeof paymentsData.instructions === 'string' ? paymentsData.instructions.trim() : '',
       },
-      ...(hasAuto
-        ? {
-            automatedGateways: {
-              stripe: Boolean(paymentsData.stripeEnabled),
-              sslcommerz: Boolean(paymentsData.sslcommerzEnabled),
-              bkash: Boolean(paymentsData.bkashTokenizedEnabled),
-            },
-          }
-        : {}),
     };
   }
 

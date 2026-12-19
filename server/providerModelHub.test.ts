@@ -10,13 +10,7 @@ import { classifyModelProviderFamily } from '../shared/providerFamilies';
 
 test('OFFICIAL_PROVIDER_PRESETS includes OpenRouter, FreeModel, Google Gemini, OpenAI, and Anthropic Claude', () => {
   const slugs = OFFICIAL_PROVIDER_PRESETS.map((p) => p.slug);
-  assert.ok(slugs.includes('openrouter'));
-  assert.ok(slugs.includes('freemodel'));
-  assert.ok(slugs.includes('google'));
-  assert.ok(slugs.includes('openai'));
-  assert.ok(slugs.includes('anthropic'));
-  assert.ok(slugs.includes('deepseek'));
-  assert.ok(slugs.includes('xai'));
+  assert.deepEqual(slugs, ['openrouter', 'freemodel', 'google', 'openai', 'anthropic']);
 
   const freemodel = OFFICIAL_PROVIDER_PRESETS.find((p) => p.slug === 'freemodel');
   assert.equal(freemodel?.baseUrl, 'https://freemodel.in/v1');

@@ -6,13 +6,11 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, onIdTokenChanged, signOut } from 'firebase/auth';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
-import { AlertCircle, CheckCircle2, RefreshCw, Wrench, X } from 'lucide-react';
+import { AlertCircle, RefreshCw, Wrench, X } from 'lucide-react';
 import type { RuntimeConfigMap, UserProfile } from '../shared/types';
 import {
   GUEST_FREE_CHAT_LIMIT,
   isAdminPortalPath,
-  parseCheckoutReturnParams,
-  type CheckoutReturnState,
 } from '../shared/billingLogic';
 import {
   api,
@@ -91,9 +89,6 @@ export default function App() {
   });
   const [user, setUser] = useState<UserProfile | null>(null);
   const [firebaseUid, setFirebaseUid] = useState<string | null>(null);
-  const [checkoutBanner, setCheckoutBanner] = useState<CheckoutReturnState | null>(() =>
-    parseCheckoutReturnParams(window.location.search)
-  );
   const sessionRestorePromiseRef = useRef<Promise<boolean> | null>(null);
 
   const [authModal, setAuthModal] = useState<{
@@ -272,37 +267,6 @@ export default function App() {
       active = false;
     };
   }, []);
-
-  // Handle payment checkout return parameters (?checkout=success|canceled|failed)
-  useEffect(() => {
-    if (!checkoutBanner) return;
-    // Strip checkout query params from the URL so refreshing does not replay the notice
-    const url = new URL(window.location.href);
-    url.searchParams.delete('checkout');
-    url.searchParams.delete('payment_id');
-    url.searchParams.delete('gateway');
-    const cleanUrl = url.pathname + (url.search ? url.search : '') + url.hash;
-    window.history.replaceState({}, '', cleanUrl);
-
-    if (checkoutBanner.status === 'success') {
-      // Refresh profile so newly activated subscription plan & credits reflect immediately
-      const refreshTimer = setTimeout(() => {
-        api
-          .me({ silentAuth: true })
-          .then((res) => {
-            if (res.user) {
-              setSessionActive(true);
-              setUser(res.user);
-              if (!getAuthToken()) {
-                void recoverSessionTokenSingleFlight();
-              }
-            }
-          })
-          .catch(() => {});
-      }, 600);
-      return () => clearTimeout(refreshTimer);
-    }
-  }, [checkoutBanner]);
 
   const isAdminPortalRef = useRef(isAdminPortal);
   useEffect(() => {
@@ -815,60 +779,6 @@ export default function App() {
               onOpenLegal={openLegalDoc}
               onClose={() => setAuthModal((prev) => ({ ...prev, open: false }))}
             />
-          )}
-        </AnimatePresence>
-        <AnimatePresence>
-          {checkoutBanner && (
-            <motion.div
-              key="checkout-return-banner"
-              role="status"
-              aria-live="polite"
-              initial={{ opacity: 0, y: -16 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -16 }}
-              transition={{ duration: 0.22 }}
-              className="fixed top-3 left-1/2 -translate-x-1/2 z-[70] w-[calc(100%-24px)] max-w-md"
-            >
-              <div
-                className={`rounded-2xl border px-4 py-3 shadow-lg backdrop-blur-md flex items-start gap-3 text-xs ${
-                  checkoutBanner.status === 'success'
-                    ? 'border-emerald-300 dark:border-emerald-500/40 bg-emerald-50/95 dark:bg-[#13241C]/95 text-emerald-950 dark:text-emerald-100'
-                    : checkoutBanner.status === 'canceled'
-                    ? 'border-amber-300 dark:border-amber-500/40 bg-amber-50/95 dark:bg-[#261F12]/95 text-amber-950 dark:text-amber-100'
-                    : 'border-red-300 dark:border-red-500/40 bg-red-50/95 dark:bg-[#261416]/95 text-red-950 dark:text-red-100'
-                }`}
-              >
-                {checkoutBanner.status === 'success' ? (
-                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
-                ) : (
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-                )}
-                <div className="flex-1 min-w-0 leading-relaxed">
-                  <p className="font-semibold">
-                    {checkoutBanner.status === 'success'
-                      ? 'Payment received'
-                      : checkoutBanner.status === 'canceled'
-                      ? 'Checkout canceled'
-                      : 'Payment could not be verified'}
-                  </p>
-                  <p className="mt-0.5 opacity-90">
-                    {checkoutBanner.status === 'success'
-                      ? 'Your subscription plan and credits are syncing automatically.'
-                      : checkoutBanner.status === 'canceled'
-                      ? 'No charge was made. You can upgrade anytime from Plans & Subscription.'
-                      : 'Please try again or check your Billing History for details.'}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setCheckoutBanner(null)}
-                  aria-label="Dismiss payment notice"
-                  className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors shrink-0"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </motion.div>
           )}
         </AnimatePresence>
         <OfflineIndicator />

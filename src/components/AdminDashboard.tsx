@@ -97,9 +97,7 @@ import type {
   AIProviderRecord,
   AdminActivityLogRecord,
   AdminSecurityEventRecord,
-  AutomatedGatewayConfig,
   CreditTransactionRecord,
-  GatewayStatusInfo,
   ManualAccountType,
   ManualPaymentConfig,
   ModelCapability,
@@ -123,7 +121,6 @@ import {
   validateStrongAdminPassword,
 } from '../../shared/billingLogic';
 import {
-  DEFAULT_AUTOMATED_GATEWAY_CONFIG,
   DEFAULT_MANUAL_BDT_RATE,
   calculateManualBdtAmount,
   getManualTransferActionLabel,
@@ -332,11 +329,6 @@ export function AdminDashboard({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
-  const [automatedGatewayConfig, setAutomatedGatewayConfig] = useState<AutomatedGatewayConfig>(
-    DEFAULT_AUTOMATED_GATEWAY_CONFIG
-  );
-  const [automatedGateways, setAutomatedGateways] = useState<GatewayStatusInfo[]>([]);
-  const [savingAutomatedGateways, setSavingAutomatedGateways] = useState(false);
   const [paymentFilter, setPaymentFilter] = useState<'all' | 'pending' | 'verified' | 'failed'>('all');
   const [paymentActionBusyId, setPaymentActionBusyId] = useState<string | null>(null);
   const [copiedTrxId, setCopiedTrxId] = useState<string | null>(null);
@@ -602,7 +594,6 @@ export function AdminDashboard({
         setPayments(res.payments);
         setSubscriptions(res.subscriptions);
         let effectiveManual = res.manualPayment;
-        let effectiveAuto = res.automatedGatewayConfig;
 
         // If local SQLite has no saved bKash/Nagad numbers (e.g. after server restart),
         // restore from Firestore cloud backup and re-sync to server SQLite automatically.
@@ -619,23 +610,11 @@ export function AdminDashboard({
           ) {
             effectiveManual = cloudBackup.manualPayment;
             void api.adminUpdateManualPaymentConfig(cloudBackup.manualPayment).catch(() => {});
-            if (cloudBackup.automatedGateways) {
-              effectiveAuto = cloudBackup.automatedGateways;
-              void api
-                .adminUpdateAutomatedGatewayConfig(cloudBackup.automatedGateways)
-                .catch(() => {});
-            }
           }
         }
 
         if (effectiveManual) {
           setManualPaymentConfig(effectiveManual);
-        }
-        if (effectiveAuto) {
-          setAutomatedGatewayConfig(effectiveAuto);
-        }
-        if (res.automatedGateways) {
-          setAutomatedGateways(res.automatedGateways);
         }
       } else if (tab === 'usage') {
         const res = await api.adminUsageLogs({
@@ -825,28 +804,6 @@ export function AdminDashboard({
       setError(msg);
     } finally {
       setSavingManualPay(false);
-    }
-  };
-
-  const handleSaveAutomatedGateways = async (e: FormEvent) => {
-    e.preventDefault();
-    setSavingAutomatedGateways(true);
-    setError(null);
-    try {
-      const res = await api.adminUpdateAutomatedGatewayConfig(automatedGatewayConfig);
-      const savedAuto = res.automatedGatewayConfig ?? automatedGatewayConfig;
-      setAutomatedGatewayConfig(savedAuto);
-      if (res.automatedGateways) {
-        setAutomatedGateways(res.automatedGateways);
-      }
-      scheduleCloudBackupSync();
-      flashNotice('Automated payment gateway visibility saved.');
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Failed to save automated payment gateway settings.'
-      );
-    } finally {
-      setSavingAutomatedGateways(false);
     }
   };
 
@@ -4477,11 +4434,6 @@ export function AdminDashboard({
                 manualPaymentConfig.nagadEnabled && manualPaymentConfig.nagadNumber.trim().length > 0;
               const anyManualReady =
                 manualPaymentConfig.enabled && (bkashConfigured || nagadConfigured);
-              const activeAutoCount = [
-                automatedGatewayConfig.stripe,
-                automatedGatewayConfig.sslcommerz,
-                automatedGatewayConfig.bkash,
-              ].filter(Boolean).length;
 
               return (
                 <div data-testid="admin-payment-gateways-panel" className="space-y-6">
@@ -4496,14 +4448,12 @@ export function AdminDashboard({
                           Payment Gateway Center
                         </h2>
                         <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400 max-w-2xl">
-                          Manage live Manual bKash/Nagad checkout today and enable Automated Gateways (SSLCommerz, bKash PGW, Stripe) whenever you are ready.
+                          Manage live Manual bKash and Nagad receiving numbers, account types, and BDT conversion rates for plan checkouts.
                         </p>
                         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
                           <span className={anyManualReady ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : 'text-amber-600 dark:text-amber-400 font-semibold'}>
                             Manual: {anyManualReady ? 'Live (bKash/Nagad)' : 'Needs Number'}
                           </span>
-                          <span className="text-slate-300 dark:text-slate-700">·</span>
-                          <span>Auto Gateways: {activeAutoCount}/3 Active</span>
                           <span className="text-slate-300 dark:text-slate-700">·</span>
                           <span>Rate: $1 = ৳{manualPaymentConfig.bdtRate || DEFAULT_MANUAL_BDT_RATE}</span>
                         </div>
@@ -4819,140 +4769,6 @@ export function AdminDashboard({
                         >
                           <Check className="w-3.5 h-3.5" />
                           <span>{savingManualPay ? 'Saving...' : 'Save Manual Payment Settings'}</span>
-                        </button>
-                      </div>
-                    </div>
-                  </form>
-
-                  {/* Automated Payment Gateways (Ready for Future Setup) */}
-                  <form
-                    onSubmit={handleSaveAutomatedGateways}
-                    className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] overflow-hidden"
-                  >
-                    <div className="px-5 py-4 border-b border-slate-200 dark:border-[#1B2030] flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-lg bg-[#4F6BFF]/10 text-[#4F6BFF] flex items-center justify-center">
-                          <PlugZap className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <h3 className="font-display text-sm font-semibold">
-                            Automated Payment Gateways (Future Setup)
-                          </h3>
-                          <p className="text-xs text-slate-500 dark:text-slate-400">
-                            Keep these OFF while using Manual bKash/Nagad. When you add merchant API keys in Server Secrets later, toggle them ON here for instant auto-checkout.
-                          </p>
-                        </div>
-                      </div>
-                      <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                        {activeAutoCount} / 3 Active
-                      </span>
-                    </div>
-
-                    <div className="p-5 space-y-4">
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                        {(
-                          automatedGateways.length > 0
-                            ? automatedGateways
-                            : [
-                                {
-                                  gateway: 'sslcommerz' as const,
-                                  label: 'SSLCommerz',
-                                  region: 'Bangladesh (Visa, Mastercard, bKash, Nagad, Rocket)',
-                                  currencies: ['BDT', 'USD'],
-                                  configured: false,
-                                  requiredEnvVars: ['SSLCOMMERZ_STORE_ID', 'SSLCOMMERZ_STORE_PASSWORD'],
-                                },
-                                {
-                                  gateway: 'bkash' as const,
-                                  label: 'bKash Tokenized PGW',
-                                  region: 'Bangladesh (Direct Official bKash API)',
-                                  currencies: ['BDT'],
-                                  configured: false,
-                                  requiredEnvVars: ['BKASH_APP_KEY', 'BKASH_APP_SECRET'],
-                                },
-                                {
-                                  gateway: 'stripe' as const,
-                                  label: 'Stripe Checkout',
-                                  region: 'International (Cards, Apple Pay, Google Pay)',
-                                  currencies: ['USD'],
-                                  configured: false,
-                                  requiredEnvVars: ['STRIPE_SECRET_KEY'],
-                                },
-                              ]
-                        ).map((gw) => {
-                          const isEnabled = automatedGatewayConfig[gw.gateway];
-                          return (
-                            <label
-                              key={gw.gateway}
-                              className={`block rounded-xl border p-4 cursor-pointer transition-all ${
-                                isEnabled
-                                  ? 'border-[#4F6BFF] bg-[#4F6BFF]/[0.04] dark:bg-[#4F6BFF]/10'
-                                  : 'border-slate-200 dark:border-[#1E2436] bg-slate-50/60 dark:bg-[#0D1018]/60 hover:border-slate-300 dark:hover:border-[#2A334B]'
-                              }`}
-                            >
-                              <div className="flex items-start justify-between gap-2">
-                                <div className="flex items-center gap-2">
-                                  <input
-                                    type="checkbox"
-                                    checked={isEnabled}
-                                    onChange={(e) =>
-                                      setAutomatedGatewayConfig((prev) => ({
-                                        ...prev,
-                                        [gw.gateway]: e.target.checked,
-                                      }))
-                                    }
-                                    aria-label={`Enable ${gw.label}`}
-                                    className="rounded border-slate-300 text-[#4F6BFF] focus:ring-[#4F6BFF]"
-                                  />
-                                  <span className="font-display text-sm font-semibold text-slate-900 dark:text-white">
-                                    {gw.label}
-                                  </span>
-                                </div>
-                                <span
-                                  className={`text-[10.5px] font-mono shrink-0 ${
-                                    !isEnabled
-                                      ? 'text-slate-500 dark:text-slate-400'
-                                      : gw.configured
-                                        ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
-                                        : 'text-amber-600 dark:text-amber-400 font-semibold'
-                                  }`}
-                                >
-                                  {!isEnabled
-                                    ? 'Off'
-                                    : gw.configured
-                                      ? 'Live'
-                                      : 'Env Unset'}
-                                </span>
-                              </div>
-                              <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                                {gw.region}
-                              </p>
-                              <p className="mt-1.5 text-[11px] font-mono text-slate-400">
-                                Currencies: {gw.currencies.join(', ')}
-                              </p>
-                              {gw.requiredEnvVars && gw.requiredEnvVars.length > 0 && (
-                                <p className="mt-1 text-[10.5px] font-mono text-slate-400 dark:text-slate-500 truncate">
-                                  Secrets: {gw.requiredEnvVars.join(', ')}
-                                </p>
-                              )}
-                            </label>
-                          );
-                        })}
-                      </div>
-
-                      <div className="flex items-center justify-between gap-3 flex-wrap">
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Gateway API secrets stay safely on the server via environment variables and are never exposed to browsers.
-                        </p>
-                        <button
-                          type="submit"
-                          disabled={savingAutomatedGateways}
-                          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold text-white bg-[#4F6BFF] hover:bg-[#3F5AF0] disabled:opacity-60 transition-colors"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                          <span>
-                            {savingAutomatedGateways ? 'Saving...' : 'Save Automated Gateways'}
-                          </span>
                         </button>
                       </div>
                     </div>

@@ -42,7 +42,6 @@ import { getActiveAdminPortalPath } from './adminSecurity';
 import { getAnyActiveAdminFirebaseToken } from './firebaseVerify';
 import {
   db,
-  getAutomatedGatewayConfig,
   getDeletedUserEmails,
   getManualPaymentConfig,
   getMcpGlobalConfig,
@@ -57,7 +56,6 @@ import {
   getVisualBrowserConfig,
   markLocalAdminModified,
   normalizeMcpGlobalConfig,
-  saveAutomatedGatewayConfig,
   saveDeletedUserEmails,
   saveManualPaymentConfig,
   saveMcpGlobalConfig,
@@ -514,7 +512,6 @@ export function exportAdminCloudSnapshot(): AdminCloudSnapshot {
     },
     payments: {
       manualPayment: getManualPaymentConfig(),
-      automatedGateways: getAutomatedGatewayConfig(),
     },
     security: {
       adminPortalPath: getActiveAdminPortalPath(),
@@ -948,15 +945,6 @@ export function restoreFromCloudSnapshot(
             : current.instructions,
       });
       sections.push('payments');
-    }
-    const ag = payload.payments.automatedGateways;
-    if (ag && typeof ag === 'object') {
-      saveAutomatedGatewayConfig({
-        stripe: Boolean(ag.stripe),
-        sslcommerz: Boolean(ag.sslcommerz),
-        bkash: Boolean(ag.bkash),
-      });
-      if (!sections.includes('payments')) sections.push('payments');
     }
   }
 
@@ -1528,15 +1516,6 @@ export async function hydrateAppStateFromFirestore(): Promise<boolean> {
         bdtRate: Number(paymentsDoc.bdtRate ?? DEFAULT_MANUAL_BDT_RATE),
         instructions: typeof paymentsDoc.instructions === 'string' ? paymentsDoc.instructions : '',
       },
-      ...(hasAuto
-        ? {
-            automatedGateways: {
-              stripe: Boolean(paymentsDoc.stripeEnabled),
-              sslcommerz: Boolean(paymentsDoc.sslcommerzEnabled),
-              bkash: Boolean(paymentsDoc.bkashTokenizedEnabled),
-            },
-          }
-        : {}),
     };
   }
 
@@ -1737,7 +1716,6 @@ export function buildFirestoreAdminCommitWrites(params: {
   }) as Record<string, unknown>;
 
   const m = snapshot.payments.manualPayment;
-  const ag = snapshot.payments.automatedGateways;
   const rawRate = Number(m.bdtRate);
   const safeRate =
     Number.isFinite(rawRate) && rawRate >= 50 && rawRate <= 500
@@ -1753,9 +1731,6 @@ export function buildFirestoreAdminCommitWrites(params: {
     nagadAccountType: normalizeManualAccountType(m.nagadAccountType),
     bdtRate: safeRate,
     instructions: String(m.instructions || '').trim().slice(0, 600),
-    stripeEnabled: Boolean(ag.stripe),
-    sslcommerzEnabled: Boolean(ag.sslcommerz),
-    bkashTokenizedEnabled: Boolean(ag.bkash),
     updatedBy: effectiveUpdatedBy,
   }) as Record<string, unknown>;
 

@@ -1935,21 +1935,7 @@ export function UserWorkspace({
             )}
           </AnimatePresence>
 
-          {/* Left: Compact Electric Royal Blue Floating "Chat" Pill (height matched 1:1 with Profile icon) */}
-          <button
-            type="button"
-            data-testid="sidebar-chat-cta"
-            onClick={() => handleNewChat('chat')}
-            aria-label="New chat"
-            className={`h-[44px] lg:h-[42px] px-4 rounded-full inline-flex items-center justify-center gap-2 text-[14px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] shadow-[0_4px_14px_rgba(37,99,235,0.32)] active:scale-[0.97] transition-all shrink-0 whitespace-nowrap ${
-              isFreshNewChatActive ? 'ring-2 ring-[#2563EB]/25' : ''
-            }`}
-          >
-            <SquarePen className="w-[16px] h-[16px] stroke-[2.1] shrink-0" />
-            <span>Chat</span>
-          </button>
-
-          {/* Right: Floating Circular User Initials Avatar (height matched 1:1 with Chat button) */}
+          {/* Left: Floating Circular User Initials Avatar (height matched 1:1 with Chat button) */}
           <button
             type="button"
             data-testid="sidebar-profile-btn"
@@ -1961,11 +1947,25 @@ export function UserWorkspace({
             }}
             aria-label={`Account menu for ${user.name}`}
             aria-expanded={accountMenuOpen}
-            className="w-[44px] h-[44px] lg:w-[42px] lg:h-[42px] rounded-full bg-white dark:bg-[#262626] border border-black/[0.06] dark:border-white/[0.1] shadow-[0_3px_12px_rgba(0,0,0,0.09)] inline-flex items-center justify-center active:scale-95 transition-transform shrink-0"
+            className="w-[44px] h-[44px] lg:w-[42px] lg:h-[42px] aspect-square rounded-full bg-white dark:bg-[#262626] border border-black/[0.06] dark:border-white/[0.1] shadow-[0_3px_12px_rgba(0,0,0,0.09)] inline-flex items-center justify-center active:scale-95 transition-transform shrink-0"
           >
-            <span className="w-[34px] h-[34px] lg:w-[32px] lg:h-[32px] rounded-full bg-[#10A37F] text-white text-[12px] font-semibold tracking-tight flex items-center justify-center">
+            <span className="w-[34px] h-[34px] lg:w-[32px] lg:h-[32px] aspect-square shrink-0 rounded-full bg-[#10A37F] text-white text-[12px] font-semibold tracking-tight flex items-center justify-center">
               {getInitials(user.name)}
             </span>
+          </button>
+
+          {/* Right: Compact Electric Royal Blue Floating "Chat" Pill (height matched 1:1 with Profile icon) */}
+          <button
+            type="button"
+            data-testid="sidebar-chat-cta"
+            onClick={() => handleNewChat('chat')}
+            aria-label="New chat"
+            className={`h-[44px] lg:h-[42px] px-4 rounded-full inline-flex items-center justify-center gap-2 text-[14px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] shadow-[0_4px_14px_rgba(37,99,235,0.32)] active:scale-[0.97] transition-all shrink-0 whitespace-nowrap ${
+              isFreshNewChatActive ? 'ring-2 ring-[#2563EB]/25' : ''
+            }`}
+          >
+            <SquarePen className="w-[16px] h-[16px] stroke-[2.1] shrink-0" />
+            <span>Chat</span>
           </button>
         </div>
       </div>

@@ -3,7 +3,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
-  AutomatedGatewayConfig,
   ManualAccountType,
   ManualPaymentConfig,
   McpConnectorType,
@@ -2638,9 +2637,6 @@ function seedInitialCatalog(): void {
       upsertSetting.run('manualPaymentEnabled', 'true', now);
       upsertSetting.run('manualBkashEnabled', 'true', now);
       upsertSetting.run('manualNagadEnabled', 'true', now);
-      upsertSetting.run('gatewayStripeEnabled', 'false', now);
-      upsertSetting.run('gatewaySslcommerzEnabled', 'false', now);
-      upsertSetting.run('gatewayBkashTokenizedEnabled', 'false', now);
       upsertSetting.run('bdFiveTierFourBrandPackagesV1', 'true', now);
     });
     fiveTierTx();
@@ -3328,32 +3324,6 @@ export function saveManualPaymentConfig(cfg: ManualPaymentConfig): ManualPayment
   return getManualPaymentConfig();
 }
 
-export function getAutomatedGatewayConfig(): AutomatedGatewayConfig {
-  const raw = getSystemSettings();
-  return {
-    stripe: raw.gatewayStripeEnabled === 'true',
-    sslcommerz: raw.gatewaySslcommerzEnabled === 'true',
-    bkash: raw.gatewayBkashTokenizedEnabled === 'true',
-  };
-}
-
-export function saveAutomatedGatewayConfig(
-  cfg: AutomatedGatewayConfig
-): AutomatedGatewayConfig {
-  const nowIso = new Date().toISOString();
-  const upsert = db.prepare(
-    'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
-  );
-  const tx = db.transaction(() => {
-    upsert.run('gatewayStripeEnabled', String(Boolean(cfg.stripe)), nowIso);
-    upsert.run('gatewaySslcommerzEnabled', String(Boolean(cfg.sslcommerz)), nowIso);
-    upsert.run('gatewayBkashTokenizedEnabled', String(Boolean(cfg.bkash)), nowIso);
-  });
-  tx();
-  markLocalAdminModified();
-  return getAutomatedGatewayConfig();
-}
-
 export async function hydratePaymentConfigFromFirestore(): Promise<boolean> {
   const current = getManualPaymentConfig();
   if (current.bkashNumber.trim() || current.nagadNumber.trim()) {
@@ -3424,18 +3394,6 @@ export async function hydratePaymentConfigFromFirestore(): Promise<boolean> {
       bdtRate,
       instructions: (f.instructions?.stringValue || current.instructions).trim().slice(0, 600),
     });
-
-    if (
-      typeof f.stripeEnabled?.booleanValue === 'boolean' ||
-      typeof f.sslcommerzEnabled?.booleanValue === 'boolean' ||
-      typeof f.bkashTokenizedEnabled?.booleanValue === 'boolean'
-    ) {
-      saveAutomatedGatewayConfig({
-        stripe: Boolean(f.stripeEnabled?.booleanValue),
-        sslcommerz: Boolean(f.sslcommerzEnabled?.booleanValue),
-        bkash: Boolean(f.bkashTokenizedEnabled?.booleanValue),
-      });
-    }
     return true;
   } catch {
     return false;

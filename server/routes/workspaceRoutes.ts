@@ -20,7 +20,6 @@ import {
   parseFriendlyProviderError,
   validateAttachmentLimits,
   validateStudioModelAvailability,
-  verifySslCommerzValidationPayload,
 } from '../../shared/billingLogic';
 import type {
   AIModelRecord,
@@ -39,8 +38,6 @@ import { executeUnifiedChatMediaGeneration } from '../unifiedMediaRouter';
 import {
   buildManualGatewaySessionKey,
   calculateManualBdtAmount,
-  filterVisibleAutomatedGateways,
-  isAutomatedGatewayEnabled,
   isManualMethodReady,
   parseManualPaymentMetadata,
   validateBdMobileNumber,
@@ -74,7 +71,6 @@ import { getClientIp } from '../adminSecurity';
 import {
   db,
   formatActiveSkillsSystemBlock,
-  getAutomatedGatewayConfig,
   getFileStudioConfig,
   getManualPaymentConfig,
   getMcpGlobalConfig,
@@ -200,17 +196,10 @@ import {
   stripInternalQuotaFields,
 } from '../../shared/quotaPolicy';
 import {
-  activateVerifiedSubscriptionPayment,
-  executeAndVerifyBkashPayment,
-  getPaymentGatewayStatuses,
-  initiateGatewayCheckout,
-} from '../paymentService';
-import {
   createRateLimiter,
   optionalAuth,
   parseCookieHeader,
   requireAuth,
-  verifyStripeWebhookSignature,
 } from '../security';
 import { parseBase64DataUrl, parseByteRangeHeader } from '../mediaUtils';
 import { extractDocumentTextFromBuffer } from '../fileExtractor';
@@ -4058,10 +4047,6 @@ workspaceRouter.get('/billing', requireAuth, (req, res) => {
   res.json({
     user,
     plans: planRows.map(mapPlanRow),
-    gateways: filterVisibleAutomatedGateways(
-      getPaymentGatewayStatuses(),
-      getAutomatedGatewayConfig()
-    ),
     manualPayment: getManualPaymentConfig(),
     promoCampaign: getPromoCampaignConfig(),
     subscription: activeSub
@@ -4264,10 +4249,10 @@ workspaceRouter.post(
 const checkoutSchema = z.object({
   planId: z.string().min(1),
   billingCycle: z.enum(['monthly', 'yearly']),
-  gateway: z.enum(['stripe', 'sslcommerz', 'bkash']),
+  gateway: z.string().optional(),
 });
 
-workspaceRouter.post('/payments/checkout', requireAuth, async (req, res) => {
+workspaceRouter.post('/payments/checkout', requireAuth, (req, res) => {
   const parsed = checkoutSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid checkout request.' });
@@ -4283,7 +4268,6 @@ workspaceRouter.post('/payments/checkout', requireAuth, async (req, res) => {
   }
   const plan = mapPlanRow(planRow);
 
-  // Downgrading to free plan ($0) does not require payment gateway
   const checkoutPricing = calculatePlanEffectivePricing(plan, getPromoCampaignConfig());
   const amountUsd =
     parsed.data.billingCycle === 'yearly'
@@ -4302,34 +4286,9 @@ workspaceRouter.post('/payments/checkout', requireAuth, async (req, res) => {
     return;
   }
 
-  const automatedCfg = getAutomatedGatewayConfig();
-  if (!isAutomatedGatewayEnabled(automatedCfg, parsed.data.gateway)) {
-    res.status(403).json({
-      error: 'This payment gateway is currently disabled by the administrator.',
-    });
-    return;
-  }
-
-  const result = await initiateGatewayCheckout({
-    userId: req.authUser!.id,
-    userEmail: req.authUser!.email,
-    userName: req.authUser!.name,
-    planId: plan.id,
-    planName: plan.name,
-    amountUsd,
-    billingCycle: parsed.data.billingCycle,
-    gateway: parsed.data.gateway,
+  res.status(400).json({
+    error: 'Automated payment gateways are disabled. Please submit your payment via Manual bKash or Nagad.',
   });
-
-  if (result.status === 'unconfigured_gateway') {
-    res.status(503).json(result);
-    return;
-  }
-  if (result.status === 'gateway_error') {
-    res.status(502).json(result);
-    return;
-  }
-  res.json(result);
 });
 
 workspaceRouter.post('/subscriptions/cancel', requireAuth, (req, res) => {
@@ -4349,176 +4308,6 @@ workspaceRouter.post('/subscriptions/cancel', requireAuth, (req, res) => {
   }
   res.json({ ok: true, user: loadUserProfile(req.authUser!.id) });
 });
-
-// Real Stripe Webhook Verification Endpoint (HMAC-SHA256 verified)
-workspaceRouter.post('/payments/webhook/stripe', (req, res) => {
-  const rawBody = (req as unknown as { rawBody?: Buffer }).rawBody;
-  const sig = req.headers['stripe-signature'] as string | undefined;
-  if (!rawBody || !verifyStripeWebhookSignature(rawBody, sig, process.env.STRIPE_WEBHOOK_SECRET)) {
-    res.status(400).json({ error: 'Invalid Stripe webhook signature.' });
-    return;
-  }
-  try {
-    const event = JSON.parse(rawBody.toString('utf8')) as {
-      type?: string;
-      data?: { object?: { metadata?: { paymentId?: string } } };
-    };
-    if (event.type === 'checkout.session.completed') {
-      const paymentId = event.data?.object?.metadata?.paymentId;
-      if (paymentId) {
-        activateVerifiedSubscriptionPayment(paymentId);
-      }
-    }
-    res.json({ received: true });
-  } catch {
-    res.status(400).json({ error: 'Malformed webhook payload.' });
-  }
-});
-
-// Real SSLCommerz IPN + Browser Redirect Validation Endpoint
-workspaceRouter.post('/payments/webhook/sslcommerz', async (req, res) => {
-  const isBrowserRedirect = req.query.redirect === '1';
-  const valId = typeof req.body?.val_id === 'string' ? req.body.val_id.trim() : '';
-  const tranId = typeof req.body?.tran_id === 'string' ? req.body.tran_id.trim() : '';
-
-  const respondFailure = (statusCode: number, errorMsg: string) => {
-    if (isBrowserRedirect) {
-      const qs = new URLSearchParams({
-        checkout: 'failed',
-        gateway: 'sslcommerz',
-        ...(tranId ? { payment_id: tranId } : {}),
-      });
-      res.redirect(303, `/?${qs.toString()}`);
-      return;
-    }
-    res.status(statusCode).json({ verified: false, error: errorMsg });
-  };
-
-  if (!valId || !tranId || !process.env.SSLCOMMERZ_STORE_ID || !process.env.SSLCOMMERZ_STORE_PASSWD) {
-    respondFailure(400, 'Missing SSLCommerz validation parameters or credentials.');
-    return;
-  }
-
-  const paymentRow = db
-    .prepare(
-      `SELECT id, amount_usd, currency, metadata_json, status
-       FROM payments
-       WHERE id = ? AND gateway = 'sslcommerz'`
-    )
-    .get(tranId) as
-    | { id: string; amount_usd: number; currency: string; metadata_json: string | null; status: string }
-    | undefined;
-
-  if (!paymentRow) {
-    respondFailure(404, 'Payment record not found.');
-    return;
-  }
-
-  let expectedAmountBdt = calculateManualBdtAmount(
-    Number(paymentRow.amount_usd),
-    getManualPaymentConfig().bdtRate
-  );
-  try {
-    const meta = JSON.parse(paymentRow.metadata_json || '{}') as { bdtAmount?: number };
-    if (typeof meta.bdtAmount === 'number' && meta.bdtAmount > 0) {
-      expectedAmountBdt = meta.bdtAmount;
-    }
-  } catch {
-    // Fallback to USD * 120 conversion
-  }
-
-  const isSandbox = process.env.SSLCOMMERZ_IS_SANDBOX !== 'false';
-  const baseUrl = isSandbox
-    ? 'https://sandbox.sslcommerz.com/validator/api/validationserverAPI.php'
-    : 'https://securepay.sslcommerz.com/validator/api/validationserverAPI.php';
-  const url = `${baseUrl}?val_id=${encodeURIComponent(valId)}&store_id=${encodeURIComponent(
-    process.env.SSLCOMMERZ_STORE_ID
-  )}&store_passwd=${encodeURIComponent(process.env.SSLCOMMERZ_STORE_PASSWD)}&format=json`;
-
-  try {
-    const verifyResp = await fetch(url, { signal: AbortSignal.timeout(15000) });
-    if (!verifyResp.ok) {
-      respondFailure(502, 'SSLCommerz validator returned an error.');
-      return;
-    }
-    const data = (await verifyResp.json()) as {
-      status?: string;
-      tran_id?: string;
-      amount?: string | number;
-      currency?: string;
-    };
-
-    const check = verifySslCommerzValidationPayload({
-      payload: data,
-      expectedTranId: tranId,
-      expectedAmountBdt,
-      expectedAmountUsd: Number(paymentRow.amount_usd),
-    });
-
-    if (!check.valid) {
-      respondFailure(400, check.reason || 'SSLCommerz verification failed.');
-      return;
-    }
-
-    activateVerifiedSubscriptionPayment(tranId);
-    if (isBrowserRedirect) {
-      const qs = new URLSearchParams({
-        checkout: 'success',
-        gateway: 'sslcommerz',
-        payment_id: tranId,
-      });
-      res.redirect(303, `/?${qs.toString()}`);
-      return;
-    }
-    res.json({ verified: true });
-  } catch {
-    respondFailure(502, 'Unable to reach SSLCommerz validator right now.');
-  }
-});
-
-// Real bKash Tokenized Checkout Callback Endpoint
-const handleBkashCallback = async (
-  req: import('express').Request,
-  res: import('express').Response
-) => {
-  const gatewayPaymentId = String(req.query.paymentID || req.body?.paymentID || '').trim();
-  const rawStatus = String(req.query.status || req.body?.status || '')
-    .trim()
-    .toLowerCase();
-
-  const redirectTo = (checkout: 'success' | 'canceled' | 'failed', paymentId?: string) => {
-    const qs = new URLSearchParams({
-      checkout,
-      gateway: 'bkash',
-      ...(paymentId ? { payment_id: paymentId } : {}),
-    });
-    res.redirect(303, `/?${qs.toString()}`);
-  };
-
-  if (rawStatus === 'cancel' || rawStatus === 'canceled') {
-    redirectTo('canceled');
-    return;
-  }
-
-  if (rawStatus !== 'success' || !gatewayPaymentId) {
-    redirectTo('failed');
-    return;
-  }
-
-  try {
-    const result = await executeAndVerifyBkashPayment(gatewayPaymentId);
-    if (!result.ok) {
-      redirectTo('failed', result.paymentId);
-      return;
-    }
-    redirectTo('success', result.paymentId);
-  } catch {
-    redirectTo('failed');
-  }
-};
-
-workspaceRouter.get('/payments/webhook/bkash', handleBkashCallback);
-workspaceRouter.post('/payments/webhook/bkash', handleBkashCallback);
 
 const previewBuildRateLimiter = createRateLimiter({
   windowMs: 60_000,

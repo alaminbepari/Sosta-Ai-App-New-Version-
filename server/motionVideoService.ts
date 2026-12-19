@@ -330,66 +330,6 @@ function buildDirectEnvMotionModels(stage: MotionPipelineStage): ResolvedMotionC
     });
   }
 
-  if (isProviderEnvConfigured('DEEPSEEK_API_KEY')) {
-    direct.push({
-      id: 'direct-deepseek-chat',
-      displayName: 'DeepSeek Chat',
-      modelKey: 'deepseek-chat',
-      providerSlug: 'deepseek',
-      baseUrl: 'https://api.deepseek.com/v1',
-      envKeyName: 'DEEPSEEK_API_KEY',
-      maxOutputTokens: 4096,
-    });
-  }
-
-  if (isProviderEnvConfigured('XAI_API_KEY')) {
-    direct.push({
-      id: 'direct-xai-grok',
-      displayName: 'Grok (xAI)',
-      modelKey: 'grok-3-mini',
-      providerSlug: 'xai',
-      baseUrl: 'https://api.x.ai/v1',
-      envKeyName: 'XAI_API_KEY',
-      maxOutputTokens: 4096,
-    });
-  }
-
-  if (isProviderEnvConfigured('GROQ_API_KEY')) {
-    direct.push({
-      id: 'direct-groq-llama',
-      displayName: 'Llama 3.3 70B (Groq)',
-      modelKey: 'llama-3.3-70b-versatile',
-      providerSlug: 'custom',
-      baseUrl: 'https://api.groq.com/openai/v1',
-      envKeyName: 'GROQ_API_KEY',
-      maxOutputTokens: 4096,
-    });
-  }
-
-  if (isProviderEnvConfigured('MISTRAL_API_KEY')) {
-    direct.push({
-      id: 'direct-mistral-small',
-      displayName: 'Mistral Small',
-      modelKey: 'mistral-small-latest',
-      providerSlug: 'custom',
-      baseUrl: 'https://api.mistral.ai/v1',
-      envKeyName: 'MISTRAL_API_KEY',
-      maxOutputTokens: 4096,
-    });
-  }
-
-  if (isProviderEnvConfigured('TOGETHER_API_KEY')) {
-    direct.push({
-      id: 'direct-together-llama',
-      displayName: 'Llama 3.3 70B (Together)',
-      modelKey: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
-      providerSlug: 'custom',
-      baseUrl: 'https://api.together.xyz/v1',
-      envKeyName: 'TOGETHER_API_KEY',
-      maxOutputTokens: 4096,
-    });
-  }
-
   return direct;
 }
 
@@ -451,8 +391,8 @@ function pickBestModelInGroup(
 
 /**
  * Resolves a provider-diverse, ranked, deduplicated list of configured AI models for a Motion Video
- * stage so ANY configured provider (FreeModel, OpenRouter, OpenAI, Anthropic, Gemini, DeepSeek,
- * xAI, Groq, Mistral, Together, or any custom OpenAI-compatible provider) works smoothly and
+ * stage so ANY configured provider (FreeModel, OpenRouter, OpenAI, Anthropic, Gemini,
+ * or any custom OpenAI-compatible provider) works smoothly and
  * automatically fails over to another provider if one fails.
  */
 export function resolveMotionModelCandidatesForStage(
@@ -544,9 +484,7 @@ export function resolveMotionModelCandidatesForStage(
     if (slug === 'anthropic') return stage === 'script' ? 4 : 3;
     if (slug === 'openai') return stage === 'script' ? 3 : 4;
     if (slug === 'google') return 5;
-    if (slug === 'deepseek') return 6;
-    if (slug === 'xai') return 7;
-    return 8; // custom & other third-party OpenAI-compatible providers
+    return 6; // custom & other third-party OpenAI-compatible providers
   };
   providerGroups.sort((a, b) => providerPriority(a[0].providerSlug) - providerPriority(b[0].providerSlug));
 
@@ -556,7 +494,7 @@ export function resolveMotionModelCandidatesForStage(
   }
 
   // Round 2: direct env-configured provider fallbacks (covers FreeModel, OpenRouter, OpenAI,
-  // Anthropic, Gemini, DeepSeek, xAI, Groq, Mistral, Together even when not seeded in ai_models)
+  // Anthropic, Gemini even when not seeded in ai_models)
   const directEnvModels = buildDirectEnvMotionModels(stage);
   const directByProvider = new Map<string, ResolvedMotionClaudeModel[]>();
   for (const m of directEnvModels) {
@@ -572,11 +510,27 @@ export function resolveMotionModelCandidatesForStage(
   // Round 3: secondary backup models from DB providers & direct env fallbacks
   for (const group of providerGroups) {
     const isFreeModelGroup = group[0]?.providerSlug === 'freemodel';
-    const secondary = group.find(
-      (m) =>
-        (!isFreeModelGroup || !FREEMODEL_AUTO_SKIP_RE.test(m.modelKey)) &&
-        !seen.has(`${m.providerSlug}:${m.baseUrl.toLowerCase()}:${m.modelKey.toLowerCase()}`)
-    );
+    let secondary: ResolvedMotionClaudeModel | undefined;
+    if (isFreeModelGroup) {
+      for (const preferredKey of FREEMODEL_FREE_TIER_ORDER) {
+        const candidate = group.find(
+          (m) =>
+            m.modelKey.toLowerCase() === preferredKey &&
+            !seen.has(`${m.providerSlug}:${m.baseUrl.toLowerCase()}:${m.modelKey.toLowerCase()}`)
+        );
+        if (candidate) {
+          secondary = candidate;
+          break;
+        }
+      }
+    }
+    if (!secondary) {
+      secondary = group.find(
+        (m) =>
+          (!isFreeModelGroup || !FREEMODEL_AUTO_SKIP_RE.test(m.modelKey)) &&
+          !seen.has(`${m.providerSlug}:${m.baseUrl.toLowerCase()}:${m.modelKey.toLowerCase()}`)
+      );
+    }
     addCandidate(secondary);
   }
   for (const m of directEnvModels) {

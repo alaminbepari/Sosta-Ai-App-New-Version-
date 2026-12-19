@@ -1,5 +1,4 @@
 import type {
-  AutomatedGatewayConfig,
   ManualPaymentConfig,
   McpConnectorType,
   McpGlobalConfig,
@@ -239,7 +238,6 @@ export interface AdminCloudSnapshot {
   catalog: CloudCatalogPayload;
   payments: {
     manualPayment: ManualPaymentConfig;
-    automatedGateways: AutomatedGatewayConfig;
   };
   security: CloudAdminSecurityPayload;
   mcpServers: CloudMcpServerBackupItem[];
@@ -254,7 +252,6 @@ export interface CloudRestorePayload {
   catalog?: Partial<CloudCatalogPayload> | null;
   payments?: {
     manualPayment?: Partial<ManualPaymentConfig> | null;
-    automatedGateways?: Partial<AutomatedGatewayConfig> | null;
   } | null;
   security?: Partial<CloudAdminSecurityPayload> | null;
   mcpServers?: CloudMcpServerBackupItem[] | null;

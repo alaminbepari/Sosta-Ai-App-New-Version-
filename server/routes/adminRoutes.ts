@@ -3,7 +3,6 @@ import { Router, type RequestHandler } from 'express';
 import { z } from 'zod';
 import {
   db,
-  getAutomatedGatewayConfig,
   getFileStudioConfig,
   getManualPaymentConfig,
   getMcpGlobalConfig,
@@ -19,7 +18,6 @@ import {
   mapMcpServerRow,
   markLocalAdminModified,
   recordDeletedUserEmail,
-  saveAutomatedGatewayConfig,
   saveFileStudioConfig,
   saveManualPaymentConfig,
   saveMcpGlobalConfig,
@@ -92,10 +90,7 @@ import {
 } from '../providerModelHub';
 import { isProviderEnvConfigured } from '../aiRouter';
 import { adjustCreditsAtomic } from '../creditService';
-import {
-  activateVerifiedSubscriptionPayment,
-  getPaymentGatewayStatuses,
-} from '../paymentService';
+import { activateVerifiedSubscriptionPayment } from '../paymentService';
 import { requireAdmin, revokeUserSessions } from '../security';
 import {
   buildTotpUri,
@@ -1925,16 +1920,8 @@ adminRouter.get('/financials', (_req, res) => {
     )
     .all() as Array<Record<string, unknown>>;
 
-  const automatedGatewayConfig = getAutomatedGatewayConfig();
-  const automatedGateways = getPaymentGatewayStatuses().map((gw) => ({
-    ...gw,
-    enabled: automatedGatewayConfig[gw.gateway],
-  }));
-
   res.json({
     manualPayment: getManualPaymentConfig(),
-    automatedGatewayConfig,
-    automatedGateways,
     payments: payments.map((p) => ({
       id: String(p.id),
       userId: String(p.user_id),
@@ -2042,45 +2029,6 @@ const handleUpdateManualPaymentConfig: RequestHandler = (req, res) => {
 
 adminRouter.patch('/manual-payment-config', handleUpdateManualPaymentConfig);
 adminRouter.post('/manual-payment-config', handleUpdateManualPaymentConfig);
-
-const automatedGatewayConfigSchema = z.object({
-  stripe: z.boolean(),
-  sslcommerz: z.boolean(),
-  bkash: z.boolean(),
-});
-
-const handleUpdateAutomatedGatewayConfig: RequestHandler = (req, res) => {
-  const parsed = automatedGatewayConfigSchema.safeParse(req.body ?? {});
-  if (!parsed.success) {
-    res.status(400).json({
-      error: parsed.error.issues[0]?.message || 'Invalid gateway visibility settings.',
-    });
-    return;
-  }
-
-  const saved = saveAutomatedGatewayConfig(parsed.data);
-  const automatedGateways = getPaymentGatewayStatuses().map((gw) => ({
-    ...gw,
-    enabled: saved[gw.gateway],
-  }));
-
-  logAdminActivity({
-    adminUserId: req.authUser!.id,
-    action: 'update_automated_gateway_config',
-    targetType: 'system_settings',
-    targetId: 'automated_gateways',
-    details: { ...saved },
-  });
-
-  res.json({
-    ok: true,
-    automatedGatewayConfig: saved,
-    automatedGateways,
-  });
-};
-
-adminRouter.patch('/gateway-config', handleUpdateAutomatedGatewayConfig);
-adminRouter.post('/gateway-config', handleUpdateAutomatedGatewayConfig);
 
 adminRouter.patch('/payments/:id', (req, res) => {
   const status = req.body?.status;

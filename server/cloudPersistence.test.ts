@@ -135,11 +135,6 @@ describe('Cloud Persistence Snapshot & Restore', () => {
               bdtRate: 125,
               instructions: 'Send money and verify.',
             },
-            automatedGateways: {
-              stripe: true,
-              sslcommerz: false,
-              bkash: true,
-            },
           },
           security: {
             adminPortalPath: '/vault-portal-99',
@@ -208,7 +203,6 @@ describe('Cloud Persistence Snapshot & Restore', () => {
       assert.equal(exported.settings.fileStudioConfig?.fileCreditCost, 3);
       assert.equal(exported.payments.manualPayment.bkashNumber, '01711223344');
       assert.equal(exported.payments.manualPayment.bdtRate, 125);
-      assert.equal(exported.payments.automatedGateways.stripe, true);
       assert.equal(exported.security.adminPortalPath, '/vault-portal-99');
       assert.equal(exported.security.adminGoogleOnly, true);
       assert.ok(exported.catalog.models.some((m) => m.id === 'mdl-cloud-test'));

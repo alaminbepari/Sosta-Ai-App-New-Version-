@@ -7,7 +7,7 @@ export type UserRole = 'user' | 'admin';
 export type UserStatus = 'active' | 'suspended';
 export type WorkspaceMode = 'chat' | 'writing' | 'coding' | 'file';
 export type BillingCycle = 'monthly' | 'yearly';
-export type PaymentGateway = 'stripe' | 'sslcommerz' | 'bkash' | 'manual';
+export type PaymentGateway = 'manual' | (string & {});
 export type ManualPaymentMethod = 'bkash' | 'nagad';
 export type ManualAccountType = 'personal' | 'merchant' | 'agent';
 export type ModelCapability = 'chat' | 'writing' | 'coding' | 'vision' | 'image' | 'video' | 'reasoning';
@@ -19,12 +19,6 @@ export type ProviderSlug =
   | 'freemodel'
   | 'openai'
   | 'anthropic'
-  | 'deepseek'
-  | 'xai'
-  | 'mistral'
-  | 'groq'
-  | 'together'
-  | 'perplexity'
   | (string & {});
 
 export interface UserProfile {
@@ -352,22 +346,6 @@ export interface AdminActivityLogRecord {
   targetId: string;
   details: Record<string, unknown>;
   createdAt: string;
-}
-
-export interface AutomatedGatewayConfig {
-  stripe: boolean;
-  sslcommerz: boolean;
-  bkash: boolean;
-}
-
-export interface GatewayStatusInfo {
-  gateway: 'stripe' | 'sslcommerz' | 'bkash';
-  label: string;
-  region: string;
-  currencies: string[];
-  configured: boolean;
-  enabled?: boolean;
-  requiredEnvVars: string[];
 }
 
 export interface MediaGalleryItem {
