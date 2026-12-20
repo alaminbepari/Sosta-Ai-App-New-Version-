@@ -24,7 +24,9 @@ import type {
 } from '../../../shared/facetalk';
 import { useAppVoiceEngine } from '../../hooks/useAppVoiceEngine';
 import { api } from '../../lib/api';
+import { mixMotionAudioTracksToWavUrl } from '../../lib/motionAudioMixer';
 import { exportMotionVideoToFile } from '../../lib/videoExporter';
+import { notifyUser } from '../NotificationCenter';
 import { FacetalkComposition } from '../remotion/FacetalkComposition';
 
 export interface RemotionVideoCardProps {
@@ -188,17 +190,37 @@ export const RemotionVideoCard: React.FC<RemotionVideoCardProps> = ({
     if (exporting) return;
     setExporting(true);
     setExportProgress(0);
-    setExportNote('Rendering Remotion frames to MP4...');
+    setExportNote('Mixing audio & rendering Remotion frames to MP4...');
+    let revokeMixedAudio: (() => void) | null = null;
     try {
       playerRef.current?.pause();
       const exportFps = 60;
+      const totalDur = Math.max(2, plan.durationInSeconds || 8);
+      let exportAudioUrl = muted ? undefined : audioUrl;
+      if (!muted) {
+        try {
+          const mixed = await mixMotionAudioTracksToWavUrl({
+            durationSec: totalDur,
+            voiceoverAudioUrl: audioUrl,
+            bgmMood: plan.bgmMood || 'tech-pulse',
+            sfxEvents: (plan.scenes || []).map((s, idx) => ({
+              timeSec: s.startSec,
+              cue: idx === 0 ? 'impact' : 'whoosh',
+            })),
+          });
+          exportAudioUrl = mixed.audioUrl;
+          revokeMixedAudio = mixed.revoke;
+        } catch {
+          // Fall back to raw voiceover audioUrl
+        }
+      }
       const res = await exportMotionVideoToFile({
         title: plan.title || 'remotion-motion-video',
         width: dims.width,
         height: dims.height,
         fps: exportFps,
-        durationInSeconds: Math.max(2, plan.durationInSeconds || 8),
-        audioUrl,
+        durationInSeconds: totalDur,
+        audioUrl: exportAudioUrl,
         getTargetElement: () => playerStageRef.current,
         onSeek: (timeSec) => {
           const targetFrame = Math.min(
@@ -212,9 +234,15 @@ export const RemotionVideoCard: React.FC<RemotionVideoCardProps> = ({
         },
       });
       setExportNote(`Exported ${res.extension.toUpperCase()} (${res.filename})!`);
+      notifyUser({
+        title: 'Remotion Video Exported',
+        message: `${res.filename} exported with synced voiceover, BGM & SFX.`,
+        type: 'success',
+      });
     } catch (err) {
       setExportNote(err instanceof Error ? err.message : 'MP4 export failed.');
     } finally {
+      revokeMixedAudio?.();
       setExporting(false);
       setExportProgress(0);
     }

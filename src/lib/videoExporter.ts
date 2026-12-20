@@ -290,7 +290,6 @@ export async function exportMotionVideoToFile(
 
   const fps = Math.max(12, Math.min(60, options.fps || 60));
   const duration = Math.max(2, options.durationInSeconds);
-  const totalFrames = Math.max(2, Math.round(duration * fps));
 
   const canvas = document.createElement('canvas');
   canvas.width = options.width;
@@ -346,25 +345,36 @@ export async function exportMotionVideoToFile(
     };
   });
 
-  recorder.start(250);
   if (audioSource && audioCtx) {
     if (audioCtx.state === 'suspended') {
       await audioCtx.resume();
     }
+  }
+
+  recorder.start(250);
+  const exportStartMs = performance.now();
+  if (audioSource) {
     audioSource.start(0);
   }
 
-  const frameDelayMs = Math.round(1000 / fps);
+  const minFrameStepMs = Math.max(16, Math.round(1000 / Math.min(30, fps)));
   try {
-    for (let f = 0; f < totalFrames; f++) {
-      const t = (f / totalFrames) * duration;
-      await options.onSeek(t, f);
-      await new Promise((r) => setTimeout(r, Math.max(8, Math.floor(frameDelayMs * 0.7))));
+    let frameIndex = 0;
+    while (true) {
+      const elapsedSec = (performance.now() - exportStartMs) / 1000;
+      if (elapsedSec >= duration) break;
+
+      await options.onSeek(elapsedSec, frameIndex++);
       const target = options.getTargetElement();
       if (target) {
         await rasterizeElementToCanvas(target, ctx, options.width, options.height);
       }
-      options.onProgress?.(Math.min(90, Math.round(((f + 1) / totalFrames) * 90)));
+      options.onProgress?.(Math.min(92, Math.round((elapsedSec / duration) * 92)));
+
+      const afterRenderMs = performance.now() - exportStartMs;
+      const targetNextMs = frameIndex * minFrameStepMs;
+      const waitMs = Math.max(4, Math.min(32, targetNextMs - afterRenderMs));
+      await new Promise((r) => setTimeout(r, waitMs));
     }
   } finally {
     try {

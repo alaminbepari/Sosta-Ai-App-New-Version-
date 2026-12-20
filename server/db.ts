@@ -60,6 +60,7 @@ fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 export const db = new Database(dbPath);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
+db.pragma('busy_timeout = 5000');
 
 export function initDatabase(): void {
   db.exec(`
@@ -417,6 +418,95 @@ export function initDatabase(): void {
       updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_user_skills_user ON user_skills(user_id, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS user_memories (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      content TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'general',
+      source_conversation_id TEXT,
+      is_pinned INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_memories_user ON user_memories(user_id, is_pinned DESC, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS user_custom_instructions (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      about_user TEXT NOT NULL DEFAULT '',
+      response_style TEXT NOT NULL DEFAULT '',
+      auto_memory_enabled INTEGER NOT NULL DEFAULT 1,
+      auto_compaction_enabled INTEGER NOT NULL DEFAULT 1,
+      prompt_caching_enabled INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS project_knowledge_docs (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      file_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL DEFAULT 'text/plain',
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      chunk_count INTEGER NOT NULL DEFAULT 0,
+      summary TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_project_knowledge_docs_proj ON project_knowledge_docs(project_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS project_knowledge_chunks (
+      id TEXT PRIMARY KEY,
+      doc_id TEXT NOT NULL REFERENCES project_knowledge_docs(id) ON DELETE CASCADE,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      chunk_index INTEGER NOT NULL,
+      content TEXT NOT NULL,
+      token_estimate INTEGER NOT NULL DEFAULT 0,
+      keywords_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_project_knowledge_chunks_proj ON project_knowledge_chunks(project_id, chunk_index ASC);
+
+    CREATE TABLE IF NOT EXISTS deep_research_runs (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      conversation_id TEXT,
+      query TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'completed',
+      plan_json TEXT NOT NULL DEFAULT '[]',
+      sources_json TEXT NOT NULL DEFAULT '[]',
+      report_markdown TEXT NOT NULL DEFAULT '',
+      model_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_deep_research_runs_user ON deep_research_runs(user_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS code_execution_logs (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      conversation_id TEXT,
+      language TEXT NOT NULL,
+      code TEXT NOT NULL,
+      stdout TEXT NOT NULL DEFAULT '',
+      stderr TEXT NOT NULL DEFAULT '',
+      exit_code INTEGER NOT NULL DEFAULT 0,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      artifacts_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_code_execution_logs_user ON code_execution_logs(user_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS shared_conversations (
+      token TEXT PRIMARY KEY,
+      conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      messages_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_shared_conversations_conv ON shared_conversations(conversation_id, created_at DESC);
   `);
 
   // Safe migrations for pre-existing databases
@@ -427,6 +517,16 @@ export function initDatabase(): void {
   }
   if (!colNames.has('project_id')) {
     db.exec('ALTER TABLE conversations ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE SET NULL;');
+  }
+
+  const chunkCols = db.prepare('PRAGMA table_info(project_knowledge_chunks)').all() as Array<{ name: string }>;
+  if (!chunkCols.some((c) => c.name === 'embedding_json')) {
+    db.exec("ALTER TABLE project_knowledge_chunks ADD COLUMN embedding_json TEXT NOT NULL DEFAULT '[]';");
+  }
+
+  const msgBranchCols = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>;
+  if (!msgBranchCols.some((c) => c.name === 'branch_group_id')) {
+    db.exec('ALTER TABLE messages ADD COLUMN branch_group_id TEXT;');
   }
 
   const planCols = db.prepare('PRAGMA table_info(subscription_plans)').all() as Array<{ name: string }>;
@@ -692,6 +792,56 @@ function seedInitialCatalog(): void {
       for (const p of providers) insertProvider.run(...p);
     });
     tx();
+  }
+
+  // Ensure Groq provider & starter models exist idempotently (merge-safe for existing DBs)
+  const groqActive = isProviderEnvConfigured('GROQ_API_KEY') ? 1 : 0;
+  db.prepare(`
+    INSERT OR IGNORE INTO ai_providers (
+      id, slug, name, base_url, env_key_name, is_active, timeout_ms, max_retries, rate_limit_rpm, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run('prov-groq', 'groq', 'Groq (Ultra-Fast)', 'https://api.groq.com/openai/v1', 'GROQ_API_KEY', groqActive, 45000, 2, 120, now);
+
+  const groqModelCount = (db.prepare("SELECT COUNT(*) as c FROM ai_models WHERE provider_id = 'prov-groq'").get() as { c: number }).c;
+  if (groqModelCount === 0) {
+    const insertGroqModel = db.prepare(`
+      INSERT OR IGNORE INTO ai_models (
+        id, provider_id, model_key, display_name, description, capabilities_json,
+        credit_cost_base, credit_cost_per_1k_tokens, provider_input_cost_per_1m,
+        provider_output_cost_per_1m, max_input_tokens, max_output_tokens,
+        min_plan_tier, is_active, assigned_family_id, created_at, updated_at
+      ) VALUES (?, 'prov-groq', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'groq', ?, ?)
+    `);
+    const groqModels: Array<[string, string, string, string, string, number, number, number, number, number, number, number, number, string, string]> = [
+      [
+        'mdl-groq-llama-3-3-70b',
+        'llama-3.3-70b-versatile',
+        'Llama 3.3 70B (Groq)',
+        'Ultra-fast 70B inference on Groq LPU for instant chat, coding, and reasoning.',
+        JSON.stringify(['chat', 'writing', 'coding']),
+        1, 0.25, 0.59, 0.79, 131072, 32768, 0, groqActive, now, now,
+      ],
+      [
+        'mdl-groq-deepseek-r1-70b',
+        'deepseek-r1-distill-llama-70b',
+        'DeepSeek R1 70B (Groq)',
+        'High-speed step-by-step reasoning model accelerated by Groq LPU.',
+        JSON.stringify(['chat', 'coding', 'reasoning']),
+        1, 0.35, 0.75, 0.99, 131072, 16384, 0, groqActive, now, now,
+      ],
+      [
+        'mdl-groq-llama-4-scout',
+        'meta-llama/llama-4-scout-17b-16e-instruct',
+        'Llama 4 Scout (Groq)',
+        'Next-gen multimodal Llama 4 Scout running at ultra-low latency on Groq.',
+        JSON.stringify(['chat', 'writing', 'coding', 'vision']),
+        1, 0.2, 0.11, 0.34, 131072, 8192, 0, groqActive, now, now,
+      ],
+    ];
+    const txGroq = db.transaction(() => {
+      for (const gm of groqModels) insertGroqModel.run(...gm);
+    });
+    txGroq();
   }
 
   // 3. Seed AI Models

@@ -18,6 +18,8 @@ import {
   Brain,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Clapperboard,
   Code2,
   Copy,
@@ -36,6 +38,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Paperclip,
+  Share2,
   PenTool,
   Pencil,
   Plus,
@@ -105,12 +108,13 @@ import {
   type ProviderFamilyVisibilityMap,
 } from '../lib/providerFamilyUtils';
 import { lazyWithRetry } from '../lib/lazyWithRetry';
+import { SmoothStreamBuffer } from '../lib/smoothStreamBuffer';
 import { ChatMessageRow } from './ChatMessageRow';
 import { InlineDictationBar } from './InlineDictationBar';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { ModelSelectorDropdown } from './ModelSelectorDropdown';
 import { McpToolsPopover } from './McpToolsPopover';
-import { SkillsPopover } from './SkillsPopover';
+import { NotificationBell, notifyUser } from './NotificationCenter';
 import { SkillsManagerModal } from './SkillsManagerModal';
 import { CodingAgentModeDropdown } from './CodingAgentModeDropdown';
 import { ProviderBrandLogo } from './ProviderBrandLogo';
@@ -131,6 +135,9 @@ import type { UserQuotaStatus } from '../../shared/quotaPolicy';
 
 const CodingArtifactCanvas = lazyWithRetry(() =>
   import('./CodingArtifactCanvas').then((m) => ({ default: m.CodingArtifactCanvas }))
+);
+const WritingDocumentCanvas = lazyWithRetry(() =>
+  import('./WritingDocumentCanvas').then((m) => ({ default: m.WritingDocumentCanvas }))
 );
 const VoiceChatOverlay = lazyWithRetry(() =>
   import('./VoiceChatOverlay').then((m) => ({ default: m.VoiceChatOverlay }))
@@ -676,6 +683,73 @@ export function ChatInterface({
   const prevMsgCountRef = useRef(messages.length);
   const streamPendingTextRef = useRef<string | null>(null);
   const streamRafRef = useRef<number | null>(null);
+  const smoothStreamRef = useRef(new SmoothStreamBuffer());
+
+  const [branchState, setBranchState] = useState<{
+    versions: ChatMessage[];
+    activeIdx: number;
+  } | null>(null);
+  const [writingCanvas, setWritingCanvas] = useState<{ title: string; content: string } | null>(null);
+  const [shareCopied, setShareCopied] = useState(false);
+
+  const handleShareConversation = useCallback(async () => {
+    if (!conversation?.id) return;
+    try {
+      const res = await fetch(`/api/conversations/${encodeURIComponent(conversation.id)}/share`, {
+        method: 'POST',
+        credentials: 'include',
+      });
+      const d = (await res.json()) as { shareUrl?: string };
+      if (res.ok && d.shareUrl) {
+        const fullUrl = `${window.location.origin}${d.shareUrl}`;
+        await navigator.clipboard.writeText(fullUrl).catch(() => {});
+        setShareCopied(true);
+        notifyUser({
+          title: 'Share link copied',
+          message: 'Anyone with the link can view this conversation.',
+          type: 'success',
+        });
+        setTimeout(() => setShareCopied(false), 2200);
+      }
+    } catch {
+      // Non-fatal
+    }
+  }, [conversation?.id]);
+
+  const slashCommands = useMemo(
+    () => [
+      { cmd: '/research', label: 'Deep Research', prefix: 'Do deep research on: ' },
+      { cmd: '/python', label: 'Run Python Sandbox', prefix: 'Calculate using Python: ' },
+      { cmd: '/compare', label: 'Compare Models', prefix: 'Compare models on: ' },
+      { cmd: '/summarize', label: 'Summarize', prefix: 'Summarize clearly in bullet points: ' },
+      { cmd: '/bangla', label: 'Bangla Translate', prefix: 'Translate and explain in natural Bengali: ' },
+      { cmd: '/fix', label: 'Debug & Fix Code', prefix: 'Review, debug, and fix this code: ' },
+    ],
+    []
+  );
+  const matchingSlashCommands = useMemo(() => {
+    const trimmed = input.trim();
+    if (!trimmed.startsWith('/') || trimmed.includes(' ') || trimmed.includes('\n')) return [];
+    const q = trimmed.toLowerCase();
+    return slashCommands.filter((c) => c.cmd.startsWith(q));
+  }, [input, slashCommands]);
+
+  const handleExportMarkdown = useCallback(() => {
+    if (messages.length === 0) return;
+    const title = conversation?.title || 'SostaAI Chat';
+    const md = [
+      `# ${title}`,
+      '',
+      ...messages.map((m) => `### ${m.role === 'user' ? 'User' : 'Assistant'}\n\n${m.content}\n`),
+    ].join('\n');
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48) || 'chat'}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [messages, conversation?.title]);
 
   const cancelStreamTextFlush = useCallback(() => {
     if (streamRafRef.current !== null) {
@@ -683,18 +757,45 @@ export function ChatInterface({
       streamRafRef.current = null;
     }
     streamPendingTextRef.current = null;
+    smoothStreamRef.current.reset();
   }, []);
 
   const scheduleStreamTextFlush = useCallback((nextText: string) => {
     streamPendingTextRef.current = nextText;
+    const buf = smoothStreamRef.current;
+    const currentTarget = buf.getFullTarget();
+    if (!nextText.startsWith(currentTarget)) {
+      buf.reset();
+      buf.push(nextText);
+    } else if (nextText.length > currentTarget.length) {
+      buf.push(nextText.slice(currentTarget.length));
+    }
+
     if (streamRafRef.current !== null) return;
-    streamRafRef.current = requestAnimationFrame(() => {
-      streamRafRef.current = null;
-      if (streamPendingTextRef.current !== null) {
-        setStreamingText(streamPendingTextRef.current);
+    const tick = () => {
+      const nextDisplay = buf.step();
+      setStreamingText(nextDisplay);
+      if (buf.hasPending()) {
+        streamRafRef.current = requestAnimationFrame(tick);
+      } else {
+        streamRafRef.current = null;
       }
-    });
+    };
+    streamRafRef.current = requestAnimationFrame(tick);
   }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape' && isStreaming) {
+        abortRef.current?.abort();
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'o') {
+        e.preventDefault();
+        onNewChat?.();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isStreaming, onNewChat]);
 
   useEffect(() => () => cancelStreamTextFlush(), [cancelStreamTextFlush]);
 
@@ -1397,6 +1498,16 @@ export function ChatInterface({
       }));
 
     if (opts.regenerate) {
+      const lastMsg = messages[messages.length - 1];
+      if (lastMsg && lastMsg.role === 'assistant') {
+        setBranchState((prev) => {
+          const existing = prev?.versions ?? [lastMsg];
+          const deduped = existing.some((v) => v.id === lastMsg.id)
+            ? existing
+            : [...existing, lastMsg];
+          return { versions: deduped, activeIdx: deduped.length - 1 };
+        });
+      }
       onMessagesChange((prev) => {
         const lastIdx = prev.length - 1;
         if (lastIdx >= 0 && prev[lastIdx].role === 'assistant') {
@@ -1405,6 +1516,7 @@ export function ChatInterface({
         return prev;
       });
     } else {
+      setBranchState(null);
       onMessagesChange((prev) => [
         ...prev,
         {
@@ -1775,25 +1887,30 @@ export function ChatInterface({
                 : collectedGrounding.length > 0
                   ? collectedGrounding
                   : undefined;
-            onMessagesChange((prev) => [
-              ...prev,
-              {
-                id: summary.assistantMessageId,
-                conversationId: summary.conversationId,
-                role: 'assistant',
-                content: accumulated,
-                modelId: activeModel.id,
-                attachments: [],
-                inputTokens: summary.inputTokens,
-                outputTokens: summary.outputTokens,
-                creditsCharged: summary.creditsUsed,
-                agentSteps: finalSteps,
-                generatedMedia: finalMedia,
-                reasoningText: finalReasoning,
-                groundingSources: finalGrounding,
-                createdAt: new Date().toISOString(),
-              },
-            ]);
+            const newAssistantMsg: ChatMessage = {
+              id: summary.assistantMessageId,
+              conversationId: summary.conversationId,
+              role: 'assistant',
+              content: accumulated,
+              modelId: activeModel.id,
+              attachments: [],
+              inputTokens: summary.inputTokens,
+              outputTokens: summary.outputTokens,
+              creditsCharged: summary.creditsUsed,
+              agentSteps: finalSteps,
+              generatedMedia: finalMedia,
+              reasoningText: finalReasoning,
+              groundingSources: finalGrounding,
+              createdAt: new Date().toISOString(),
+            };
+            onMessagesChange((prev) => [...prev, newAssistantMsg]);
+            if (opts.regenerate) {
+              setBranchState((prev) => {
+                if (!prev) return null;
+                const nextVersions = [...prev.versions, newAssistantMsg];
+                return { versions: nextVersions, activeIdx: nextVersions.length - 1 };
+              });
+            }
             setStreamingText('');
             setStreamingMedia([]);
             setStreamingReasoning('');
@@ -2134,7 +2251,27 @@ export function ChatInterface({
             voiceServerAvailable={voiceServerAvailable}
           />
         ) : (
-          <div className="flex flex-col gap-1.5">
+          <div className="relative flex flex-col gap-1.5">
+            {matchingSlashCommands.length > 0 && (
+              <div className="absolute bottom-full left-0 mb-2 w-72 rounded-xl border border-[#E5E5E5] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] shadow-xl p-1 z-40">
+                {matchingSlashCommands.map((item) => (
+                  <button
+                    key={item.cmd}
+                    type="button"
+                    onClick={() => {
+                      setInput(item.prefix);
+                      textareaRef.current?.focus();
+                    }}
+                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left text-xs hover:bg-[#F3F4F6] dark:hover:bg-[#333333]"
+                  >
+                    <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                      {item.cmd}
+                    </span>
+                    <span className="text-[#6B7280] dark:text-[#9CA3AF]">{item.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
             <label htmlFor="chat-composer" className="sr-only">
               {activePlaceholder}
             </label>
@@ -2298,34 +2435,6 @@ export function ChatInterface({
                   />
                 )}
 
-                {/* User Custom Skills Selector (ChatGPT / Gemini / Claude compatible) */}
-                {!isGuest && (
-                  <SkillsPopover
-                    skills={userSkills}
-                    loading={skillsLoading}
-                    selectedSkillIds={selectedSkillIds}
-                    onToggleSkill={handleToggleSkill}
-                    onOpenCreate={() => {
-                      setEditingSkill(null);
-                      setSkillsModalMode('create');
-                      setSkillsModalOpen(true);
-                    }}
-                    onOpenImport={() => {
-                      setEditingSkill(null);
-                      setSkillsModalMode('import');
-                      setSkillsModalOpen(true);
-                    }}
-                    onEditSkill={(skill) => {
-                      setEditingSkill(skill);
-                      setSkillsModalMode('edit');
-                      setSkillsModalOpen(true);
-                    }}
-                    onDeleteSkill={handleDeleteSkill}
-                    onManageAll={() => onNavigateSection?.('connectors')}
-                    disabled={isStreaming}
-                  />
-                )}
-
                 {/* Compact Trio Agent / Single AI Dropdown beside Connector (Code Studio only) */}
                 {mode === 'coding' && (
                   <CodingAgentModeDropdown
@@ -2371,26 +2480,19 @@ export function ChatInterface({
                     }`}
                   >
                     <Brain className="w-3.5 h-3.5 shrink-0" />
-                    <span className="sm:hidden text-[11px]">
+                    <span className="text-[11px] font-medium">
                       {reasoningEffort === 'off'
-                        ? 'Off'
-                        : reasoningEffort === 'xhigh'
-                          ? 'Max'
-                          : reasoningEffort === 'high'
-                            ? 'High'
-                            : 'Med'}
-                    </span>
-                    <span className="hidden sm:inline">
-                      {reasoningEffort === 'off'
-                        ? 'Think: Off'
-                        : reasoningEffort === 'xhigh'
-                          ? 'Think: Max'
-                          : reasoningEffort === 'high'
-                            ? 'Think: High'
-                            : 'Think: Medium'}
+                        ? 'Auto'
+                        : reasoningEffort === 'low'
+                          ? 'Fast'
+                          : reasoningEffort === 'xhigh'
+                            ? 'Max'
+                            : reasoningEffort === 'high'
+                              ? 'High'
+                              : 'Med'}
                     </span>
                     <ChevronDown
-                      className={`w-3 h-3 opacity-70 transition-transform duration-150 ${
+                      className={`w-3 h-3 opacity-60 transition-transform duration-150 ${
                         thinkingMenuOpen ? 'rotate-180' : ''
                       }`}
                     />
@@ -2406,72 +2508,73 @@ export function ChatInterface({
                         initial="initial"
                         animate="animate"
                         exit="exit"
-                        className="absolute bottom-full left-0 mb-2.5 w-60 rounded-2xl border border-[#E5E5E5] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] shadow-[0_12px_36px_rgba(0,0,0,0.16)] p-1.5 z-40 origin-bottom-left"
+                        className="absolute bottom-full left-0 mb-2 w-64 rounded-2xl border border-[#E5E5E5] dark:border-[#3A3A3A] bg-white dark:bg-[#232323] shadow-[0_12px_32px_rgba(0,0,0,0.22)] p-2.5 z-40 origin-bottom-left space-y-2"
                       >
-                        <button
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={reasoningEffort === 'off'}
-                          onClick={() => {
-                            setReasoningEffort('off');
-                            saveThinkingPreference('off');
-                            setThinkingMenuOpen(false);
-                          }}
-                          className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl text-left transition-colors ${
-                            reasoningEffort === 'off'
-                              ? 'bg-[#F3F4F6] dark:bg-[#333333] text-[#0D0D0D] dark:text-[#ECECEC]'
-                              : 'text-[#3F3F46] dark:text-[#D4D4D8] hover:bg-[#F5F5F5] dark:hover:bg-[#303030]'
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <div className="text-[13px] font-medium flex items-center gap-1.5">
-                              <span>Off (Smart Auto)</span>
-                            </div>
-                            <p className="text-[11px] text-[#71717A] dark:text-[#9CA3AF] leading-snug">
-                              Fast by default; auto-thinks on complex tasks
-                            </p>
-                          </div>
-                          {reasoningEffort === 'off' && (
-                            <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                          )}
-                        </button>
-
-                        <div className="my-1 border-t border-[#EBEBEB] dark:border-[#383838]" />
-                        <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#8E8E93]">
-                          Thinking Level
+                        <div className="flex items-center justify-between px-0.5">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-[#8E8E93]">
+                            Thinking Mode
+                          </span>
+                          <span
+                            className={`text-[10px] font-medium px-1.5 py-0.5 rounded-md ${
+                              reasoningEffort === 'off'
+                                ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                                : 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                            }`}
+                          >
+                            {reasoningEffort === 'off'
+                              ? 'Smart Auto'
+                              : THINKING_LEVEL_OPTIONS.find((o) => o.id === reasoningEffort)?.label || 'Med'}
+                          </span>
                         </div>
 
-                        {THINKING_LEVEL_OPTIONS.map((opt) => {
-                          const isSelected = reasoningEffort === opt.id;
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              role="menuitemradio"
-                              aria-checked={isSelected}
-                              onClick={() => {
-                                setReasoningEffort(opt.id);
-                                saveThinkingPreference(opt.id);
-                                setThinkingMenuOpen(false);
-                              }}
-                              className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl text-left transition-colors ${
-                                isSelected
-                                  ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
-                                  : 'text-[#0D0D0D] dark:text-[#ECECEC] hover:bg-[#F5F5F5] dark:hover:bg-[#303030]'
-                              }`}
-                            >
-                              <div className="min-w-0">
-                                <div className="text-[13px] font-medium">{opt.label}</div>
-                                <p className="text-[11px] text-[#71717A] dark:text-[#9CA3AF] leading-snug">
-                                  {opt.description}
-                                </p>
-                              </div>
-                              {isSelected && (
-                                <Check className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                              )}
-                            </button>
-                          );
-                        })}
+                        <div className="grid grid-cols-5 gap-1 rounded-xl bg-[#F3F4F6] dark:bg-[#171717] p-1">
+                          <button
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={reasoningEffort === 'off'}
+                            onClick={() => {
+                              setReasoningEffort('off');
+                              saveThinkingPreference('off');
+                              setThinkingMenuOpen(false);
+                            }}
+                            className={`py-1.5 rounded-lg text-[11px] font-medium transition-all ${
+                              reasoningEffort === 'off'
+                                ? 'bg-white dark:bg-[#2E2E2E] text-[#0D0D0D] dark:text-white shadow-sm'
+                                : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#0D0D0D] dark:hover:text-white'
+                            }`}
+                          >
+                            Auto
+                          </button>
+                          {THINKING_LEVEL_OPTIONS.map((opt) => {
+                            const isSelected = reasoningEffort === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={isSelected}
+                                onClick={() => {
+                                  setReasoningEffort(opt.id);
+                                  saveThinkingPreference(opt.id);
+                                  setThinkingMenuOpen(false);
+                                }}
+                                className={`py-1.5 rounded-lg text-[11px] font-medium transition-all ${
+                                  isSelected
+                                    ? 'bg-amber-500 text-neutral-950 font-semibold shadow-sm'
+                                    : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#0D0D0D] dark:hover:text-white'
+                                }`}
+                              >
+                                {opt.shortLabel}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <p className="px-0.5 text-[11px] text-[#6B7280] dark:text-[#9CA3AF] leading-snug">
+                          {reasoningEffort === 'off'
+                            ? 'Fast on normal chat; auto-thinks on complex tasks.'
+                            : THINKING_LEVEL_OPTIONS.find((o) => o.id === reasoningEffort)?.description}
+                        </p>
                       </motion.div>
                     )}
                   </AnimatePresence>
@@ -2760,6 +2863,35 @@ export function ChatInterface({
             </>
           ) : (
             <>
+              {messages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleExportMarkdown}
+                  title="Export chat as Markdown"
+                  aria-label="Export chat as Markdown"
+                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full border border-[#E5E5E5] dark:border-[#3A3A3A] text-xs font-medium text-[#5C5C5C] dark:text-[#D4D4D8] hover:bg-[#F5F5F5] dark:hover:bg-[#2F2F2F] transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Export</span>
+                </button>
+              )}
+              {conversation && !isGuest && messages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleShareConversation()}
+                  title="Copy public share link"
+                  aria-label="Copy public share link"
+                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full border border-[#E5E5E5] dark:border-[#3A3A3A] text-xs font-medium text-[#5C5C5C] dark:text-[#D4D4D8] hover:bg-[#F5F5F5] dark:hover:bg-[#2F2F2F] transition-colors whitespace-nowrap shrink-0"
+                >
+                  {shareCopied ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-500" />
+                  ) : (
+                    <Share2 className="w-3.5 h-3.5" />
+                  )}
+                  <span className="hidden sm:inline">{shareCopied ? 'Copied!' : 'Share'}</span>
+                </button>
+              )}
+              {!isGuest && <NotificationBell />}
               {conversation && (
                 <button
                   type="button"
@@ -3040,6 +3172,60 @@ export function ChatInterface({
                       onRegenerate={stableRegenerate}
                       onFeedback={handleMessageFeedback}
                     />
+                    {msg.role === 'assistant' && !isStreaming && msg.content.length > 180 && (
+                      <div className="pl-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWritingCanvas({
+                              title: conversation?.title || 'Document Canvas',
+                              content: msg.content,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 transition"
+                        >
+                          <FileText className="w-3 h-3" />
+                          <span>Open in Canvas</span>
+                        </button>
+                      </div>
+                    )}
+                    {isLastAssistant && !isStreaming && branchState && branchState.versions.length > 1 && (
+                      <div className="inline-flex items-center gap-1 pl-1 text-xs text-[#6B7280] dark:text-[#9CA3AF]">
+                        <button
+                          type="button"
+                          disabled={branchState.activeIdx <= 0}
+                          onClick={() => {
+                            const nextIdx = Math.max(0, branchState.activeIdx - 1);
+                            const target = branchState.versions[nextIdx];
+                            if (!target) return;
+                            setBranchState({ ...branchState, activeIdx: nextIdx });
+                            onMessagesChange((prev) => [...prev.slice(0, -1), target]);
+                          }}
+                          className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-30"
+                          aria-label="Previous response version"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="font-mono text-[11px]">
+                          {branchState.activeIdx + 1} / {branchState.versions.length}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={branchState.activeIdx >= branchState.versions.length - 1}
+                          onClick={() => {
+                            const nextIdx = Math.min(branchState.versions.length - 1, branchState.activeIdx + 1);
+                            const target = branchState.versions[nextIdx];
+                            if (!target) return;
+                            setBranchState({ ...branchState, activeIdx: nextIdx });
+                            onMessagesChange((prev) => [...prev.slice(0, -1), target]);
+                          }}
+                          className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-30"
+                          aria-label="Next response version"
+                        >
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
                     {msgArtifacts.length > 0 && (
                       <div className="flex flex-wrap gap-2 pl-1">
                         {msgArtifacts.map((art) => {
@@ -3448,6 +3634,28 @@ export function ChatInterface({
                       setCanvasOpen(false);
                     }}
                     onQuickAction={handleCanvasQuickAction}
+                  />
+                </Suspense>
+              </motion.div>
+            )}
+            {!showArtifactCanvas && writingCanvas && (
+              <motion.div
+                key="writing-document-canvas-pane"
+                variants={canvasSplitVariants}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+                className="flex-1 lg:flex-none lg:w-[46%] min-h-0 h-full overflow-hidden flex flex-col"
+              >
+                <Suspense fallback={null}>
+                  <WritingDocumentCanvas
+                    title={writingCanvas.title}
+                    content={writingCanvas.content}
+                    modelId={activeModel?.id}
+                    onChangeContent={(next) =>
+                      setWritingCanvas((prev) => (prev ? { ...prev, content: next } : null))
+                    }
+                    onClose={() => setWritingCanvas(null)}
                   />
                 </Suspense>
               </motion.div>

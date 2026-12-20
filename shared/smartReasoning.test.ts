@@ -5,10 +5,10 @@ import {
   resolveSmartReasoningEffort,
 } from './smartReasoning';
 
-test('normalizeUserThinkingPreference defaults to off and accepts medium, high, xhigh', () => {
+test('normalizeUserThinkingPreference defaults to off and accepts low, medium, high, xhigh', () => {
   assert.equal(normalizeUserThinkingPreference(undefined), 'off');
   assert.equal(normalizeUserThinkingPreference(null), 'off');
-  assert.equal(normalizeUserThinkingPreference('low'), 'off');
+  assert.equal(normalizeUserThinkingPreference('low'), 'low');
   assert.equal(normalizeUserThinkingPreference('medium'), 'medium');
   assert.equal(normalizeUserThinkingPreference('high'), 'high');
   assert.equal(normalizeUserThinkingPreference('xhigh'), 'xhigh');
@@ -60,10 +60,18 @@ test('resolveSmartReasoningEffort engages medium automatically on complex logic,
   );
 });
 
-test('resolveSmartReasoningEffort strictly honors explicit Medium, High, and Max selections', () => {
+test('resolveSmartReasoningEffort scales casual greetings down to low and honors explicit levels on real prompts', () => {
   assert.equal(
     resolveSmartReasoningEffort({
       prompt: 'Kmn aco',
+      mode: 'chat',
+      requestedEffort: 'high',
+    }),
+    'low'
+  );
+  assert.equal(
+    resolveSmartReasoningEffort({
+      prompt: 'Explain distributed consensus trade-offs',
       mode: 'chat',
       requestedEffort: 'medium',
     }),
@@ -71,7 +79,7 @@ test('resolveSmartReasoningEffort strictly honors explicit Medium, High, and Max
   );
   assert.equal(
     resolveSmartReasoningEffort({
-      prompt: 'Kmn aco',
+      prompt: 'Explain distributed consensus trade-offs',
       mode: 'chat',
       requestedEffort: 'high',
     }),
@@ -79,7 +87,7 @@ test('resolveSmartReasoningEffort strictly honors explicit Medium, High, and Max
   );
   assert.equal(
     resolveSmartReasoningEffort({
-      prompt: 'Kmn aco',
+      prompt: 'Explain distributed consensus trade-offs',
       mode: 'chat',
       requestedEffort: 'xhigh',
     }),

@@ -793,6 +793,38 @@ export const FacetalkComposition: React.FC<FacetalkCompositionProps> = ({
         )}
       </AbsoluteFill>
 
+      {/* Audio-Reactive Voice Equalizer Pill */}
+      <div
+        style={{
+          position: 'absolute',
+          top: 24 * scale,
+          right: 24 * scale,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 3 * scale,
+          padding: `${6 * scale}px ${10 * scale}px`,
+          borderRadius: 999,
+          background: 'rgba(0,0,0,0.42)',
+          border: `1px solid ${palette.accent}55`,
+        }}
+      >
+        {[0, 1, 2, 3, 4].map((barIdx) => {
+          const wave = 0.25 + 0.75 * Math.abs(Math.sin(frame * 0.22 + barIdx * 1.1));
+          const h = (6 + wave * (8 + mouthLevel * 14)) * scale;
+          return (
+            <div
+              key={barIdx}
+              style={{
+                width: 3 * scale,
+                height: h,
+                borderRadius: 99,
+                background: palette.accent,
+              }}
+            />
+          );
+        })}
+      </div>
+
       {/* Timed Bengali/English Word-by-Word Kinetic Subtitles */}
       {activeSubtitle && (() => {
         const subWords = activeSubtitle.text.split(/\s+/).filter(Boolean);

@@ -15,6 +15,15 @@ export type ClaudeMotionBgmMood =
   | 'tech-pulse'
   | 'cinematic-epic';
 
+export type ClaudeMotionSfxCue =
+  | 'whoosh'
+  | 'pop'
+  | 'impact'
+  | 'chime'
+  | 'riser'
+  | 'click'
+  | 'none';
+
 export interface ClaudeMotionSceneBeat {
   id: string;
   title: string;
@@ -22,6 +31,7 @@ export interface ClaudeMotionSceneBeat {
   endSec: number;
   visualBeat: string;
   caption: string;
+  sfxCue?: ClaudeMotionSfxCue;
 }
 
 export interface ClaudeMotionSubtitleCue {
@@ -73,4 +83,41 @@ export function getClaudeMotionDimensions(aspectRatio: ClaudeMotionAspectRatio):
   if (aspectRatio === '9:16') return { width: 720, height: 1280 };
   if (aspectRatio === '1:1') return { width: 1080, height: 1080 };
   return { width: 1280, height: 720 };
+}
+
+const DEFAULT_SFX_SEQUENCE: readonly ClaudeMotionSfxCue[] = [
+  'impact',
+  'whoosh',
+  'pop',
+  'chime',
+  'riser',
+  'click',
+];
+
+/**
+ * Normalizes scene timing to match the target/voiceover duration seamlessly,
+ * assigns default SFX cues if missing, and prevents micro-scenes (< 2s) or overlaps.
+ */
+export function rebalanceMotionSceneTiming(
+  scenes: ClaudeMotionSceneBeat[],
+  totalDurationSec: number
+): ClaudeMotionSceneBeat[] {
+  if (!scenes.length) return [];
+  const safeTotal = Math.max(4, totalDurationSec);
+  const rawDurations = scenes.map((s) => Math.max(2.0, (s.endSec || 0) - (s.startSec || 0) || safeTotal / scenes.length));
+  const rawSum = rawDurations.reduce((a, b) => a + b, 0) || safeTotal;
+  let cursor = 0;
+
+  return scenes.map((scene, idx) => {
+    const dur = idx === scenes.length - 1 ? Math.max(1.5, safeTotal - cursor) : (rawDurations[idx] / rawSum) * safeTotal;
+    const startSec = Number(cursor.toFixed(2));
+    cursor += dur;
+    const endSec = idx === scenes.length - 1 ? Number(safeTotal.toFixed(2)) : Number(cursor.toFixed(2));
+    return {
+      ...scene,
+      startSec,
+      endSec,
+      sfxCue: scene.sfxCue ?? DEFAULT_SFX_SEQUENCE[idx % DEFAULT_SFX_SEQUENCE.length],
+    };
+  });
 }

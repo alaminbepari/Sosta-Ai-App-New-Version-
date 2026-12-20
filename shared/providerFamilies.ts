@@ -359,6 +359,11 @@ const KNOWN_DYNAMIC_VENDOR_META: Record<
     shortLabel: 'FreeModel',
     subtitle: 'Multi-provider AI models via FreeModel (freemodel.in)',
   },
+  groq: {
+    label: 'Groq',
+    shortLabel: 'Groq',
+    subtitle: 'Ultra-fast LPU inference (Llama, DeepSeek, Qwen) via Groq',
+  },
 };
 
 const VALID_FAMILY_SLUG_REGEX = /^[a-z0-9][a-z0-9_-]{0,48}$/;

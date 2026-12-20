@@ -52,6 +52,10 @@ const AdminDashboard = lazyWithRetry(() =>
   import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
 );
 import { LegalPageView, type LegalDocType } from './components/LegalPageView';
+import { NotificationToastContainer } from './components/NotificationCenter';
+const SharedChatView = lazyWithRetry(() =>
+  import('./components/SharedChatView').then((m) => ({ default: m.SharedChatView }))
+);
 import { OfflineIndicator } from './components/OfflineIndicator';
 import {
   computeViewportHeightPx,
@@ -157,7 +161,7 @@ export default function App() {
     window.addEventListener('pageshow', syncSystemTheme);
     document.addEventListener('visibilitychange', onVisibilityOrFocus);
 
-    return () => {
+  return () => {
       if (mql) {
         if (typeof mql.removeEventListener === 'function') {
           mql.removeEventListener('change', syncSystemTheme);
@@ -174,7 +178,7 @@ export default function App() {
   useEffect(() => {
     const onPopState = () => setPathname(window.location.pathname);
     window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+  return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
   const navigatePath = useCallback((nextPath: string) => {
@@ -187,7 +191,7 @@ export default function App() {
   // Verify stealth Admin Portal URL server-side without ever exposing the secret path publicly
   useEffect(() => {
     const clean = pathname.trim() || '/';
-    if (clean === '/' || resolveLegalDocFromPath(clean) !== null) {
+    if (clean === '/' || clean.startsWith('/share/') || resolveLegalDocFromPath(clean) !== null) {
       setIsAdminPortal(false);
       setCheckingPortalPath(false);
       return;
@@ -209,7 +213,7 @@ export default function App() {
       .finally(() => {
         if (active) setCheckingPortalPath(false);
       });
-    return () => {
+  return () => {
       active = false;
     };
   }, [pathname]);
@@ -232,7 +236,7 @@ export default function App() {
     const unsub = subscribeAppSettings((cloudBranding) => {
       setBranding(cloudBranding);
     });
-    return () => unsub();
+  return () => unsub();
   }, [loadBranding]);
 
   // Restore active session from HttpOnly cookie on page load/refresh and mint an in-memory Bearer token
@@ -263,7 +267,7 @@ export default function App() {
       })
       .catch(() => false);
     sessionRestorePromiseRef.current = restorePromise;
-    return () => {
+  return () => {
       active = false;
     };
   }, []);
@@ -332,7 +336,7 @@ export default function App() {
     };
     document.addEventListener('visibilitychange', onVisibilityResume);
 
-    return () => {
+  return () => {
       setSessionRecoveryHandler(null);
       document.removeEventListener('visibilitychange', onVisibilityResume);
     };
@@ -387,7 +391,7 @@ export default function App() {
         setFirebaseUid(null);
       }
     });
-    return () => {
+  return () => {
       active = false;
       unsubscribe();
     };
@@ -408,7 +412,7 @@ export default function App() {
           .catch(() => {});
       }
     });
-    return () => {
+  return () => {
       setFirebaseIdTokenGetter(null);
       unsub();
     };
@@ -444,7 +448,7 @@ export default function App() {
         // Ignore profile refresh errors
       }
     });
-    return () => {
+  return () => {
       active = false;
     };
   }, [user?.id, user?.role, user?.email, firebaseUid, loadBranding]);
@@ -463,7 +467,7 @@ export default function App() {
         });
       }
     });
-    return () => setOnUnauthorizedHandler(null);
+  return () => setOnUnauthorizedHandler(null);
   }, [isAdminPortal]);
 
   const handleSelectThemePreference = useCallback((nextPref: ThemePreference) => {
@@ -574,7 +578,7 @@ export default function App() {
     vv?.addEventListener('resize', syncViewport, { passive: true });
     vv?.addEventListener('scroll', syncViewport, { passive: true });
 
-    return () => {
+  return () => {
       window.removeEventListener('resize', syncViewport);
       window.removeEventListener('orientationchange', syncViewport);
       vv?.removeEventListener('resize', syncViewport);
@@ -582,6 +586,15 @@ export default function App() {
       root.classList.remove('zelora-app-locked', 'zelora-keyboard-open');
     };
   }, [lockDocumentScroll]);
+
+  const shareToken = pathname.startsWith('/share/') ? pathname.slice('/share/'.length).split('/')[0] : '';
+  if (shareToken) {
+    return (
+      <Suspense fallback={null}>
+        <SharedChatView token={shareToken} />
+      </Suspense>
+    );
+  }
 
   return (
     <MotionConfig reducedMotion="user">
@@ -782,6 +795,7 @@ export default function App() {
           )}
         </AnimatePresence>
         <OfflineIndicator />
+        <NotificationToastContainer />
       </div>
     </MotionConfig>
   );

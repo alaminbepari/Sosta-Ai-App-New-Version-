@@ -4,6 +4,7 @@ import net from 'node:net';
 import { isAllowedProviderBaseUrl } from '../shared/billingLogic';
 import type { AgentToolName } from '../shared/agentPipeline';
 import { db } from './db';
+import { executeSandboxedCode } from './powerFeaturesService';
 import { buildPreviewSession, validateWorkspaceSourceFiles } from './previewRuntime';
 import {
   inferLanguageFromPath,
@@ -438,6 +439,24 @@ export function getAgentToolDefinitions(options: {
       }
     );
   }
+
+  tools.push({
+    name: 'run_code',
+    description:
+      'Execute Python or JavaScript code in an isolated sandbox to compute exact math, analyze data, verify algorithms, or generate charts/files.',
+    parameters: {
+      type: 'object',
+      properties: {
+        language: {
+          type: 'string',
+          enum: ['python', 'javascript'],
+          description: 'Runtime language ("python" or "javascript").',
+        },
+        code: { type: 'string', description: 'Source code to execute.' },
+      },
+      required: ['language', 'code'],
+    },
+  });
 
   return tools;
 }
@@ -1208,6 +1227,39 @@ export async function executeAgentTool(
         targetPath: res.url,
         detail: `Read ${res.title || res.url}`,
         output: `Title: ${res.title}\nURL: ${res.url}\n\n${res.text}`,
+      };
+    }
+
+    case 'run_code': {
+      const language = String(args.language ?? 'python').toLowerCase() === 'javascript' ? 'javascript' : 'python';
+      const code = String(args.code ?? '');
+      if (!code.trim()) {
+        return { ok: false, output: 'run_code requires non-empty code.' };
+      }
+      const res = await executeSandboxedCode({
+        userId: 'sandbox-agent',
+        conversationId: null,
+        language,
+        code,
+      });
+      const images: ToolImageAttachment[] = res.artifacts
+        .filter((a) => a.mimeType.startsWith('image/') && !a.mimeType.includes('svg'))
+        .map((a) => ({ mimeType: a.mimeType, dataBase64: a.dataBase64, label: a.name }));
+      return {
+        ok: res.exitCode === 0,
+        detail: `${language} exited ${res.exitCode} in ${res.durationMs}ms`,
+        output: JSON.stringify(
+          {
+            exitCode: res.exitCode,
+            durationMs: res.durationMs,
+            stdout: res.stdout,
+            stderr: res.stderr,
+            artifacts: res.artifacts.map((a) => a.name),
+          },
+          null,
+          2
+        ),
+        images: images.length > 0 ? images : undefined,
       };
     }
 

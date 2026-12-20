@@ -19,6 +19,7 @@ export type ProviderSlug =
   | 'freemodel'
   | 'openai'
   | 'anthropic'
+  | 'groq'
   | (string & {});
 
 export interface UserProfile {
@@ -442,4 +443,69 @@ export interface UserSkillRecord {
   isEnabled: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface UserMemoryRecord {
+  id: string;
+  userId: string;
+  content: string;
+  category: string;
+  sourceConversationId?: string | null;
+  isPinned: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UserCustomInstructions {
+  userId: string;
+  aboutUser: string;
+  responseStyle: string;
+  autoMemoryEnabled: boolean;
+  autoCompactionEnabled: boolean;
+  promptCachingEnabled: boolean;
+  updatedAt: string;
+}
+
+export interface ProjectKnowledgeDoc {
+  id: string;
+  projectId: string;
+  userId: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  chunkCount: number;
+  summary: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DeepResearchSource {
+  title: string;
+  url: string;
+  snippet?: string;
+}
+
+export interface DeepResearchRun {
+  id: string;
+  userId: string;
+  conversationId?: string | null;
+  query: string;
+  status: 'running' | 'completed' | 'failed';
+  plan: string[];
+  sources: DeepResearchSource[];
+  reportMarkdown: string;
+  modelId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CodeExecutionResult {
+  id: string;
+  language: 'python' | 'javascript' | 'typescript';
+  code: string;
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+  durationMs: number;
+  artifacts: Array<{ name: string; mimeType: string; dataBase64: string }>;
 }

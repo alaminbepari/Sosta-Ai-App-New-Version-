@@ -77,6 +77,7 @@ export type AgentToolName =
   | 'browser_interact'
   | 'web_search'
   | 'fetch_url'
+  | 'run_code'
   | `mcp__${string}`;
 
 export interface VisualBrowserConfig {

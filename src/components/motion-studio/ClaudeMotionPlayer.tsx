@@ -16,6 +16,8 @@ import {
 import type { ClaudeMotionArtifact } from '../../../shared/claudeMotionArtifact';
 import { useAppVoiceEngine } from '../../hooks/useAppVoiceEngine';
 import { api } from '../../lib/api';
+import { mixMotionAudioTracksToWavUrl, scheduleMotionSfxCue } from '../../lib/motionAudioMixer';
+import { notifyUser } from '../NotificationCenter';
 import { exportMotionVideoToFile } from '../../lib/videoExporter';
 
 export interface ClaudeMotionPlayerProps {
@@ -43,7 +45,23 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
   const { generateVoice, isGenerating: restoringVoice } = useAppVoiceEngine();
   const [artifact, setArtifact] = useState<ClaudeMotionArtifact>(initialArtifact);
   const [playing, setPlaying] = useState(false);
+  const [showKaraokeCaptions, setShowKaraokeCaptions] = useState(true);
+  const sfxCtxRef = useRef<AudioContext | null>(null);
+  const lastSfxSceneIdxRef = useRef<number>(-1);
   const [currentTime, setCurrentTime] = useState(0);
+
+  const activeKaraokeWords = useMemo(() => {
+    if (!showKaraokeCaptions || !artifact.subtitles?.length) return null;
+    const cue = artifact.subtitles.find(
+      (s) => currentTime >= s.startSec && currentTime <= s.endSec
+    );
+    if (!cue || !cue.text.trim()) return null;
+    const words = cue.text.trim().split(/\s+/);
+    const span = Math.max(0.2, cue.endSec - cue.startSec);
+    const progress = Math.max(0, Math.min(0.999, (currentTime - cue.startSec) / span));
+    const activeWordIdx = Math.floor(progress * words.length);
+    return { words, activeWordIdx };
+  }, [showKaraokeCaptions, artifact.subtitles, currentTime]);
   const [muted, setMuted] = useState(false);
   const [editPrompt, setEditPrompt] = useState('');
   const [editing, setEditing] = useState(false);
@@ -129,12 +147,41 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
             : prev + dt;
         if (next >= duration) {
           setPlaying(false);
+          lastSfxSceneIdxRef.current = -1;
           if (audioRef.current) {
             audioRef.current.pause();
             audioRef.current.currentTime = 0;
           }
           postSeekToIframe(0, false);
           return 0;
+        }
+        if (!muted && artifact.scenes.length > 0) {
+          const activeIdx = artifact.scenes.findIndex(
+            (s) => next >= s.startSec && next < s.endSec
+          );
+          if (activeIdx !== -1 && activeIdx !== lastSfxSceneIdxRef.current) {
+            lastSfxSceneIdxRef.current = activeIdx;
+            const cue = artifact.scenes[activeIdx]?.sfxCue;
+            if (cue && cue !== 'none') {
+              try {
+                if (!sfxCtxRef.current) {
+                  sfxCtxRef.current = new AudioContext();
+                }
+                if (sfxCtxRef.current.state === 'suspended') {
+                  void sfxCtxRef.current.resume();
+                }
+                scheduleMotionSfxCue(
+                  sfxCtxRef.current,
+                  sfxCtxRef.current.destination,
+                  cue,
+                  sfxCtxRef.current.currentTime,
+                  0.38
+                );
+              } catch {
+                // Ignore WebAudio autoplay restrictions
+              }
+            }
+          }
         }
         return next;
       });
@@ -293,14 +340,33 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
     setEditError(null);
     setEditNotice(null);
     setPlaying(false);
+    let revokeMixedAudio: (() => void) | null = null;
     try {
+      let exportAudioUrl = muted ? undefined : audioUrl;
+      if (!muted) {
+        try {
+          const mixed = await mixMotionAudioTracksToWavUrl({
+            durationSec: duration,
+            voiceoverAudioUrl: audioUrl,
+            bgmMood: artifact.bgmMood,
+            sfxEvents: artifact.scenes.map((s) => ({
+              timeSec: s.startSec,
+              cue: s.sfxCue || 'whoosh',
+            })),
+          });
+          exportAudioUrl = mixed.audioUrl;
+          revokeMixedAudio = mixed.revoke;
+        } catch {
+          // Fall back to raw voiceover audioUrl if OfflineAudioContext fails
+        }
+      }
       const res = await exportMotionVideoToFile({
         title: artifact.title || 'motion-video',
         width: artifact.width || 720,
         height: artifact.height || 1280,
         fps: 60,
         durationInSeconds: duration,
-        audioUrl: muted ? undefined : audioUrl,
+        audioUrl: exportAudioUrl,
         getTargetElement: () => iframeRef.current?.contentDocument?.body || null,
         onSeek: (timeSec) => {
           const win = iframeRef.current?.contentWindow as
@@ -315,9 +381,15 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
         onProgress: (pct) => setExportProgress(pct),
       });
       setEditNotice(`Downloaded ${res.filename}`);
+      notifyUser({
+        title: 'Motion Video Exported',
+        message: `${res.filename} is ready with synced voiceover & SFX.`,
+        type: 'success',
+      });
     } catch (err) {
       setEditError(err instanceof Error ? err.message : 'MP4 export failed.');
     } finally {
+      revokeMixedAudio?.();
       setExportingMp4(false);
       setExportProgress(0);
     }
@@ -384,6 +456,26 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
             onLoad={() => postSeekToIframe(currentTime, playing)}
             className="w-full h-full border-0 block"
           />
+          {activeKaraokeWords && (
+            <div className="pointer-events-none absolute inset-x-3 bottom-3 flex justify-center">
+              <div className="px-3 py-1 rounded-lg bg-black/55 backdrop-blur-sm text-center text-xs sm:text-sm font-semibold leading-snug shadow-lg">
+                {activeKaraokeWords.words.map((w, idx) => (
+                  <span
+                    key={`${idx}-${w}`}
+                    className={`inline-block mx-0.5 transition-all duration-100 ${
+                      idx === activeKaraokeWords.activeWordIdx
+                        ? 'text-amber-300 scale-110'
+                        : idx < activeKaraokeWords.activeWordIdx
+                          ? 'text-white'
+                          : 'text-white/60'
+                    }`}
+                  >
+                    {w}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Transport Controls */}
@@ -421,6 +513,18 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
           </span>
 
           {/* Always-visible Audio Mute / Unmute Control */}
+          <button
+            type="button"
+            onClick={() => setShowKaraokeCaptions((c) => !c)}
+            className={`px-2 py-1.5 rounded-lg text-[10px] font-medium transition ${
+              showKaraokeCaptions
+                ? 'bg-amber-500/20 text-amber-300'
+                : 'bg-white/10 text-neutral-300'
+            }`}
+            title="Toggle word-highlight subtitles"
+          >
+            CC
+          </button>
           <button
             type="button"
             data-testid="motion-player-mute-btn"

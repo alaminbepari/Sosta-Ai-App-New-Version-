@@ -4,6 +4,7 @@ import {
   staggerContainerVariants,
   staggerItemVariants,
 } from '../lib/motionConfig';
+import { PersonalizationSettingsCard } from './PersonalizationSettingsCard';
 import {
   AlertCircle,
   Check,
@@ -1561,6 +1562,8 @@ export function SettingsProfileView({
                 </div>
               </div>
             )}
+
+            <PersonalizationSettingsCard />
           </>
         ) : (
           <>

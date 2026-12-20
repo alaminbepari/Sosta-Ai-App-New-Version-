@@ -155,9 +155,32 @@ export function VoiceChatOverlay({
   const speechGenerationRef = useRef(0);
   const spokenReplyIdRef = useRef<number>(0);
   const resumeTimerRef = useRef<number | null>(null);
+  const [realtimeEngineLabel, setRealtimeEngineLabel] = useState<string | null>(null);
 
   useEffect(() => {
     openRef.current = open;
+    if (!open) return;
+    let active = true;
+    void (async () => {
+      try {
+        const res = await fetch('/api/voice/realtime-session', {
+          method: 'POST',
+          credentials: 'include',
+        });
+        if (!res.ok || !active) return;
+        const d = (await res.json()) as { mode?: string; sttEngine?: string };
+        if (d.mode === 'openai_realtime_webrtc') {
+          setRealtimeEngineLabel('Realtime WebRTC');
+        } else if (d.sttEngine) {
+          setRealtimeEngineLabel(d.sttEngine.includes('groq') ? 'Groq Whisper' : 'Low-Latency');
+        }
+      } catch {
+        // Non-fatal
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, [open]);
 
   useEffect(() => {
@@ -991,6 +1014,11 @@ export function VoiceChatOverlay({
                 <Globe2 className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
                 <span>{detectedLanguageLabel}</span>
               </span>
+              {realtimeEngineLabel && (
+                <span className="hidden sm:inline-flex items-center rounded-full bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 px-2.5 py-0.5 text-[11px] font-medium">
+                  {realtimeEngineLabel}
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">

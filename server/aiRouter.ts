@@ -125,6 +125,12 @@ const PROVIDER_ENV_ALIASES: Record<string, string[]> = {
     'Claude_Api',
     'ANTHROPIC',
   ],
+  GROQ_API_KEY: [
+    'GROQ_API_KEY',
+    'GROQ_KEY',
+    'GROQ_TOKEN',
+    'GROQ',
+  ],
   ELEVENLABS_API_KEY: [
     'ELEVENLABS_API_KEY',
     'ELEVEN_LABS_API_KEY',
@@ -301,10 +307,16 @@ export class ProviderHttpError extends Error {
 
 export function normalizeProviderBaseUrl(baseUrl: string, providerSlug: string): string {
   const trimmed = (baseUrl || '').trim().replace(/\/+$/, '');
-  if (providerSlug.toLowerCase() === 'freemodel') {
+  const slug = providerSlug.toLowerCase();
+  if (slug === 'freemodel') {
     if (!trimmed) return FREEMODEL_BASE_URL;
     if (/\/v1$/i.test(trimmed)) return trimmed;
     if (/^https:\/\/[^/]+$/i.test(trimmed)) return `${trimmed}/v1`;
+  }
+  if (slug === 'groq') {
+    if (!trimmed) return 'https://api.groq.com/openai/v1';
+    if (/\/openai\/v1$/i.test(trimmed)) return trimmed;
+    if (/^https:\/\/api\.groq\.com$/i.test(trimmed)) return 'https://api.groq.com/openai/v1';
   }
   return trimmed;
 }
@@ -881,11 +893,11 @@ export function buildGeminiThinkingConfig(
       typeof thinkingBudgetTokens === 'number' && Number.isFinite(thinkingBudgetTokens)
         ? Math.max(1024, Math.min(24576, Math.floor(thinkingBudgetTokens)))
         : reasoningEffort === 'xhigh'
-          ? 16384
+          ? 10240
           : reasoningEffort === 'high'
-            ? 8192
+            ? 4096
             : reasoningEffort === 'medium'
-              ? 4096
+              ? 2048
               : reasoningEffort === 'low'
                 ? 1024
                 : undefined;
@@ -2640,9 +2652,31 @@ export async function routeStreamingCompletion(
           modelKey: normalizeDirectGeminiTextModel(params.modelKey),
         });
       }
-      const isTransient = msg.includes('429') || msg.includes('503') || msg.includes('502') || msg.includes('504');
+      const isTransient = msg.includes('429') || msg.includes('503') || msg.includes('502') || msg.includes('504') || msg.toLowerCase().includes('timeout');
       attempt += 1;
       if (!isTransient || attempt >= maxAttempts) {
+        const hasGroqKey = Boolean(resolveProviderApiKey('GROQ_API_KEY'));
+        if (isTransient && !params.signal.aborted && params.providerSlug !== 'groq' && hasGroqKey) {
+          console.warn(`[AI Router] ${params.providerSlug} transient failure; failing over to Groq LPU.`);
+          return await streamOpenAICompatible(
+            {
+              ...trackedParams,
+              providerSlug: 'groq',
+              baseUrl: 'https://api.groq.com/openai/v1',
+              envKeyName: 'GROQ_API_KEY',
+              modelKey: 'llama-3.3-70b-versatile',
+            },
+            resolveProviderApiKey('GROQ_API_KEY')!
+          );
+        }
+        if (isTransient && !params.signal.aborted && params.providerSlug !== 'google' && hasDirectGeminiKey) {
+          console.warn(`[AI Router] ${params.providerSlug} transient failure; failing over to direct Google Gemini.`);
+          return await streamGoogleGemini({
+            ...trackedParams,
+            providerSlug: 'google',
+            modelKey: normalizeDirectGeminiTextModel(params.modelKey),
+          });
+        }
         throw err;
       }
       await sleep(500 * Math.pow(2, attempt - 1));
@@ -3545,17 +3579,56 @@ export async function transcribeAudioWithOpenAI(params: {
   throw new Error(parseFriendlyProviderError(lastErrorText, 'chat'));
 }
 
+export async function transcribeAudioWithGroq(params: {
+  audioBase64: string;
+  mimeType: string;
+  fileName?: string;
+}): Promise<{ transcript: string }> {
+  const apiKey = resolveProviderApiKey('GROQ_API_KEY');
+  if (!apiKey) {
+    throw new Error('GROQ_API_KEY is not configured on the server.');
+  }
+  const buffer = Buffer.from(params.audioBase64, 'base64');
+  const ext = params.mimeType.includes('mp4')
+    ? 'mp4'
+    : params.mimeType.includes('ogg')
+      ? 'ogg'
+      : params.mimeType.includes('wav')
+        ? 'wav'
+        : params.mimeType.includes('mpeg') || params.mimeType.includes('mp3')
+          ? 'mp3'
+          : 'webm';
+  const form = new FormData();
+  const blob = new Blob([buffer], { type: params.mimeType || 'audio/webm' });
+  form.append('file', blob, params.fileName || `audio.${ext}`);
+  form.append('model', 'whisper-large-v3-turbo');
+  form.append('response_format', 'json');
+
+  const resp = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${apiKey}` },
+    body: form,
+  });
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new Error(parseFriendlyProviderError(errText || `HTTP ${resp.status}`, 'chat'));
+  }
+  const data = (await resp.json()) as { text?: string };
+  return { transcript: (data.text || '').trim() };
+}
+
 export async function transcribeAudioAuto(params: {
   audioBase64: string;
   mimeType: string;
   fileName?: string;
-  preferredProvider?: 'google' | 'openai' | 'openrouter';
-}): Promise<{ transcript: string; provider: 'google' | 'openai' | 'openrouter' }> {
+  preferredProvider?: 'google' | 'openai' | 'openrouter' | 'groq';
+}): Promise<{ transcript: string; provider: 'google' | 'openai' | 'openrouter' | 'groq' }> {
+  const hasGroq = Boolean(resolveProviderApiKey('GROQ_API_KEY'));
   const hasGemini = Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
   const hasOpenAi = Boolean(resolveProviderApiKey('OPENAI_API_KEY'));
   const hasOpenRouter = Boolean(resolveProviderApiKey('OPENROUTER_API_KEY'));
 
-  const defaultOrder: Array<'google' | 'openai' | 'openrouter'> = ['google', 'openai', 'openrouter'];
+  const defaultOrder: Array<'groq' | 'google' | 'openai' | 'openrouter'> = ['groq', 'google', 'openai', 'openrouter'];
   const order = params.preferredProvider
     ? [params.preferredProvider, ...defaultOrder.filter((p) => p !== params.preferredProvider)]
     : defaultOrder;
@@ -3566,7 +3639,18 @@ export async function transcribeAudioAuto(params: {
   let lastErr: unknown = new Error('No audio transcription provider is configured on the server.');
 
   for (const prov of order) {
-    if (prov === 'google' && hasGemini) {
+    if (prov === 'groq' && hasGroq) {
+      try {
+        const res = await transcribeAudioWithGroq({
+          audioBase64: params.audioBase64,
+          mimeType: params.mimeType,
+          fileName: params.fileName,
+        });
+        return { transcript: res.transcript, provider: 'groq' };
+      } catch (err) {
+        lastErr = err;
+      }
+    } else if (prov === 'google' && hasGemini) {
       try {
         const res = await transcribeAudioWithGemini({
           audioBase64: params.audioBase64,
@@ -4901,6 +4985,40 @@ export async function generateStructuredJson<T = Record<string, unknown>>(
     outputTokens: payload.usage?.completion_tokens ?? estimateTokenCount(rawJson),
     actualProviderSlug: params.providerSlug,
     actualModelKey: effectiveModelKey,
+  };
+}
+
+/**
+ * Automatically compacts long conversation histories into a concise summary prefix
+ * while preserving the most recent turns verbatim, preventing context-window overflows.
+ */
+export function compactMessagesIfNeeded(
+  messages: RouterMessage[],
+  maxContextTokens: number
+): { messages: RouterMessage[]; wasCompacted: boolean; summaryBlock?: string } {
+  const budget = Math.max(8000, Math.floor(maxContextTokens * 0.68));
+  const totalTokens = messages.reduce((sum, m) => sum + estimateTokenCount(m.content || ''), 0);
+  if (messages.length <= 16 && totalTokens <= budget) {
+    return { messages, wasCompacted: false };
+  }
+
+  const keepRecent = Math.min(10, Math.max(6, Math.floor(messages.length / 3)));
+  const older = messages.slice(0, Math.max(0, messages.length - keepRecent));
+  const recent = messages.slice(Math.max(0, messages.length - keepRecent));
+  if (older.length === 0) {
+    return { messages, wasCompacted: false };
+  }
+
+  const summaryLines = older.map((m) => {
+    const clean = (m.content || '').replace(/\s+/g, ' ').trim();
+    const snippet = clean.length > 260 ? `${clean.slice(0, 260)}…` : clean;
+    return `- [${m.role}]: ${snippet}`;
+  });
+  const summaryBlock = `[Compacted earlier conversation context (${older.length} messages)]\n${summaryLines.slice(-20).join('\n')}`;
+  return {
+    messages: [{ role: 'system', content: summaryBlock }, ...recent],
+    wasCompacted: true,
+    summaryBlock,
   };
 }
 

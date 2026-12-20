@@ -7,11 +7,13 @@ import React, {
   type ChangeEvent,
 } from 'react';
 import {
+  Brush,
   Check,
   ChevronDown,
   Clapperboard,
   Cpu,
   Download,
+  Eraser,
   Film,
   Image as ImageIcon,
   ImagePlus,
@@ -22,7 +24,9 @@ import {
   Trash2,
   Video,
   X,
+  ZoomIn,
 } from 'lucide-react';
+import { MediaInpaintModal } from './MediaInpaintModal';
 import type {
   AIModelRecord,
   ImageAspectRatio,
@@ -232,6 +236,10 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
   const [prompt, setPrompt] = useState('');
   const [imageRatio, setImageRatio] = useState<ImageAspectRatio>('16:9');
   const [imageSize, setImageSize] = useState<ImageResolution>('1K');
+  const [batchCount, setBatchCount] = useState<1 | 2 | 4>(1);
+  const [imageStylePreset, setImageStylePreset] = useState<string>('Auto');
+  const [videoCameraPreset, setVideoCameraPreset] = useState<string>('Auto');
+  const [inpaintTarget, setInpaintTarget] = useState<UnifiedStreamItem | null>(null);
   const [videoRatio, setVideoRatio] = useState<'16:9' | '9:16'>('16:9');
   const [videoDuration, setVideoDuration] = useState<VideoDuration>('5s');
   const [attachedImage, setAttachedImage] = useState<AttachedFrameImage | null>(null);
@@ -412,50 +420,61 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
 
     try {
       if (effectiveMode === 'image') {
+        const styleSuffix =
+          imageStylePreset !== 'Auto' ? `, ${imageStylePreset} style, ultra-detailed` : '';
+        const finalPrompt = `${cleanPrompt}${styleSuffix}`;
         const normalized = normalizeImageGenerationParams(
           activeModel.modelKey,
           imageRatio,
           imageSize
         );
-        const res = await api.generateImage(
-          {
-            prompt: cleanPrompt,
-            modelId: activeModel.id,
-            aspectRatio: normalized.aspectRatio,
-            imageSize: imageCaps.supportsImageSize ? normalized.imageSize : undefined,
-            referenceImage: attachedImage
-              ? { dataBase64: attachedImage.dataBase64, mimeType: attachedImage.mimeType }
-              : undefined,
-            idempotencyKey: 'img-' + crypto.randomUUID(),
-          },
-          { signal: controller.signal }
+        const count = attachedImage ? 1 : batchCount;
+        const responses = await Promise.all(
+          Array.from({ length: count }, () =>
+            api.generateImage(
+              {
+                prompt: finalPrompt,
+                modelId: activeModel.id,
+                aspectRatio: normalized.aspectRatio,
+                imageSize: imageCaps.supportsImageSize ? normalized.imageSize : undefined,
+                referenceImage: attachedImage
+                  ? { dataBase64: attachedImage.dataBase64, mimeType: attachedImage.mimeType }
+                  : undefined,
+                idempotencyKey: 'img-' + crypto.randomUUID(),
+              },
+              { signal: controller.signal }
+            )
+          )
         );
-        const newItem: UnifiedStreamItem = {
-          id: res.id || 'img-' + crypto.randomUUID(),
+        const res = responses[responses.length - 1];
+        const newItems: UnifiedStreamItem[] = responses.map((r) => ({
+          id: r.id || 'img-' + crypto.randomUUID(),
           mediaType: 'image',
           prompt: cleanPrompt,
           aspectRatio: normalized.aspectRatio,
           resolution: imageCaps.supportsImageSize ? normalized.imageSize : undefined,
           modelId: activeModel.id,
-          modelName: res.modelName || activeModel.displayName,
-          mediaDataUrl: res.imageDataUrl,
-          revisedPrompt: res.revisedPrompt,
-          creditsUsed: res.creditsUsed,
-          createdAt: res.createdAt || new Date().toISOString(),
-        };
-        setItems((prev) => [...prev, newItem]);
+          modelName: r.modelName || activeModel.displayName,
+          mediaDataUrl: r.imageDataUrl,
+          revisedPrompt: r.revisedPrompt,
+          creditsUsed: r.creditsUsed,
+          createdAt: r.createdAt || new Date().toISOString(),
+        }));
+        setItems((prev) => [...prev, ...newItems]);
         if (auth.currentUser?.uid && auth.currentUser.emailVerified) {
-          void saveFirestoreImageRecord(auth.currentUser.uid, {
-            id: newItem.id,
-            prompt: cleanPrompt,
-            revisedPrompt: res.revisedPrompt,
-            modelId: activeModel.id,
-            aspectRatio: normalized.aspectRatio,
-            imageSize: imageCaps.supportsImageSize ? normalized.imageSize : '1K',
-            creditsUsed: res.creditsUsed,
-          }).catch(() => {});
+          for (const newItem of newItems) {
+            void saveFirestoreImageRecord(auth.currentUser.uid, {
+              id: newItem.id,
+              prompt: cleanPrompt,
+              revisedPrompt: newItem.revisedPrompt,
+              modelId: activeModel.id,
+              aspectRatio: normalized.aspectRatio,
+              imageSize: imageCaps.supportsImageSize ? normalized.imageSize : '1K',
+              creditsUsed: newItem.creditsUsed ?? 0,
+            }).catch(() => {});
+          }
           void saveFirestoreUsageLog(auth.currentUser.uid, {
-            id: res.usageLogId || `usg-${newItem.id}`,
+            id: res.usageLogId || `usg-${newItems[0]?.id || Date.now()}`,
             modelId: activeModel.id,
             providerSlug: res.providerSlug,
             mode: 'image',
@@ -607,6 +626,27 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
       setAttachedImage(frame);
       setStatusNotice('Attached image as reference for editing.');
     }
+  };
+
+  const handleQuickImageTransform = async (
+    item: UnifiedStreamItem,
+    kind: 'upscale' | 'remove_bg'
+  ) => {
+    const frame = await resolveImageUrlToAttachedFrame(item.mediaDataUrl, 'transform.png');
+    if (!frame) return;
+    setAttachedImage(frame);
+    setPrompt(
+      kind === 'upscale'
+        ? `${item.prompt} — 4K ultra-sharp upscale, crisp fine details, preserve exact subject`
+        : 'Isolate the main subject on a pure clean white studio background, crisp edges, remove all background clutter'
+    );
+    if (kind === 'upscale') setImageSize('4K');
+    onModeChange('image');
+    setStatusNotice(
+      kind === 'upscale'
+        ? 'Prepared 4K Upscale prompt with reference image. Click Generate!'
+        : 'Prepared Background Removal prompt with reference image. Click Generate!'
+    );
   };
 
   const handleDeleteItem = async (item: UnifiedStreamItem) => {
@@ -786,14 +826,40 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
                         </button>
                       )}
                       {item.mediaType === 'image' && (
-                        <button
-                          type="button"
-                          onClick={() => void handleUseAsReference(item)}
-                          className="p-1.5 rounded-lg bg-[#F3F3F3] dark:bg-[#2a2a2a] hover:bg-[#E5E5E5] dark:hover:bg-[#333] text-[#5C5C5C] dark:text-neutral-300 transition"
-                          title="Use as reference image"
-                        >
-                          <ImagePlus className="w-3.5 h-3.5" />
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setInpaintTarget(item)}
+                            className="p-1.5 rounded-lg bg-[#F3F3F3] dark:bg-[#2a2a2a] hover:bg-[#E5E5E5] dark:hover:bg-[#333] text-[#5C5C5C] dark:text-neutral-300 transition"
+                            title="Inpaint Brush Mask Edit"
+                          >
+                            <Brush className="w-3.5 h-3.5 text-amber-500" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleQuickImageTransform(item, 'upscale')}
+                            className="p-1.5 rounded-lg bg-[#F3F3F3] dark:bg-[#2a2a2a] hover:bg-[#E5E5E5] dark:hover:bg-[#333] text-[#5C5C5C] dark:text-neutral-300 transition"
+                            title="Upscale to 4K"
+                          >
+                            <ZoomIn className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleQuickImageTransform(item, 'remove_bg')}
+                            className="p-1.5 rounded-lg bg-[#F3F3F3] dark:bg-[#2a2a2a] hover:bg-[#E5E5E5] dark:hover:bg-[#333] text-[#5C5C5C] dark:text-neutral-300 transition"
+                            title="Remove Background"
+                          >
+                            <Eraser className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleUseAsReference(item)}
+                            className="p-1.5 rounded-lg bg-[#F3F3F3] dark:bg-[#2a2a2a] hover:bg-[#E5E5E5] dark:hover:bg-[#333] text-[#5C5C5C] dark:text-neutral-300 transition"
+                            title="Use as reference image"
+                          >
+                            <ImagePlus className="w-3.5 h-3.5" />
+                          </button>
+                        </>
                       )}
                       <button
                         type="button"
@@ -1138,6 +1204,68 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
                 )
               )}
 
+                {/* Compact Style / Camera / Batch Selector */}
+                <div className="inline-flex items-center rounded-lg bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] p-0.5">
+                  {effectiveMode === 'image'
+                    ? (['Auto', 'Photorealistic', '3D Pixar', 'Anime', 'Product Ad'] as const).map(
+                        (st) => (
+                          <button
+                            key={st}
+                            type="button"
+                            onClick={() => setImageStylePreset(st)}
+                            className={`px-2 py-1 rounded-md text-[10px] font-medium transition ${
+                              imageStylePreset === st
+                                ? 'bg-amber-500 text-neutral-950 font-semibold'
+                                : 'text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200'
+                            }`}
+                          >
+                            {st}
+                          </button>
+                        )
+                      )
+                    : (['Auto', 'Zoom In', 'Orbit', 'Drone Pan', 'Slow-Mo'] as const).map(
+                        (cam) => (
+                          <button
+                            key={cam}
+                            type="button"
+                            onClick={() => {
+                              setVideoCameraPreset(cam);
+                              if (cam !== 'Auto' && !prompt.toLowerCase().includes(cam.toLowerCase())) {
+                                setPrompt((p) => (p.trim() ? `${p.trim()}, ${cam} camera` : `${cam} camera shot`));
+                              }
+                            }}
+                            className={`px-2 py-1 rounded-md text-[10px] font-medium transition ${
+                              videoCameraPreset === cam
+                                ? 'bg-amber-500 text-neutral-950 font-semibold'
+                                : 'text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200'
+                            }`}
+                          >
+                            {cam}
+                          </button>
+                        )
+                      )}
+                </div>
+
+                {effectiveMode === 'image' && !attachedImage && (
+                  <div className="inline-flex items-center rounded-lg bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] p-0.5">
+                    {([1, 2, 4] as const).map((cnt) => (
+                      <button
+                        key={cnt}
+                        type="button"
+                        onClick={() => setBatchCount(cnt)}
+                        className={`px-2 py-1 rounded-md text-[10px] font-mono font-medium transition ${
+                          batchCount === cnt
+                            ? 'bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] font-semibold'
+                            : 'text-[#6B6B6B] dark:text-neutral-400'
+                        }`}
+                        title={`Generate ${cnt} variation(s)`}
+                      >
+                        {cnt}x
+                      </button>
+                    ))}
+                  </div>
+                )}
+
               {/* Attach Reference / Start Frame Image */}
               <button
                 type="button"
@@ -1230,6 +1358,25 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
             </p>
           </div>
         </div>
+      )}
+
+      {inpaintTarget && (
+        <MediaInpaintModal
+          open={Boolean(inpaintTarget)}
+          imageUrl={inpaintTarget.mediaDataUrl}
+          onClose={() => setInpaintTarget(null)}
+          onApplyMask={({ maskedBase64, instruction }) => {
+            setAttachedImage({
+              name: 'inpaint-mask.png',
+              mimeType: 'image/png',
+              dataBase64: maskedBase64,
+              previewUrl: `data:image/png;base64,${maskedBase64}`,
+            });
+            setPrompt(`Inpaint the amber-highlighted region: ${instruction}`);
+            onModeChange('image');
+            setStatusNotice('Inpaint mask attached! Click Generate to apply.');
+          }}
+        />
       )}
     </div>
   );

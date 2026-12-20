@@ -33,6 +33,8 @@ import type {
 } from '../../shared/types';
 import { detectUnifiedChatIntent } from '../../shared/unifiedChatIntent';
 import { detectAutoWebResearch } from '../../shared/autoWebIntent';
+import { detectPowerAutoIntent } from '../../shared/powerAutoIntent';
+import { normalizeBanglishPrompt } from '../../shared/banglishNormalizer';
 import { resolveSmartReasoningEffort } from '../../shared/smartReasoning';
 import { executeUnifiedChatMediaGeneration } from '../unifiedMediaRouter';
 import {
@@ -137,6 +139,7 @@ import {
 } from '../mcpOAuth';
 import {
   buildModeSystemInstruction,
+  compactMessagesIfNeeded,
   enhanceVideoPromptWithGemini,
   enhanceVideoPromptWithOpenRouter,
   generateStructuredJson,
@@ -150,6 +153,15 @@ import {
   transcribeAudioWithGemini,
   transcribeAudioWithOpenAI,
 } from '../aiRouter';
+import {
+  buildMemoryAndInstructionsPrompt,
+  embedProjectKnowledgeDocAsync,
+  extractAndSaveMemoriesFromTurn,
+  getUserCustomInstructions,
+  ingestProjectKnowledgeDoc,
+  runDeepResearch,
+  searchProjectKnowledgeChunksHybrid,
+} from '../powerFeaturesService';
 import {
   directProduceMotionVideo,
   generateMotionCanvasCode,
@@ -1848,11 +1860,28 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
     }
   }
 
-  const routerMessages = historyRows.map((m) => ({
+  const rawRouterMessages = historyRows.map((m, idx) => ({
     role: m.role,
-    content: m.content,
+    content:
+      idx === historyRows.length - 1 && m.role === 'user'
+        ? normalizeBanglishPrompt(m.content)
+        : m.content,
     attachments: JSON.parse(m.attachments_json || '[]') as AttachmentPayload[],
   }));
+
+  const userPrefs = getUserCustomInstructions(userId);
+  const compacted = userPrefs.autoCompactionEnabled
+    ? compactMessagesIfNeeded(rawRouterMessages, effectiveModel.maxInputTokens || 128000)
+    : { messages: rawRouterMessages, wasCompacted: false };
+  const routerMessages = compacted.messages;
+
+  if (!parsed.data.regenerate) {
+    try {
+      extractAndSaveMemoriesFromTurn(userId, parsed.data.content, conversationId);
+    } catch {
+      // Non-fatal memory extraction failure
+    }
+  }
 
   // Set up SSE headers
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -1884,9 +1913,47 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
       ? loadOwnedActiveSkillsByIds(userId, parsed.data.skillIds)
       : [];
   const skillsSystemBlock = formatActiveSkillsSystemBlock(activeSkills);
-  const systemInstruction = skillsSystemBlock
-    ? `${baseSystemInstruction}\n\n${skillsSystemBlock}`
-    : baseSystemInstruction;
+  const memoryBlock = buildMemoryAndInstructionsPrompt(userId);
+  const convRowForProject = db
+    .prepare('SELECT project_id FROM conversations WHERE id = ?')
+    .get(conversationId) as { project_id: string | null } | undefined;
+  let knowledgeRagBlock = '';
+  if (convRowForProject?.project_id) {
+    // Auto-index attached text/PDF documents into Project RAG in the background
+    for (const att of attachments) {
+      if (att.textContent && att.textContent.trim().length > 80) {
+        try {
+          const doc = ingestProjectKnowledgeDoc({
+            userId,
+            projectId: convRowForProject.project_id,
+            fileName: att.name,
+            mimeType: att.mimeType,
+            content: att.textContent,
+          });
+          void embedProjectKnowledgeDocAsync(doc.id).catch(() => {});
+        } catch {
+          // Non-fatal auto-RAG ingestion error
+        }
+      }
+    }
+    const ragHits = await searchProjectKnowledgeChunksHybrid({
+      userId,
+      projectId: convRowForProject.project_id,
+      query: parsed.data.content,
+      topK: 5,
+    });
+    if (ragHits.length > 0) {
+      knowledgeRagBlock =
+        'Relevant Project Knowledge Base Excerpts (cite file name when using):\n' +
+        ragHits
+          .map((h) => `[File: ${h.fileName} #${h.chunkIndex + 1}]\n${h.content}`)
+          .join('\n\n---\n\n');
+    }
+  }
+
+  const systemInstruction = [baseSystemInstruction, skillsSystemBlock, memoryBlock, knowledgeRagBlock]
+    .filter(Boolean)
+    .join('\n\n');
 
   sendEvent('meta', {
     conversationId,
@@ -2030,16 +2097,17 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
             maxOutputTokens: effectiveModel.maxOutputTokens,
           };
 
+          const normalizedFilePrompt = normalizeBanglishPrompt(parsed.data.content);
           const generatedItem = await generateFileStudioAsset({
             userId,
-            prompt: parsed.data.content,
+            prompt: normalizedFilePrompt,
             format: chosenFormat,
             aspectRatio: safeAr,
             imageStyle: authIntent.imageStyle || 'auto',
             config: fileStudioCfg,
             preferredModelId: preferredStudioModel.id,
             preferredModel: preferredStudioModel,
-            reasoningEffort: parsed.data.reasoningEffort,
+            reasoningEffort: parsed.data.reasoningEffort === 'xhigh' ? 'low' : 'off',
             attachments,
             signal: abortController.signal,
           });
@@ -2099,13 +2167,29 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
                   .join(' / ')
               : '';
 
+          const sectionHeadings = Array.isArray(
+            (generatedItem.structuredData as { sections?: Array<{ heading?: string }> } | undefined)
+              ?.sections
+          )
+            ? (
+                generatedItem.structuredData as { sections: Array<{ heading?: string }> }
+              ).sections
+                .map((s) => s.heading?.trim())
+                .filter((h): h is string => Boolean(h))
+                .slice(0, 8)
+            : [];
+          const sectionsBullets =
+            sectionHeadings.length > 0
+              ? `\n\n${sectionHeadings.map((h) => `- ${h}`).join('\n')}`
+              : '';
+
           const proseSummary = isBanglaOrBanglishPrompt
             ? `আপনার **${generatedItem.title}** (${chosenFormat.toUpperCase()}) ফাইলটি তৈরি হয়ে গেছে। নিচ থেকে প্রিভিউ দেখতে ও সরাসরি ডাউনলোড করতে পারবেন${
                 altFormatText ? `, অথবা ১-ক্লিকে **${altFormatText}** ফরম্যাটেও ডাউনলোড করতে পারবেন` : ''
-              }।`
+              }।${sectionsBullets}`
             : `Your **${generatedItem.title}** (${chosenFormat.toUpperCase()}) file is ready. Use the card above to preview or download it${
                 altFormatText ? `, or convert it to **${altFormatText}** in one click` : ''
-              }.`;
+              }.${sectionsBullets}`;
 
           sendEvent('media', fileMediaItem);
           sendEvent('chunk', { text: proseSummary });
@@ -2493,16 +2577,19 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         !hasActiveMcp &&
         effectiveAuthMode === 'chat'
     );
+    const powerAutoIntent = detectPowerAutoIntent(parsed.data.content, effectiveAuthMode);
     const authAgentActive =
       effectiveAuthMode === 'coding'
         ? parsed.data.agentEnabled !== false || hasActiveMcp
-        : authUseNativeGrounding
-          ? false
-          : Boolean(
-              parsed.data.agentEnabled ||
-                authWebSearchOn ||
-                hasActiveMcp
-            );
+        : powerAutoIntent.kind === 'code_sandbox'
+          ? true
+          : authUseNativeGrounding
+            ? false
+            : Boolean(
+                parsed.data.agentEnabled ||
+                  authWebSearchOn ||
+                  hasActiveMcp
+              );
     const authWebTools = Boolean(
       authWebSearchOn || parsed.data.agentEnabled || effectiveAuthMode === 'coding'
     );
@@ -2543,7 +2630,109 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         req.authUser?.role === 'admin'
       );
 
-    if (isAuthTrio) {
+    if (powerAutoIntent.kind === 'deep_research' && !hasActiveMcp) {
+      const researchStepId = `step-research-${Date.now()}`;
+      sendEvent('agent_step', {
+        id: researchStepId,
+        type: 'search',
+        title: 'Deep Research',
+        detail: 'Planning multi-angle web research…',
+        status: 'running',
+      });
+      const researchRes = await runDeepResearch({
+        userId,
+        conversationId,
+        query: parsed.data.content,
+        providerSlug: effectiveModel.providerSlug,
+        baseUrl: String(effectiveModelRow.base_url),
+        envKeyName: String(effectiveModelRow.env_key_name),
+        modelKey: effectiveModel.modelKey,
+        modelId: effectiveModel.id,
+        signal: abortController.signal,
+        onProgress: (ev) => {
+          sendEvent('agent_step', {
+            id: researchStepId,
+            type: 'search',
+            title: 'Deep Research',
+            detail: ev.detail,
+            status: 'running',
+          });
+        },
+        onChunk: (delta) => sendEvent('chunk', { text: delta }),
+      });
+      sendEvent('agent_step', {
+        id: researchStepId,
+        type: 'search',
+        title: 'Deep Research',
+        detail: `Synthesized ${researchRes.sources.length} sources`,
+        status: 'done',
+      });
+      result = {
+        fullText: researchRes.reportMarkdown,
+        inputTokens: estimateTokenCount(systemInstruction + parsed.data.content),
+        outputTokens: estimateTokenCount(researchRes.reportMarkdown),
+        actualProviderSlug: effectiveModel.providerSlug,
+        actualModelKey: effectiveModel.modelKey,
+        groundingSources: researchRes.sources.map((s) => ({ title: s.title, url: s.url })),
+      };
+    } else if (powerAutoIntent.kind === 'model_compare' && !hasActiveMcp) {
+      const compareStepId = `step-compare-${Date.now()}`;
+      const compareRows = candidateModelRows.slice(0, 3);
+      if (compareRows.length < 2) {
+        compareRows.push(effectiveModelRow);
+      }
+      sendEvent('agent_step', {
+        id: compareStepId,
+        type: 'thinking',
+        title: 'Multi-Model Arena',
+        detail: `Comparing ${compareRows.length} models in parallel…`,
+        status: 'running',
+      });
+      const compareOutputs = await Promise.all(
+        compareRows.map(async (row) => {
+          const m = mapModelRow(row, plan);
+          try {
+            const comp = await routeStreamingCompletion({
+              providerSlug: m.providerSlug,
+              baseUrl: String(row.base_url),
+              envKeyName: String(row.env_key_name),
+              modelKey: m.modelKey,
+              messages: routerMessages,
+              systemInstruction,
+              maxOutputTokens: Math.min(2048, fullOutputBudget),
+              maxRetries: 1,
+              signal: abortController.signal,
+              onChunk: () => {},
+            });
+            return { name: m.displayName, text: comp.fullText, error: null as string | null };
+          } catch (err) {
+            return {
+              name: m.displayName,
+              text: '',
+              error: err instanceof Error ? err.message : 'Failed',
+            };
+          }
+        })
+      );
+      const formattedCompare = compareOutputs
+        .map((o) => `### ${o.name}\n${o.error ? `*Error: ${o.error}*` : o.text}`)
+        .join('\n\n---\n\n');
+      sendEvent('chunk', { text: formattedCompare });
+      sendEvent('agent_step', {
+        id: compareStepId,
+        type: 'thinking',
+        title: 'Multi-Model Arena',
+        detail: `Compared ${compareOutputs.length} models`,
+        status: 'done',
+      });
+      result = {
+        fullText: formattedCompare,
+        inputTokens: estimateTokenCount(systemInstruction + parsed.data.content),
+        outputTokens: estimateTokenCount(formattedCompare),
+        actualProviderSlug: effectiveModel.providerSlug,
+        actualModelKey: effectiveModel.modelKey,
+      };
+    } else if (isAuthTrio) {
       const allAuthActive = candidateModelRows.map((r) => ({ row: r, model: mapModelRow(r, plan) }));
       const authRowMap = new Map(allAuthActive.map((c) => [c.model.id, c.row]));
       authRowMap.set(effectiveModel.id, effectiveModelRow);

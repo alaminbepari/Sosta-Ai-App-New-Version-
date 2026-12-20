@@ -8,6 +8,7 @@ import { hydrateAppStateFromFirestore } from './server/cloudPersistence';
 import { resumeInterruptedMotionJobs } from './server/motionJobRunner';
 import { authRouter } from './server/routes/authRoutes';
 import { handleMcpOAuthCallback, workspaceRouter } from './server/routes/workspaceRoutes';
+import { powerRouter } from './server/routes/powerRoutes';
 import { adminRouter } from './server/routes/adminRoutes';
 import { verifySameOriginMutation } from './server/security';
 import { httpCompressionMiddleware } from './server/httpCompression';
@@ -155,7 +156,8 @@ async function startServer() {
       }
       verifySameOriginMutation(req, res, next);
     },
-    workspaceRouter
+    workspaceRouter,
+    powerRouter
   );
   app.use('/api/admin', verifySameOriginMutation, adminRouter);
 

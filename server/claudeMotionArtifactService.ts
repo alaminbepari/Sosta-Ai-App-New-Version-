@@ -1,11 +1,13 @@
 import crypto from 'node:crypto';
 import {
   getClaudeMotionDimensions,
+  rebalanceMotionSceneTiming,
   type ClaudeMotionAspectRatio,
   type ClaudeMotionBgmMood,
   type ClaudeMotionArtifact,
   type ClaudeMotionDirectorPlan,
   type ClaudeMotionSceneBeat,
+  type ClaudeMotionSfxCue,
   type ClaudeMotionStyle,
   type ClaudeMotionSubtitleCue,
 } from '../shared/claudeMotionArtifact';
@@ -299,7 +301,7 @@ function normalizeScenes(
   if (Array.isArray(rawScenes) && rawScenes.length > 0) {
     const count = rawScenes.length;
     const slice = totalSec / count;
-    return rawScenes.map((item, idx) => {
+    const mapped = rawScenes.map((item, idx) => {
       const s = (item || {}) as Record<string, unknown>;
       const startSec =
         typeof s.startSec === 'number' && Number.isFinite(s.startSec)
@@ -324,18 +326,27 @@ function normalizeScenes(
           typeof s.caption === 'string' && s.caption.trim()
             ? s.caption.trim()
             : subs[idx]?.text || '',
+        sfxCue: (['whoosh', 'pop', 'impact', 'chime', 'riser', 'click', 'none'] as const).includes(
+          String((s as { sfxCue?: string }).sfxCue) as ClaudeMotionSfxCue
+        )
+          ? ((s as { sfxCue?: ClaudeMotionSfxCue }).sfxCue)
+          : undefined,
       };
     });
+    return rebalanceMotionSceneTiming(mapped, totalSec);
   }
 
-  return subs.map((sub, idx) => ({
-    id: `scene-${idx + 1}`,
-    title: `Scene ${idx + 1}`,
-    startSec: sub.startSec,
-    endSec: sub.endSec,
-    visualBeat: `Dynamic visual storytelling for: ${sub.text.slice(0, 80)}`,
-    caption: sub.text,
-  }));
+  return rebalanceMotionSceneTiming(
+    subs.map((sub, idx) => ({
+      id: `scene-${idx + 1}`,
+      title: `Scene ${idx + 1}`,
+      startSec: sub.startSec,
+      endSec: sub.endSec,
+      visualBeat: `Dynamic visual storytelling for: ${sub.text.slice(0, 80)}`,
+      caption: sub.text,
+    })),
+    totalSec
+  );
 }
 
 function createActivityAwareAbort(params: {
@@ -1272,6 +1283,7 @@ DO NOT use a generic repetitive template — design a unique visual layout match
 - Tech/AI/SaaS: sleek Bento cards, glowing UI mockups, animated counters, kinetic typography.
 - Story/Cartoon: full-viewport illustrated SVG scenes, expressive animated characters, speech/thought visuals, smooth parallax.
 - Data/Business/Facts: animated SVG bar/line charts, split-screen stats, icon pipelines.
+- MOTION QUALITY (CRITICAL): Use spring-like easing (overshoot + settle), staggered element entrances (80ms offsets), SVG stroke-dashoffset path-draw animations, animated number counters, and subtle camera pan/zoom (scale 1.0 -> 1.04) across scenes so every transition feels cinematic. Never repeat the same layout on two consecutive scenes.
 
 MANDATORY RULES:
 1. Fill 100vw x 100vh responsively (${width}x${height}, ${params.aspectRatio}) with zero external CDN dependencies (use 'Noto Serif Bengali', 'Inter', system-ui).

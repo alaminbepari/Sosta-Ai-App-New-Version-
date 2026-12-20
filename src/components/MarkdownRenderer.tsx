@@ -1,7 +1,7 @@
 import { memo, useState } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Check, Copy } from 'lucide-react';
+import { Check, Code2, Copy, Eye } from 'lucide-react';
 import { isSafeHttpUrl } from '../../shared/billingLogic';
 
 interface MarkdownRendererProps {
@@ -13,6 +13,9 @@ const REMARK_PLUGINS = [remarkGfm];
 
 const CodeBlock = memo(function CodeBlock({ language, code }: { language: string; code: string }) {
   const [copied, setCopied] = useState(false);
+  const [showPreview, setShowPreview] = useState(false);
+  const normalizedLang = (language || '').toLowerCase();
+  const canPreview = normalizedLang === 'html' || normalizedLang === 'svg';
 
   const handleCopy = async () => {
     try {
@@ -24,23 +27,49 @@ const CodeBlock = memo(function CodeBlock({ language, code }: { language: string
     }
   };
 
+  const previewDoc =
+    normalizedLang === 'svg'
+      ? `<!doctype html><html><body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#fff;">${code}</body></html>`
+      : code;
+
   return (
     <div className="my-3 w-full max-w-full min-w-0 overflow-hidden rounded-xl border border-slate-200 dark:border-[#1E2436] bg-slate-50 dark:bg-[#0B0E17]">
       <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-slate-200 dark:border-[#1E2436] text-xs text-slate-500 dark:text-slate-400">
         <span className="font-mono truncate">{language || 'text'}</span>
-        <button
-          type="button"
-          onClick={handleCopy}
-          aria-label={`Copy ${language || 'code'} snippet`}
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
-        >
-          {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-          <span>{copied ? 'Copied' : 'Copy'}</span>
-        </button>
+        <div className="flex items-center gap-3">
+          {canPreview && (
+            <button
+              type="button"
+              onClick={() => setShowPreview((p) => !p)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300 transition-colors whitespace-nowrap shrink-0"
+            >
+              {showPreview ? <Code2 className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              <span>{showPreview ? 'Code' : 'Preview'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleCopy}
+            aria-label={`Copy ${language || 'code'} snippet`}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+          >
+            {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+            <span>{copied ? 'Copied' : 'Copy'}</span>
+          </button>
+        </div>
       </div>
-      <pre className="p-3.5 w-full max-w-full overflow-x-auto [-webkit-overflow-scrolling:touch] text-[13px] leading-relaxed font-mono text-slate-800 dark:text-slate-200">
-        <code>{code}</code>
-      </pre>
+      {showPreview && canPreview ? (
+        <iframe
+          title={`${normalizedLang} preview`}
+          sandbox="allow-scripts"
+          srcDoc={previewDoc}
+          className="w-full h-72 bg-white border-0"
+        />
+      ) : (
+        <pre className="p-3.5 w-full max-w-full overflow-x-auto [-webkit-overflow-scrolling:touch] text-[13px] leading-relaxed font-mono text-slate-800 dark:text-slate-200">
+          <code>{code}</code>
+        </pre>
+      )}
     </div>
   );
 });

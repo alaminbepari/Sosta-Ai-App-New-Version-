@@ -1,6 +1,6 @@
 import type { ReasoningEffortLevel, WorkspaceMode } from './types';
 
-export type ActiveThinkingLevel = 'medium' | 'high' | 'xhigh';
+export type ActiveThinkingLevel = 'low' | 'medium' | 'high' | 'xhigh';
 export type UserThinkingPreference = 'off' | ActiveThinkingLevel;
 
 export const THINKING_STORAGE_KEY = 'sostaai_thinking_level_v2';
@@ -11,6 +11,12 @@ export const THINKING_LEVEL_OPTIONS: readonly {
   shortLabel: string;
   description: string;
 }[] = [
+  {
+    id: 'low',
+    label: 'Fast',
+    shortLabel: 'Fast',
+    description: 'Quick reasoning for snappy replies',
+  },
   {
     id: 'medium',
     label: 'Medium',
@@ -41,7 +47,7 @@ const HEAVY_CODING_REASONING_RE =
   /(?:\b(?:full[\s-]?stack|multi[\s-]?file|authentication|oauth|database\s+schema|migration|websocket|real[\s-]?time|state\s+machine|compiler|parser|engine)\b)/i;
 
 export function normalizeUserThinkingPreference(raw: unknown): UserThinkingPreference {
-  if (raw === 'medium' || raw === 'high' || raw === 'xhigh') {
+  if (raw === 'low' || raw === 'medium' || raw === 'high' || raw === 'xhigh') {
     return raw;
   }
   return 'off';
@@ -80,11 +86,17 @@ export function resolveSmartReasoningEffort(params: {
   hasAttachments?: boolean;
   isVoiceMode?: boolean;
 }): ReasoningEffortLevel {
+  const trimmed = (params.prompt || '').trim();
+
   if (
     params.requestedEffort === 'medium' ||
     params.requestedEffort === 'high' ||
     params.requestedEffort === 'xhigh'
   ) {
+    // Keep Thinking Mode fast on casual greetings / trivial pings
+    if (!trimmed || CASUAL_GREETING_RE.test(trimmed)) {
+      return 'low';
+    }
     return params.requestedEffort;
   }
 
@@ -97,7 +109,6 @@ export function resolveSmartReasoningEffort(params: {
     return 'off';
   }
 
-  const trimmed = (params.prompt || '').trim();
   if (!trimmed || CASUAL_GREETING_RE.test(trimmed)) {
     return 'off';
   }
