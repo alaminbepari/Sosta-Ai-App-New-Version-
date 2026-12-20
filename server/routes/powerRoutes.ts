@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import type { ProviderSlug } from '../../shared/types';
 import { routeStreamingCompletion, resolveProviderApiKey } from '../aiRouter';
+import { generateCartoonStoryPlan } from '../cartoonStoryService';
 import { db } from '../db';
 import {
   addUserMemory,
@@ -511,4 +512,47 @@ powerRouter.get('/public/share/:token', (req: Request, res: Response) => {
     return;
   }
   res.json({ shared });
+});
+
+// ============================================================================
+// 9. Multi-Character Cartoon Story Generator
+// ============================================================================
+
+powerRouter.post('/motion-video/cartoon-story', requireAuth, powerAiRateLimit, async (req: Request, res: Response) => {
+  const schema = z.object({
+    prompt: z.string().min(3).max(4000),
+    aspectRatio: z.enum(['9:16', '16:9', '1:1']).optional(),
+    durationInSeconds: z.number().min(8).max(45).optional(),
+    modelId: z.string().optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid cartoon story request.' });
+    return;
+  }
+
+  const row = loadActiveModelRow(parsed.data.modelId);
+  if (!row) {
+    res.status(400).json({ error: 'No active AI model available.' });
+    return;
+  }
+
+  const controller = new AbortController();
+  req.on('close', () => controller.abort());
+
+  try {
+    const out = await generateCartoonStoryPlan({
+      prompt: parsed.data.prompt,
+      aspectRatio: parsed.data.aspectRatio,
+      durationInSeconds: parsed.data.durationInSeconds,
+      providerSlug: row.provider_slug as ProviderSlug,
+      baseUrl: row.base_url,
+      envKeyName: row.env_key_name,
+      modelKey: row.model_key,
+      signal: controller.signal,
+    });
+    res.json(out);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Cartoon story generation failed.' });
+  }
 });

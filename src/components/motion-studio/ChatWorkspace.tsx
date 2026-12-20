@@ -483,6 +483,74 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     }
   };
 
+  const handleGenerateCartoonStory = async () => {
+    const prompt = inputText.trim();
+    if (!prompt || voiceLoading || creatingVideoId || statusStep) return;
+    setErrorMsg(null);
+
+    const targetSessionId = activeSession?.id || activeSessionId;
+    const userMsgId = `u-${Date.now()}`;
+    updateSessionMessages(targetSessionId, (prev) => [
+      ...prev,
+      { id: userMsgId, role: 'user', text: `🎬 Cartoon Story: ${prompt}` },
+    ]);
+    setInputText('');
+    scrollToBottom();
+
+    try {
+      setStatusStep('Directing multi-character Cartoon Story...');
+      const res = await fetch('/api/motion-video/cartoon-story', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt,
+          aspectRatio,
+          durationInSeconds: 16,
+          modelId: selectedAnimationModelId,
+        }),
+      });
+      const data = (await res.json()) as {
+        plan?: import('../../../shared/facetalk').FacetalkAnimationPlan;
+        voiceoverScript?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.plan) {
+        throw new Error(data.error || 'Failed to create cartoon story.');
+      }
+
+      let audioUrl: string | undefined;
+      let waveformPeaks: number[] | undefined;
+      if (voiceoverEnabled && data.voiceoverScript) {
+        try {
+          setStatusStep('Recording character dialogue voiceover...');
+          const v = await generateVoice(data.voiceoverScript);
+          audioUrl = v.audioUrl;
+          waveformPeaks = v.waveformPeaks;
+        } catch {
+          // Proceed with silent cartoon + SFX/BGM if TTS unavailable
+        }
+      }
+
+      updateSessionMessages(targetSessionId, (prev) => [
+        ...prev,
+        {
+          id: `cartoon-${Date.now()}`,
+          role: 'video',
+          plan: data.plan!,
+          audioUrl,
+          waveformPeaks,
+          modelUsed: 'Remotion Cartoon Director',
+        },
+      ]);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to generate cartoon story.');
+    } finally {
+      setStatusStep(null);
+      scrollToBottom();
+    }
+  };
+
   const handleAnimateFromVoice = async (voiceCardId: string) => {
     const card = messages.find((m) => m.id === voiceCardId && m.role === 'voice');
     if (!card || card.role !== 'voice') return;
@@ -1151,6 +1219,24 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
             {/* Right Action Buttons */}
             <div className="flex items-center gap-2">
+              {!attachedFootage && !activeSessionJob && (
+                <button
+                  type="button"
+                  onClick={() => void handleGenerateCartoonStory()}
+                  disabled={
+                    !inputText.trim() ||
+                    voiceLoading ||
+                    Boolean(creatingVideoId) ||
+                    Boolean(statusStep)
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-xs font-medium text-amber-700 dark:text-amber-300 disabled:opacity-45 transition"
+                  title="Generate a multi-character animated Cartoon Story video"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                  <span>Cartoon Story</span>
+                </button>
+              )}
+
               {!attachedFootage && voiceoverEnabled && !activeSessionJob && (
                 <button
                   type="button"

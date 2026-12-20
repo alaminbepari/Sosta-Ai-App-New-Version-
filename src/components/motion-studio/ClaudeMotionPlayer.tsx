@@ -59,8 +59,10 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
     const words = cue.text.trim().split(/\s+/);
     const span = Math.max(0.2, cue.endSec - cue.startSec);
     const progress = Math.max(0, Math.min(0.999, (currentTime - cue.startSec) / span));
-    const activeWordIdx = Math.floor(progress * words.length);
-    return { words, activeWordIdx };
+    const fullActiveIdx = Math.floor(progress * words.length);
+    const chunkStart = Math.floor(fullActiveIdx / 4) * 4;
+    const visibleWords = words.slice(chunkStart, chunkStart + 4);
+    return { words: visibleWords, activeWordIdx: fullActiveIdx - chunkStart, chunkKey: `${cue.id}-${chunkStart}` };
   }, [showKaraokeCaptions, artifact.subtitles, currentTime]);
   const [muted, setMuted] = useState(false);
   const [editPrompt, setEditPrompt] = useState('');
@@ -458,21 +460,29 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
           />
           {activeKaraokeWords && (
             <div className="pointer-events-none absolute inset-x-3 bottom-3 flex justify-center">
-              <div className="px-3 py-1 rounded-lg bg-black/55 backdrop-blur-sm text-center text-xs sm:text-sm font-semibold leading-snug shadow-lg">
-                {activeKaraokeWords.words.map((w, idx) => (
-                  <span
-                    key={`${idx}-${w}`}
-                    className={`inline-block mx-0.5 transition-all duration-100 ${
-                      idx === activeKaraokeWords.activeWordIdx
-                        ? 'text-amber-300 scale-110'
-                        : idx < activeKaraokeWords.activeWordIdx
-                          ? 'text-white'
-                          : 'text-white/60'
-                    }`}
-                  >
-                    {w}
-                  </span>
-                ))}
+              <div
+                key={activeKaraokeWords.chunkKey}
+                style={{ fontFamily: "'Hind Siliguri', 'Noto Sans Bengali', 'Plus Jakarta Sans', system-ui, sans-serif" }}
+                className="px-3.5 py-1.5 rounded-xl bg-black/75 backdrop-blur-md border border-amber-400/35 text-center text-sm sm:text-base font-extrabold tracking-tight leading-snug shadow-xl animate-[fadeIn_0.15s_ease-out]"
+              >
+                {activeKaraokeWords.words.map((w, idx) => {
+                  const isActive = idx === activeKaraokeWords.activeWordIdx;
+                  const isSpoken = idx < activeKaraokeWords.activeWordIdx;
+                  return (
+                    <span
+                      key={`${idx}-${w}`}
+                      className={`inline-block mx-0.5 px-1.5 py-0.5 rounded-md transition-all duration-100 ${
+                        isActive
+                          ? 'bg-amber-400 text-neutral-950 scale-110 -translate-y-0.5 shadow-md'
+                          : isSpoken
+                            ? 'text-white'
+                            : 'text-white/50'
+                      }`}
+                    >
+                      {w}
+                    </span>
+                  );
+                })}
               </div>
             </div>
           )}

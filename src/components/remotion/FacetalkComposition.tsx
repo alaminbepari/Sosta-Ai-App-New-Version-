@@ -331,8 +331,36 @@ export const FacetalkComposition: React.FC<FacetalkCompositionProps> = ({
           />
         )}
 
+      {/* AI-Illustrated Pixar / Storybook Full-Bleed Frame (when mediaUrl is provided in cartoon-story) */}
+      {activeScene?.mediaUrl && activeScene.sceneType === 'cartoon-story' && (
+        <AbsoluteFill style={{ pointerEvents: 'none', overflow: 'hidden' }}>
+          <img
+            src={activeScene.mediaUrl}
+            alt=""
+            style={{
+              width: '100%',
+              height: '100%',
+              objectFit: 'cover',
+              transform: `scale(${1.03 + sceneProgress * 0.08}) translateX(${
+                activeScene.cameraMove === 'pan-left'
+                  ? -sceneProgress * 2.5
+                  : activeScene.cameraMove === 'pan-right'
+                    ? sceneProgress * 2.5
+                    : 0
+              }%)`,
+              filter: 'saturate(1.12) contrast(1.04)',
+            }}
+          />
+          <AbsoluteFill
+            style={{
+              background: 'linear-gradient(180deg, rgba(0,0,0,0.18) 0%, rgba(0,0,0,0.05) 55%, rgba(0,0,0,0.62) 100%)',
+            }}
+          />
+        </AbsoluteFill>
+      )}
+
       {/* Public Media Asset Backdrop (Ken Burns + Dark Scrim) */}
-      {activeScene?.mediaUrl && (!activeScene?.environment || activeScene.environment === 'none') && (
+      {activeScene?.mediaUrl && activeScene.sceneType !== 'cartoon-story' && (!activeScene?.environment || activeScene.environment === 'none') && (
         <AbsoluteFill style={{ opacity: 0.34, pointerEvents: 'none', overflow: 'hidden' }}>
           <img
             src={activeScene.mediaUrl}
@@ -485,7 +513,8 @@ export const FacetalkComposition: React.FC<FacetalkCompositionProps> = ({
               </div>
             </div>
 
-            {/* Center Full-Screen (~80% Stage) 2D Characters */}
+            {/* Center Full-Screen (~80% Stage) 2D Characters (hidden when AI Pixar frame is active) */}
+            {!activeScene.mediaUrl && (
             <div
               style={{
                 display: 'flex',
@@ -541,6 +570,7 @@ export const FacetalkComposition: React.FC<FacetalkCompositionProps> = ({
                 );
               })}
             </div>
+            )}
           </div>
         ) : activeScene?.sceneType === 'intro-kinetic' ? (
           <div
@@ -825,52 +855,79 @@ export const FacetalkComposition: React.FC<FacetalkCompositionProps> = ({
         })}
       </div>
 
-      {/* Timed Bengali/English Word-by-Word Kinetic Subtitles */}
+      {/* Timed Bengali/English Word-by-Word Kinetic Subtitles (CapCut / Hormozi Pop) */}
       {activeSubtitle && (() => {
         const subWords = activeSubtitle.text.split(/\s+/).filter(Boolean);
         const subDur = Math.max(0.2, activeSubtitle.endSec - activeSubtitle.startSec);
         const subProg = Math.max(0, Math.min(0.999, (currentSec - activeSubtitle.startSec) / subDur));
         const activeWordIdx = Math.floor(subProg * subWords.length);
+        const chunkStart = Math.floor(activeWordIdx / 4) * 4;
+        const visibleWords = subWords.slice(chunkStart, chunkStart + 4);
+        const localActiveIdx = activeWordIdx - chunkStart;
+        const cueLocalFrame = Math.max(0, Math.round((currentSec - activeSubtitle.startSec) * fps));
+        const cueSpring = spring({
+          frame: cueLocalFrame,
+          fps,
+          config: { damping: 13, stiffness: 220, mass: 0.7 },
+        });
+        const slideY = interpolate(cueSpring, [0, 1], [14 * scale, 0]);
+        const popScale = interpolate(cueSpring, [0, 1], [0.9, 1]);
+
         return (
           <div
             style={{
               position: 'absolute',
-              left: 32 * scale,
-              right: 32 * scale,
-              bottom: (isPortrait ? 195 : 135) * scale,
+              left: 28 * scale,
+              right: 28 * scale,
+              bottom: (isPortrait ? 190 : 130) * scale,
               display: 'flex',
               justifyContent: 'center',
               pointerEvents: 'none',
+              transform: `translateY(${slideY}px) scale(${popScale})`,
+              opacity: cueSpring,
             }}
           >
             <div
               style={{
-                padding: `${10 * scale}px ${20 * scale}px`,
-                borderRadius: 14 * scale,
-                backgroundColor: 'rgba(23, 23, 23, 0.92)',
-                border: `1px solid ${palette.accent}66`,
-                fontSize: Math.round(22 * scale),
-                fontWeight: 700,
+                padding: `${10 * scale}px ${18 * scale}px`,
+                borderRadius: 16 * scale,
+                backgroundColor: 'rgba(12, 14, 20, 0.86)',
+                backdropFilter: 'blur(8px)',
+                border: `1.5px solid ${palette.accent}66`,
+                fontFamily: "'Hind Siliguri', 'Noto Sans Bengali', 'Plus Jakarta Sans', system-ui, sans-serif",
+                fontSize: Math.round(24 * scale),
+                fontWeight: 800,
+                letterSpacing: '-0.01em',
                 textAlign: 'center',
-                boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
+                boxShadow: `0 10px 28px rgba(0,0,0,0.55), 0 0 18px ${palette.accent}22`,
                 display: 'flex',
                 flexWrap: 'wrap',
                 justifyContent: 'center',
-                gap: 6 * scale,
+                alignItems: 'center',
+                gap: 8 * scale,
               }}
             >
-              {subWords.map((w, wi) => (
-                <span
-                  key={wi}
-                  style={{
-                    color: wi === activeWordIdx ? palette.accent : wi < activeWordIdx ? '#FFFFFF' : '#A3A3A3',
-                    transform: wi === activeWordIdx ? 'scale(1.06)' : 'scale(1)',
-                    transition: 'color 0.08s ease',
-                  }}
-                >
-                  {w}
-                </span>
-              ))}
+              {visibleWords.map((w, wi) => {
+                const isActive = wi === localActiveIdx;
+                const isSpoken = wi < localActiveIdx;
+                return (
+                  <span
+                    key={`${chunkStart}-${wi}`}
+                    style={{
+                      display: 'inline-block',
+                      padding: isActive ? `${2 * scale}px ${8 * scale}px` : `${2 * scale}px ${3 * scale}px`,
+                      borderRadius: 8 * scale,
+                      backgroundColor: isActive ? palette.accent : 'transparent',
+                      color: isActive ? '#090D16' : isSpoken ? '#FFFFFF' : 'rgba(255,255,255,0.5)',
+                      transform: isActive ? `scale(1.12) translateY(${-2 * scale}px)` : 'scale(1)',
+                      textShadow: isActive ? 'none' : '0 2px 6px rgba(0,0,0,0.65)',
+                      transition: 'transform 0.1s cubic-bezier(0.22, 1.4, 0.36, 1), background-color 0.1s ease',
+                    }}
+                  >
+                    {w}
+                  </span>
+                );
+              })}
             </div>
           </div>
         );
