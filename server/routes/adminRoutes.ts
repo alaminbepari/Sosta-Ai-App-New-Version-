@@ -31,6 +31,7 @@ import {
 } from '../db';
 import {
   getVoiceProviderReadiness,
+  listCartesiaVoices,
   resolveMotionModelForStage,
   testMotionVoiceProvider,
   type MotionPipelineStage,
@@ -2635,9 +2636,10 @@ const motionVideoAdminConfigSchema = z.object({
   scriptModelId: z.string().trim().min(1).max(100).default('auto'),
   voiceoverEnabled: z.boolean().default(true),
   voiceProvider: z
-    .enum(['auto', 'cartesia', 'elevenlabs', 'gemini', 'openai', 'neural'])
+    .enum(['auto', 'cartesia', 'elevenlabs', 'gemini', 'openai'])
     .optional()
     .default('auto'),
+  cartesiaVoiceId: z.string().trim().max(100).optional().default(''),
   defaultVoiceName: z.enum(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']).default('Kore'),
   storyboardModelId: z.string().trim().min(1).max(100).default('auto'),
   renderCodeModelId: z.string().trim().min(1).max(100).default('auto'),
@@ -2776,6 +2778,7 @@ adminRouter.put('/motion-video', (req, res) => {
       scriptModelId: saved.scriptModelId,
       voiceoverEnabled: saved.voiceoverEnabled,
       voiceProvider: saved.voiceProvider,
+      cartesiaVoiceId: saved.cartesiaVoiceId || '',
       defaultVoiceName: saved.defaultVoiceName,
       storyboardModelId: saved.storyboardModelId,
       renderCodeModelId: saved.renderCodeModelId,
@@ -2799,11 +2802,29 @@ adminRouter.put('/motion-video', (req, res) => {
 
 const motionVoiceTestSchema = z.object({
   provider: z
-    .enum(['auto', 'cartesia', 'elevenlabs', 'gemini', 'openai', 'neural'])
+    .enum(['auto', 'cartesia', 'elevenlabs', 'gemini', 'openai'])
     .optional()
     .default('cartesia'),
   text: z.string().trim().max(400).optional(),
   voiceName: z.enum(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']).optional(),
+  cartesiaVoiceId: z.string().trim().max(100).optional(),
+});
+
+adminRouter.get('/motion-video/cartesia-voices', async (_req, res) => {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 12_000);
+  try {
+    const out = await listCartesiaVoices(ctrl.signal);
+    res.json({
+      ...out,
+      configuredVoiceIdEnv: Boolean(
+        isProviderEnvConfigured('CARTESIA_VOICE_ID') ||
+          (process.env.CARTESIA_VOICE_ID || '').trim()
+      ),
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 });
 
 adminRouter.post('/motion-video/test-voice', async (req, res) => {
@@ -2819,6 +2840,7 @@ adminRouter.post('/motion-video/test-voice', async (req, res) => {
       provider: parsed.data.provider,
       text: parsed.data.text,
       voiceName: parsed.data.voiceName,
+      cartesiaVoiceId: parsed.data.cartesiaVoiceId,
       signal: ctrl.signal,
     });
     res.status(result.ok ? 200 : 502).json({

@@ -234,8 +234,7 @@ export type MotionVoiceProvider =
   | 'cartesia'
   | 'elevenlabs'
   | 'gemini'
-  | 'openai'
-  | 'neural';
+  | 'openai';
 
 export const MOTION_VOICE_PROVIDER_OPTIONS: ReadonlyArray<{
   id: MotionVoiceProvider;
@@ -245,7 +244,7 @@ export const MOTION_VOICE_PROVIDER_OPTIONS: ReadonlyArray<{
   {
     id: 'auto',
     label: 'Auto Smart Failover (Recommended)',
-    description: 'Cartesia Sonic → ElevenLabs → Gemini → OpenAI → Free Neural',
+    description: 'Cartesia Sonic → ElevenLabs → Gemini → OpenAI',
   },
   {
     id: 'cartesia',
@@ -267,11 +266,6 @@ export const MOTION_VOICE_PROVIDER_OPTIONS: ReadonlyArray<{
     label: 'OpenAI TTS',
     description: 'Crisp studio narration via OpenAI audio',
   },
-  {
-    id: 'neural',
-    label: 'Free Neural Voice',
-    description: 'Built-in zero-cost neural voice engine',
-  },
 ];
 
 export interface MotionVideoAdminConfig {
@@ -279,6 +273,7 @@ export interface MotionVideoAdminConfig {
   scriptModelId: string; // 'auto' (prefers GPT) or ai_models.id
   voiceoverEnabled: boolean; // Voiceover master switch (Admin-only control)
   voiceProvider?: MotionVoiceProvider; // Admin-selected voice engine ('auto' | specific provider)
+  cartesiaVoiceId?: string; // Optional locked Cartesia Voice ID ('' = auto match language / CARTESIA_VOICE_ID env)
   defaultVoiceName: MotionVoiceName;
   storyboardModelId: string; // 'auto' (prefers Claude) or ai_models.id
   renderCodeModelId: string; // 'auto' (prefers Claude) or ai_models.id
@@ -299,6 +294,7 @@ export const DEFAULT_MOTION_VIDEO_CONFIG: MotionVideoAdminConfig = {
   scriptModelId: 'auto',
   voiceoverEnabled: true,
   voiceProvider: 'auto',
+  cartesiaVoiceId: '',
   defaultVoiceName: 'Kore',
   storyboardModelId: 'auto',
   renderCodeModelId: 'auto',
@@ -426,7 +422,6 @@ export function normalizeMotionVideoConfig(input: unknown): MotionVideoAdminConf
     'elevenlabs',
     'gemini',
     'openai',
-    'neural',
   ]);
   const voiceProvRaw = String(raw.voiceProvider || '').trim().toLowerCase() as MotionVoiceProvider;
   const voiceProvider: MotionVoiceProvider = validVoiceProviders.has(voiceProvRaw)
@@ -489,6 +484,10 @@ export function normalizeMotionVideoConfig(input: unknown): MotionVideoAdminConf
         ? raw.voiceoverEnabled
         : DEFAULT_MOTION_VIDEO_CONFIG.voiceoverEnabled,
     voiceProvider,
+    cartesiaVoiceId:
+      typeof raw.cartesiaVoiceId === 'string'
+        ? raw.cartesiaVoiceId.trim().slice(0, 100)
+        : '',
     defaultVoiceName,
     storyboardModelId:
       typeof raw.storyboardModelId === 'string' && raw.storyboardModelId.trim()

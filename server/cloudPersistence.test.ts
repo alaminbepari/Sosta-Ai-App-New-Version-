@@ -326,7 +326,7 @@ describe('Cloud Persistence Snapshot & Restore', () => {
         storyboardModelId: 'auto',
         renderCodeModelId: 'auto',
         voiceoverEnabled: false,
-        voiceProvider: 'neural',
+        voiceProvider: 'cartesia',
         defaultVoiceName: 'alloy',
         fallbackToAutoIfUnavailable: false,
         allowedPlanSlugs: ['pro'],

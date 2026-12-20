@@ -1805,7 +1805,6 @@ export const api = {
         elevenlabs: boolean;
         gemini: boolean;
         openai: boolean;
-        neural: boolean;
       };
       resolved: {
         script: { id: string; displayName: string; modelKey: string; providerSlug: string } | null;
@@ -1824,7 +1823,6 @@ export const api = {
         elevenlabs: boolean;
         gemini: boolean;
         openai: boolean;
-        neural: boolean;
       };
       resolved: {
         script: { id: string; displayName: string; modelKey: string; providerSlug: string } | null;
@@ -1836,9 +1834,24 @@ export const api = {
       body: JSON.stringify(config),
     }),
 
+  adminListCartesiaVoices: () =>
+    requestJson<{
+      ok: boolean;
+      configured: boolean;
+      configuredVoiceIdEnv: boolean;
+      voices: Array<{
+        id: string;
+        name: string;
+        language: string;
+        description?: string;
+      }>;
+      error?: string;
+    }>('/api/admin/motion-video/cartesia-voices'),
+
   adminTestMotionVoice: (payload: {
-    provider: 'auto' | 'cartesia' | 'elevenlabs' | 'gemini' | 'openai' | 'neural';
+    provider: 'auto' | 'cartesia' | 'elevenlabs' | 'gemini' | 'openai';
     voiceName?: 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
+    cartesiaVoiceId?: string;
     text?: string;
   }) =>
     requestJson<{
@@ -1852,7 +1865,6 @@ export const api = {
         elevenlabs: boolean;
         gemini: boolean;
         openai: boolean;
-        neural: boolean;
       };
     }>('/api/admin/motion-video/test-voice', {
       method: 'POST',

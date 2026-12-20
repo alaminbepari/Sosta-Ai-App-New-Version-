@@ -20,10 +20,8 @@ import {
   DEFAULT_MOTION_VIDEO_CONFIG,
   MOTION_NO_MODELS_SENTINEL,
   MOTION_NO_PLANS_SENTINEL,
-  MOTION_VOICE_OPTIONS,
   MOTION_VOICE_PROVIDER_OPTIONS,
   type MotionVideoAdminConfig,
-  type MotionVoiceName,
   type MotionVoiceProvider,
 } from '../../shared/motionVideo';
 import type { AIModelRecord } from '../../shared/types';
@@ -53,7 +51,6 @@ interface VoiceProvidersReady {
   elevenlabs: boolean;
   gemini: boolean;
   openai: boolean;
-  neural: boolean;
 }
 
 interface SearchableModelDropdownProps {
@@ -425,7 +422,6 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
     elevenlabs: false,
     gemini: false,
     openai: false,
-    neural: true,
   });
   const [resolved, setResolved] = useState<{
     script: ResolvedModelSummary | null;
@@ -436,6 +432,12 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
   const [modelFilter, setModelFilter] = useState<'all' | 'enabled' | 'story' | 'animation'>('all');
   const [selectedPlanScope, setSelectedPlanScope] = useState<string>('global');
   const [testingVoice, setTestingVoice] = useState(false);
+  const [cartesiaVoices, setCartesiaVoices] = useState<
+    Array<{ id: string; name: string; language: string; description?: string }>
+  >([]);
+  const [cartesiaVoicesLoading, setCartesiaVoicesLoading] = useState(false);
+  const [cartesiaVoicesError, setCartesiaVoicesError] = useState<string | null>(null);
+  const [cartesiaVoiceIdEnvSet, setCartesiaVoiceIdEnvSet] = useState(false);
   const [voiceTestResult, setVoiceTestResult] = useState<{
     ok: boolean;
     message: string;
@@ -470,6 +472,7 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
         ...DEFAULT_MOTION_VIDEO_CONFIG,
         ...data.config,
         voiceProvider: data.config.voiceProvider || 'auto',
+        cartesiaVoiceId: data.config.cartesiaVoiceId || '',
       });
       setModels(data.models);
       setPlans(data.plans);
@@ -625,15 +628,59 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
     [voiceProvidersReady]
   );
 
-  const voiceToneOptions = useMemo(
-    () =>
-      MOTION_VOICE_OPTIONS.map((v) => ({
-        id: v.id,
-        label: v.label,
-        description: v.tone,
-      })),
-    []
-  );
+  const loadCartesiaVoices = useCallback(async () => {
+    setCartesiaVoicesLoading(true);
+    setCartesiaVoicesError(null);
+    try {
+      const res = await api.adminListCartesiaVoices();
+      setCartesiaVoiceIdEnvSet(Boolean(res.configuredVoiceIdEnv));
+      if (res.ok) {
+        setCartesiaVoices(res.voices || []);
+      } else {
+        setCartesiaVoices([]);
+        setCartesiaVoicesError(res.error || 'Could not load Cartesia voices.');
+      }
+    } catch (err) {
+      setCartesiaVoices([]);
+      setCartesiaVoicesError(
+        err instanceof Error ? err.message : 'Failed to fetch Cartesia voices.'
+      );
+    } finally {
+      setCartesiaVoicesLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!loading && voiceProvidersReady.cartesia) {
+      void loadCartesiaVoices();
+    }
+  }, [loading, voiceProvidersReady.cartesia, loadCartesiaVoices]);
+
+  const cartesiaVoiceOptions = useMemo(() => {
+    const base = [
+      {
+        id: '',
+        label: 'Auto (Match Language)',
+        description: cartesiaVoiceIdEnvSet
+          ? 'Uses CARTESIA_VOICE_ID env or auto-discovers by language'
+          : 'Auto-selects Bangla / English / multilingual voice from Cartesia',
+      },
+    ];
+    const mapped = cartesiaVoices.map((v) => ({
+      id: v.id,
+      label: `${v.name} (${v.language.toUpperCase()})`,
+      description: v.description || v.id,
+    }));
+    const currentId = (config.cartesiaVoiceId || '').trim();
+    if (currentId && !mapped.some((m) => m.id === currentId)) {
+      mapped.unshift({
+        id: currentId,
+        label: `Custom Voice (${currentId.slice(0, 8)}…)`,
+        description: currentId,
+      });
+    }
+    return [...base, ...mapped];
+  }, [cartesiaVoices, cartesiaVoiceIdEnvSet, config.cartesiaVoiceId]);
 
   const persistSnapshot = useCallback(
     async (
@@ -728,7 +775,7 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
       const targetProvider = config.voiceProvider || 'auto';
       const res = await api.adminTestMotionVoice({
         provider: targetProvider,
-        voiceName: config.defaultVoiceName,
+        cartesiaVoiceId: (config.cartesiaVoiceId || '').trim(),
       });
       if (res.voiceProvidersReady) {
         setVoiceProvidersReady(res.voiceProvidersReady);
@@ -1230,7 +1277,7 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
               </span>
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Voice engine and voice tone are controlled strictly here. Users do not see any voice model selector in the studio UI.
+              Voice engine and Cartesia Voice ID are controlled strictly here. Users do not see any voice selector in the studio UI.
             </p>
           </div>
 
@@ -1272,17 +1319,49 @@ export function AdminMotionVideoPanel({ onSaved }: AdminMotionVideoPanelProps) {
             }}
           />
 
-          <SleekOptionDropdown<MotionVoiceName>
-            id="mv-voice-preset"
-            label="Default Voice Tone"
-            value={config.defaultVoiceName}
-            disabled={!config.voiceoverEnabled}
-            options={voiceToneOptions}
-            onChange={(val) => {
-              setConfig((prev) => ({ ...prev, defaultVoiceName: val }));
-              markEdited();
-            }}
-          />
+          <div className="space-y-2">
+            <div className="relative">
+              <SleekOptionDropdown<string>
+                id="mv-cartesia-voice-id"
+                label="Cartesia Voice ID"
+                value={config.cartesiaVoiceId || ''}
+                disabled={!config.voiceoverEnabled}
+                options={cartesiaVoiceOptions}
+                onChange={(val) => {
+                  setConfig((prev) => ({ ...prev, cartesiaVoiceId: val }));
+                  markEdited();
+                }}
+              />
+              <button
+                type="button"
+                disabled={!config.voiceoverEnabled || cartesiaVoicesLoading}
+                onClick={() => void loadCartesiaVoices()}
+                title="Refresh voices from Cartesia"
+                className="absolute right-0 top-0 text-[11px] font-medium text-[#4F6BFF] hover:text-[#3B5BFF] inline-flex items-center gap-1 disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`w-3 h-3 ${cartesiaVoicesLoading ? 'animate-spin' : ''}`}
+                />
+                <span>{cartesiaVoicesLoading ? 'Loading…' : 'Load Voices'}</span>
+              </button>
+            </div>
+            <input
+              type="text"
+              value={config.cartesiaVoiceId || ''}
+              disabled={!config.voiceoverEnabled}
+              onChange={(e) => {
+                setConfig((prev) => ({ ...prev, cartesiaVoiceId: e.target.value }));
+                markEdited();
+              }}
+              placeholder="Or paste custom Cartesia Voice ID UUID (blank = Auto)"
+              className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-[#242B3E] bg-slate-50/70 dark:bg-[#0B0E17] text-xs font-mono text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-[#4F6BFF] disabled:opacity-50"
+            />
+            {cartesiaVoicesError && (
+              <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                {cartesiaVoicesError}
+              </p>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">

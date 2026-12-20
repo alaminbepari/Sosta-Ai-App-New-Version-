@@ -1262,7 +1262,7 @@ Return ONLY valid JSON (no markdown commentary outside the JSON) matching this e
   ]
 }
 RULES:
-- Match the user's language naturally (Bangla, Banglish, or English) for voiceoverText and titles.
+- Match the user's language naturally (Bangla, English, Hindi, Arabic, etc.) for voiceoverText and titles. When the user writes in Bangla or Banglish requesting Bangla narration, write voiceoverText in proper Bangla script (বাংলা) so text-to-speech pronounces every word naturally.
 - If the user already wrote a direct voiceover narration script, preserve their voiceover wording closely while splitting it cleanly into ${sceneCountHint} timed scenes. If they provided a brief or topic, craft natural spoken narration.
 - Create ${sceneCountHint} crisp scenes whose estimatedDurationSec values sum EXACTLY to ${params.durationSec} seconds.
 - Pace each scene's voiceoverText realistically at ~2.2 words per second (~10-14 words for a 5-second scene).
@@ -1405,14 +1405,12 @@ export function getVoiceProviderReadiness(): {
   elevenlabs: boolean;
   gemini: boolean;
   openai: boolean;
-  neural: boolean;
 } {
   return {
     cartesia: isProviderEnvConfigured('CARTESIA_API_KEY'),
     elevenlabs: isProviderEnvConfigured('ELEVENLABS_API_KEY'),
     gemini: isProviderEnvConfigured('GEMINI_API_KEY'),
     openai: isProviderEnvConfigured('OPENAI_API_KEY'),
-    neural: true,
   };
 }
 
@@ -1609,172 +1607,40 @@ export function detectVoiceEmotionFromText(text: string): Exclude<MotionVoiceEmo
   return 'calm';
 }
 
-function humanizeSpeechText(text: string): string {
-  return (text || '')
-    .replace(/[<>&"']/g, ' ')
-    .replace(/[—–|]+/g, ', ')
-    .replace(/\.\.\.+/g, ', ')
-    .replace(/;/g, ', ')
-    .replace(/\s+/g, ' ')
-    .trim();
+const cachedCartesiaFallbackVoiceByLang = new Map<string, string>();
+
+export function detectSpeechLanguageFromText(text: string): string {
+  const sample = (text || '').trim();
+  if (!sample) return 'en';
+  if (/[\u0980-\u09FF]/.test(sample)) return 'bn';
+  if (/[\u0900-\u097F]/.test(sample)) return 'hi';
+  if (/[\u0600-\u06FF]/.test(sample)) {
+    // Distinguish Urdu-specific Arabic script characters from standard Arabic
+    if (/[\u0679\u0688\u0691\u06BA\u06BE\u06C1\u06D2]/.test(sample)) return 'ur';
+    return 'ar';
+  }
+  if (/[\u3040-\u30FF]/.test(sample)) return 'ja';
+  if (/[\uAC00-\uD7AF]/.test(sample)) return 'ko';
+  if (/[\u4E00-\u9FFF]/.test(sample)) return 'zh';
+  if (/[\u0400-\u04FF]/.test(sample)) return 'ru';
+  return 'en';
 }
-
-async function synthesizeClipWithFreeEdgeTts(params: {
-  text: string;
-  voiceName: MotionVoiceName;
-  emotion?: MotionVoiceEmotion;
-}): Promise<{ audioDataUrl: string; audioDurationSec: number; resolvedEmotion: Exclude<MotionVoiceEmotion, 'auto'> }> {
-  const { MsEdgeTTS, OUTPUT_FORMAT, ProsodyOptions } = await import('msedge-tts');
-  const resolvedEmotion: Exclude<MotionVoiceEmotion, 'auto'> =
-    params.emotion && params.emotion !== 'auto'
-      ? params.emotion
-      : detectVoiceEmotionFromText(params.text);
-
-  const hasBangla = /[\u0980-\u09FF]/.test(params.text);
-  const edgeVoice = hasBangla
-    ? params.voiceName === 'Charon' || params.voiceName === 'Fenrir'
-      ? 'bn-BD-PradeepNeural'
-      : 'bn-BD-NabanitaNeural'
-    : params.voiceName === 'Puck'
-    ? 'en-US-GuyNeural'
-    : params.voiceName === 'Charon'
-    ? 'en-US-ChristopherNeural'
-    : params.voiceName === 'Fenrir'
-    ? 'en-US-EricNeural'
-    : params.voiceName === 'Zephyr'
-    ? 'en-US-JennyNeural'
-    : 'en-US-AriaNeural';
-
-  const prosody = new ProsodyOptions();
-  if (resolvedEmotion === 'happy') {
-    prosody.rate = '+10%';
-    prosody.pitch = '+9Hz';
-  } else if (resolvedEmotion === 'angry') {
-    prosody.rate = '+13%';
-    prosody.pitch = '-6Hz';
-    prosody.volume = 100;
-  } else if (resolvedEmotion === 'confused') {
-    prosody.rate = '-5%';
-    prosody.pitch = '+13Hz';
-  } else if (resolvedEmotion === 'sad') {
-    prosody.rate = '-11%';
-    prosody.pitch = '-9Hz';
-  } else {
-    // Natural human storyteller cadence
-    prosody.rate = '+2%';
-    prosody.pitch = '+2Hz';
-  }
-
-  const spokenText = humanizeSpeechText(params.text);
-  // Split long scripts into <=140-char sentences so msedge-tts WebSocket never drops mid-stream
-  const rawSentences = spokenText
-    .split(/(?<=[।.!?])\s+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const chunksToSynth: string[] = [];
-  for (const sent of rawSentences.length > 0 ? rawSentences : [spokenText]) {
-    if (sent.length <= 140) {
-      chunksToSynth.push(sent);
-    } else {
-      const subWords = sent.split(/\s+/);
-      let cur = '';
-      for (const w of subWords) {
-        if ((cur + ' ' + w).trim().length > 140 && cur) {
-          chunksToSynth.push(cur.trim());
-          cur = w;
-        } else {
-          cur = (cur + ' ' + w).trim();
-        }
-      }
-      if (cur) chunksToSynth.push(cur.trim());
-    }
-  }
-
-  const synthSegment = async (segText: string, useProsody: boolean): Promise<Buffer> => {
-    const tts = new MsEdgeTTS();
-    try {
-      await tts.setMetadata(edgeVoice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-      const { audioStream } = useProsody
-        ? tts.toStream(segText, prosody)
-        : tts.toStream(segText);
-
-      const chunks: Buffer[] = [];
-      try {
-        await new Promise<void>((resolve, reject) => {
-          audioStream.on('data', (chunk: Buffer | Uint8Array) => {
-            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-          });
-          audioStream.on('end', () => resolve());
-          audioStream.on('error', (err: Error) => reject(err));
-        });
-      } catch (streamErr) {
-        const partial = Buffer.concat(chunks);
-        if (partial.length >= 512) {
-          return partial;
-        }
-        throw streamErr;
-      }
-      return Buffer.concat(chunks);
-    } finally {
-      try {
-        (tts as unknown as { close?: () => void }).close?.();
-      } catch {
-        // Ignore close errors
-      }
-    }
-  };
-
-  const allBuffers: Buffer[] = [];
-  let lastSegError: unknown = null;
-  for (const seg of chunksToSynth) {
-    let segBuf: Buffer | null = null;
-    try {
-      segBuf = await synthSegment(seg, true);
-    } catch {
-      try {
-        segBuf = await synthSegment(seg, false);
-      } catch (err2) {
-        await new Promise((r) => setTimeout(r, 250));
-        try {
-          const plainSeg = seg.replace(/[^\p{L}\p{N}\s,.!?।]/gu, ' ').replace(/\s+/g, ' ').trim();
-          if (plainSeg) {
-            segBuf = await synthSegment(plainSeg, false);
-          }
-        } catch (err3) {
-          lastSegError = err3 || err2;
-        }
-      }
-    }
-    if (segBuf && segBuf.length > 0) allBuffers.push(segBuf);
-  }
-
-  const buf = Buffer.concat(allBuffers);
-  if (buf.length < 256) {
-    throw (lastSegError instanceof Error ? lastSegError : new Error('Free Edge TTS returned empty audio'));
-  }
-  const durationSec = Math.max(1.5, Number((buf.length / 6000).toFixed(2)));
-  return {
-    audioDataUrl: `data:audio/mpeg;base64,${buf.toString('base64')}`,
-    audioDurationSec: durationSec,
-    resolvedEmotion,
-  };
-}
-
-let cachedCartesiaFallbackVoiceId: string | null = null;
 
 async function resolveFallbackCartesiaVoiceId(
   apiKey: string,
   authMode: 'x-api-key' | 'bearer',
   apiVersion: string,
+  language: string,
   signal?: AbortSignal
 ): Promise<string | null> {
-  if (cachedCartesiaFallbackVoiceId) return cachedCartesiaFallbackVoiceId;
+  const cached = cachedCartesiaFallbackVoiceByLang.get(language);
+  if (cached) return cached;
   try {
     const authHeaders: Record<string, string> =
       authMode === 'x-api-key'
         ? { 'X-API-Key': apiKey }
         : { Authorization: `Bearer ${apiKey}` };
-    const res = await fetch('https://api.cartesia.ai/voices?limit=10', {
+    const res = await fetch('https://api.cartesia.ai/voices?limit=50', {
       method: 'GET',
       headers: {
         ...authHeaders,
@@ -1787,10 +1653,20 @@ async function resolveFallbackCartesiaVoiceId(
       | Array<{ id?: string; language?: string }>
       | { data?: Array<{ id?: string; language?: string }> };
     const list = Array.isArray(data) ? data : Array.isArray(data?.data) ? data.data : [];
-    const firstValid = list.find((v) => typeof v?.id === 'string' && v.id.trim().length > 10);
+    const targetPrefix = language.toLowerCase();
+    const langMatch = list.find(
+      (v) =>
+        typeof v?.id === 'string' &&
+        v.id.trim().length > 10 &&
+        typeof v.language === 'string' &&
+        v.language.toLowerCase().startsWith(targetPrefix)
+    );
+    const firstValid =
+      langMatch || list.find((v) => typeof v?.id === 'string' && v.id.trim().length > 10);
     if (firstValid?.id) {
-      cachedCartesiaFallbackVoiceId = firstValid.id.trim();
-      return cachedCartesiaFallbackVoiceId;
+      const id = firstValid.id.trim();
+      cachedCartesiaFallbackVoiceByLang.set(language, id);
+      return id;
     }
   } catch {
     // Ignore discovery failure
@@ -1798,29 +1674,119 @@ async function resolveFallbackCartesiaVoiceId(
   return null;
 }
 
+export interface CartesiaVoiceSummary {
+  id: string;
+  name: string;
+  language: string;
+  description?: string;
+}
+
+export async function listCartesiaVoices(
+  signal?: AbortSignal
+): Promise<{
+  ok: boolean;
+  configured: boolean;
+  voices: CartesiaVoiceSummary[];
+  error?: string;
+}> {
+  const apiKey = resolveProviderApiKey('CARTESIA_API_KEY');
+  if (!apiKey) {
+    return {
+      ok: false,
+      configured: false,
+      voices: [],
+      error: 'CARTESIA_API_KEY is not configured on this server.',
+    };
+  }
+  const apiVersion = '2025-04-16';
+  const fetchWithAuth = async (authMode: 'x-api-key' | 'bearer') => {
+    const authHeaders: Record<string, string> =
+      authMode === 'x-api-key'
+        ? { 'X-API-Key': apiKey }
+        : { Authorization: `Bearer ${apiKey}` };
+    return fetch('https://api.cartesia.ai/voices?limit=100', {
+      method: 'GET',
+      headers: {
+        ...authHeaders,
+        'Cartesia-Version': apiVersion,
+      },
+      signal,
+    });
+  };
+
+  try {
+    let res = await fetchWithAuth('x-api-key');
+    if (res.status === 401) {
+      res = await fetchWithAuth('bearer');
+    }
+    if (!res.ok) {
+      const errText = (await res.text().catch(() => '')).slice(0, 200);
+      return {
+        ok: false,
+        configured: true,
+        voices: [],
+        error: `Cartesia voices status ${res.status}${errText ? `: ${errText}` : ''}`,
+      };
+    }
+    const raw = (await res.json()) as
+      | Array<{ id?: string; name?: string; language?: string; description?: string }>
+      | { data?: Array<{ id?: string; name?: string; language?: string; description?: string }> };
+    const list = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : [];
+    const voices: CartesiaVoiceSummary[] = list
+      .filter((v): v is { id: string; name?: string; language?: string; description?: string } =>
+        Boolean(v && typeof v.id === 'string' && v.id.trim().length > 6)
+      )
+      .map((v) => ({
+        id: v.id.trim(),
+        name: typeof v.name === 'string' && v.name.trim() ? v.name.trim() : v.id.trim().slice(0, 8),
+        language: typeof v.language === 'string' && v.language.trim() ? v.language.trim() : 'multi',
+        description:
+          typeof v.description === 'string' && v.description.trim()
+            ? v.description.trim().slice(0, 120)
+            : undefined,
+      }));
+    return {
+      ok: true,
+      configured: true,
+      voices,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      configured: true,
+      voices: [],
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 async function synthesizeClipWithCartesiaTts(params: {
   text: string;
+  voiceIdOverride?: string;
   signal?: AbortSignal;
 }): Promise<{ audioDataUrl: string; audioDurationSec: number; modelUsed: string }> {
   const apiKey = resolveProviderApiKey('CARTESIA_API_KEY');
   if (!apiKey) {
     throw new Error('CARTESIA_API_KEY not configured');
   }
+  const detectedLang = detectSpeechLanguageFromText(params.text);
+  const overrideId = (params.voiceIdOverride || '').trim();
   const configuredVoiceId =
+    overrideId ||
     resolveProviderApiKey('CARTESIA_VOICE_ID') ||
     (process.env.CARTESIA_VOICE_ID || '').trim();
   let voiceId =
     configuredVoiceId ||
-    cachedCartesiaFallbackVoiceId ||
+    cachedCartesiaFallbackVoiceByLang.get(detectedLang) ||
     'a0e99841-438c-4a64-b679-ae501e7d6091';
-  const hasBangla = /[\u0980-\u09FF]/.test(params.text);
 
   const callCartesia = async (
     apiVersion: string,
     modelId: string,
     authMode: 'x-api-key' | 'bearer',
     vId: string,
-    includeLanguage: boolean
+    includeLanguage: boolean,
+    sampleRate: 44100 | 24000 = 44100
   ) => {
     const authHeaders: Record<string, string> =
       authMode === 'x-api-key'
@@ -1836,11 +1802,11 @@ async function synthesizeClipWithCartesiaTts(params: {
       output_format: {
         container: 'wav',
         encoding: 'pcm_s16le',
-        sample_rate: 24000,
+        sample_rate: sampleRate,
       },
     };
     if (includeLanguage) {
-      body.language = hasBangla ? 'bn' : 'en';
+      body.language = detectedLang;
     }
     return fetch('https://api.cartesia.ai/tts/bytes', {
       method: 'POST',
@@ -1857,37 +1823,55 @@ async function synthesizeClipWithCartesiaTts(params: {
   let authMode: 'x-api-key' | 'bearer' = 'x-api-key';
   let modelUsed = 'sonic-3';
   const apiVersion = '2025-04-16';
+  let sampleRate: 44100 | 24000 = 44100;
 
-  let res = await callCartesia(apiVersion, modelUsed, authMode, voiceId, true);
+  let res = await callCartesia(apiVersion, modelUsed, authMode, voiceId, true, sampleRate);
 
   if (res.status === 401) {
     authMode = 'bearer';
-    res = await callCartesia(apiVersion, modelUsed, authMode, voiceId, true);
+    res = await callCartesia(apiVersion, modelUsed, authMode, voiceId, true, sampleRate);
   }
 
   if (res.status === 400 || res.status === 404 || res.status === 422) {
     const errSnippet = (await res.text().catch(() => '')).slice(0, 260);
-    // If the default voice ID was rejected or not found, dynamically discover an active voice from the account
-    if (!configuredVoiceId && /voice|not found|invalid/i.test(errSnippet)) {
+    // If 44.1 kHz was rejected, retry at 24 kHz
+    if (/sample.?rate|44100/i.test(errSnippet)) {
+      sampleRate = 24000;
+      res = await callCartesia(apiVersion, modelUsed, authMode, voiceId, true, sampleRate);
+    }
+    // If the default voice ID was rejected or incompatible with the detected language, discover a matching voice from the account
+    if (
+      (res.status === 400 || res.status === 404 || res.status === 422) &&
+      !configuredVoiceId &&
+      /voice|not found|invalid|language/i.test(errSnippet)
+    ) {
       const discovered = await resolveFallbackCartesiaVoiceId(
         apiKey,
         authMode,
         apiVersion,
+        detectedLang,
         params.signal
       );
       if (discovered && discovered !== voiceId) {
         voiceId = discovered;
-        res = await callCartesia(apiVersion, modelUsed, authMode, voiceId, true);
+        res = await callCartesia(apiVersion, modelUsed, authMode, voiceId, true, sampleRate);
       }
     }
     // Retry without explicit language parameter if language code was rejected on this voice/model
     if (res.status === 400 || res.status === 422) {
-      res = await callCartesia(apiVersion, modelUsed, authMode, voiceId, false);
+      res = await callCartesia(apiVersion, modelUsed, authMode, voiceId, false, sampleRate);
     }
     // Fallback to sonic-2 if sonic-3 is unavailable on the account
     if (res.status === 400 || res.status === 404 || res.status === 422) {
       modelUsed = 'sonic-2';
-      res = await callCartesia(apiVersion, modelUsed, authMode, voiceId, !hasBangla);
+      res = await callCartesia(
+        apiVersion,
+        modelUsed,
+        authMode,
+        voiceId,
+        detectedLang !== 'bn',
+        sampleRate
+      );
     }
     if (!res.ok) {
       const finalDetail = (await res.text().catch(() => '')).slice(0, 240) || errSnippet;
@@ -1913,25 +1897,26 @@ async function synthesizeClipWithCartesiaTts(params: {
 }
 
 function resolveOrderedVoiceProviders(
-  preferred: 'auto' | 'cartesia' | 'elevenlabs' | 'gemini' | 'openai' | 'neural' | undefined
-): Array<'cartesia' | 'elevenlabs' | 'gemini' | 'openai' | 'neural'> {
-  const defaultOrder: Array<'cartesia' | 'elevenlabs' | 'gemini' | 'openai' | 'neural'> = [
+  preferred: 'auto' | 'cartesia' | 'elevenlabs' | 'gemini' | 'openai' | undefined
+): Array<'cartesia' | 'elevenlabs' | 'gemini' | 'openai'> {
+  const defaultOrder: Array<'cartesia' | 'elevenlabs' | 'gemini' | 'openai'> = [
     'cartesia',
     'elevenlabs',
     'gemini',
     'openai',
-    'neural',
   ];
   if (!preferred || preferred === 'auto') {
     return defaultOrder;
   }
-  return [preferred, ...defaultOrder.filter((p) => p !== preferred)];
+  // When admin explicitly locks a specific studio provider, stick to it strictly
+  return [preferred];
 }
 
 export async function testMotionVoiceProvider(params: {
-  provider: 'auto' | 'cartesia' | 'elevenlabs' | 'gemini' | 'openai' | 'neural';
+  provider: 'auto' | 'cartesia' | 'elevenlabs' | 'gemini' | 'openai';
   text?: string;
   voiceName?: MotionVoiceName;
+  cartesiaVoiceId?: string;
   signal?: AbortSignal;
 }): Promise<{
   ok: boolean;
@@ -1944,6 +1929,11 @@ export async function testMotionVoiceProvider(params: {
     (params.text || '').trim() || 'Hello! Voice engine connection verified.';
   const safeVoice: MotionVoiceName =
     params.voiceName && VALID_MOTION_VOICES.has(params.voiceName) ? params.voiceName : 'Kore';
+  const adminCfg = getMotionVideoConfig();
+  const effectiveCartesiaVoiceId =
+    params.cartesiaVoiceId !== undefined
+      ? params.cartesiaVoiceId.trim()
+      : (adminCfg.cartesiaVoiceId || '').trim();
 
   // Clear cached rejection so a fresh admin test always probes the live API
   clearRejectedTtsKeyCache();
@@ -1954,12 +1944,13 @@ export async function testMotionVoiceProvider(params: {
       try {
         const out = await synthesizeClipWithCartesiaTts({
           text: sampleText,
+          voiceIdOverride: effectiveCartesiaVoiceId || undefined,
           signal: params.signal,
         });
         return {
           ok: true,
           provider: 'cartesia',
-          engineLabel: `Cartesia ${out.modelUsed} (${safeVoice})`,
+          engineLabel: `Cartesia ${out.modelUsed}${effectiveCartesiaVoiceId ? ` (${effectiveCartesiaVoiceId.slice(0, 8)}…)` : ' (Auto Voice)'}`,
           audioDurationSec: out.audioDurationSec,
         };
       } catch (err) {
@@ -2023,18 +2014,6 @@ export async function testMotionVoiceProvider(params: {
         audioDurationSec: out.audioDurationSec,
       };
     }
-    if (params.provider === 'neural') {
-      const out = await synthesizeClipWithFreeEdgeTts({
-        text: sampleText,
-        voiceName: safeVoice,
-      });
-      return {
-        ok: true,
-        provider: 'neural',
-        engineLabel: `Human Neural Voice (${safeVoice} · ${out.resolvedEmotion})`,
-        audioDurationSec: out.audioDurationSec,
-      };
-    }
 
     const autoOut = await synthesizeMotionTtsClip({
       text: sampleText,
@@ -2093,12 +2072,13 @@ export async function synthesizeMotionTtsClip(params: {
         try {
           const cartesia = await synthesizeClipWithCartesiaTts({
             text: clean,
+            voiceIdOverride: (adminCfg.cartesiaVoiceId || '').trim() || undefined,
             signal: params.signal,
           });
           return {
             audioDataUrl: cartesia.audioDataUrl,
             audioDurationSec: cartesia.audioDurationSec,
-            engineLabel: `Cartesia Sonic (${safeVoice})`,
+            engineLabel: `Cartesia Sonic (${cartesia.modelUsed})`,
             resolvedEmotion,
           };
         } catch (err) {
@@ -2174,25 +2154,13 @@ export async function synthesizeMotionTtsClip(params: {
       }
       continue;
     }
-
-    if (provider === 'neural') {
-      try {
-        const freeOut = await synthesizeClipWithFreeEdgeTts({
-          text: clean,
-          voiceName: safeVoice,
-          emotion: params.emotion,
-        });
-        return {
-          ...freeOut,
-          engineLabel: `Human Neural Voice (${safeVoice} · ${freeOut.resolvedEmotion})`,
-        };
-      } catch (err) {
-        lastError = err;
-      }
-    }
   }
 
-  throw lastError instanceof Error ? lastError : new Error('All voice engines failed to synthesize audio.');
+  throw lastError instanceof Error
+    ? lastError
+    : new Error(
+        'No studio voice provider is configured or available. Set CARTESIA_API_KEY, ELEVENLABS_API_KEY, GEMINI_API_KEY, or OPENAI_API_KEY.'
+      );
 }
 
 async function synthesizeSceneVoiceoversMultiProvider(params: {
@@ -2279,6 +2247,7 @@ async function synthesizeSceneVoiceoversMultiProvider(params: {
             const ok = await tryProvider('Cartesia Sonic', () =>
               synthesizeClipWithCartesiaTts({
                 text: snippet,
+                voiceIdOverride: (adminCfg.cartesiaVoiceId || '').trim() || undefined,
                 signal: params.signal,
               })
             );
@@ -2321,16 +2290,6 @@ async function synthesizeSceneVoiceoversMultiProvider(params: {
             );
             if (ok) return;
           }
-
-          if (provider === 'neural') {
-            const ok = await tryProvider('Free Neural Voice', () =>
-              synthesizeClipWithFreeEdgeTts({
-                text: snippet,
-                voiceName: safeVoice,
-              })
-            );
-            if (ok) return;
-          }
         }
       })
     );
@@ -2338,7 +2297,14 @@ async function synthesizeSceneVoiceoversMultiProvider(params: {
 
   return {
     clips,
-    engineLabel: clips.size > 0 ? `${usedProviderName} (${safeVoice})` : 'Browser Voice Ready',
+    engineLabel:
+      clips.size > 0
+        ? `${usedProviderName} (${safeVoice})`
+        : 'Voice Provider Unavailable',
+    warning:
+      clips.size === 0
+        ? 'No studio voice engine produced audio. Verify CARTESIA_API_KEY (or another configured voice provider key) in Settings -> Secrets.'
+        : undefined,
   };
 }
 
@@ -2706,7 +2672,7 @@ RULES:
       renderCode: '',
       usedFallbackTemplate: false,
       modelsUsed: {
-        voiceover: wantVoiceover ? 'Browser Voice Ready' : 'Muted',
+        voiceover: wantVoiceover ? 'Pending Voice Key' : 'Muted',
         storyboard: storyboardModelName,
         renderCode: `Remotion ${motionDimension} Engine`,
       },

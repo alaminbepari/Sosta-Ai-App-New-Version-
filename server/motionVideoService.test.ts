@@ -668,7 +668,6 @@ describe('AI Motion Video Service & Runtime', () => {
         elevenlabs: false,
         gemini: false,
         openai: false,
-        neural: true,
       });
 
       const claudeCandidates = resolveClaudeMotionCandidates('auto');
@@ -686,6 +685,188 @@ describe('AI Motion Video Service & Runtime', () => {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
       }
+    }
+  });
+
+  it('auto-detects Bangla/English/multilingual speech and selects matching Cartesia language & voice', async () => {
+    const {
+      clearRejectedTtsKeyCache,
+      detectSpeechLanguageFromText,
+      synthesizeMotionTtsClip,
+    } = await import('./motionVideoService');
+
+    assert.equal(detectSpeechLanguageFromText('আমাদের নতুন প্রোডাক্ট লঞ্চ হচ্ছে!'), 'bn');
+    assert.equal(detectSpeechLanguageFromText('Launch your new product today!'), 'en');
+    assert.equal(detectSpeechLanguageFromText('नमस्ते दुनिया'), 'hi');
+    assert.equal(detectSpeechLanguageFromText('مرحبا بالعالم'), 'ar');
+    assert.equal(detectSpeechLanguageFromText('آپ کیسے ہیں'), 'ur');
+
+    const prevKey = process.env.CARTESIA_API_KEY;
+    const prevVoiceId = process.env.CARTESIA_VOICE_ID;
+    const prevFetch = globalThis.fetch;
+    const prevMotionCfg = getMotionVideoConfig();
+    saveMotionVideoConfig({ ...prevMotionCfg, voiceProvider: 'cartesia', voiceoverEnabled: true });
+
+    try {
+      clearRejectedTtsKeyCache();
+      process.env.CARTESIA_API_KEY = 'sk_car_lang_test_123456';
+      delete process.env.CARTESIA_VOICE_ID;
+
+      const sentBodies: Array<Record<string, unknown>> = [];
+      let discoveredVoice = false;
+
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/voices')) {
+          discoveredVoice = true;
+          return new Response(
+            JSON.stringify({
+              data: [
+                { id: '11111111-1111-1111-1111-111111111111', language: 'en' },
+                { id: '22222222-2222-2222-2222-222222222222', language: 'bn' },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.includes('/tts/bytes')) {
+          const parsed = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+          sentBodies.push(parsed);
+          const vId = (parsed.voice as { id?: string } | undefined)?.id;
+          if (parsed.language === 'bn' && vId !== '22222222-2222-2222-2222-222222222222') {
+            return new Response('Voice does not support language bn', { status: 400 });
+          }
+          // Minimal valid WAV header (44 bytes + 4 bytes silence)
+          const wav = Buffer.alloc(48);
+          wav.write('RIFF', 0);
+          wav.writeUInt32LE(40, 4);
+          wav.write('WAVE', 8);
+          wav.write('fmt ', 12);
+          wav.writeUInt32LE(16, 16);
+          wav.writeUInt16LE(1, 20);
+          wav.writeUInt16LE(1, 22);
+          wav.writeUInt32LE(24000, 24);
+          wav.writeUInt32LE(48000, 28);
+          wav.writeUInt16LE(2, 32);
+          wav.writeUInt16LE(16, 34);
+          wav.write('data', 36);
+          wav.writeUInt32LE(4, 40);
+          return new Response(wav, { status: 200, headers: { 'Content-Type': 'audio/wav' } });
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      }) as typeof fetch;
+
+      const bnOut = await synthesizeMotionTtsClip({
+        text: 'স্বাগতম আমাদের বাংলা ভিডিও স্টুডিওতে।',
+        voiceName: 'Kore',
+      });
+      assert.equal(discoveredVoice, true);
+      assert.equal(sentBodies[0].language, 'bn');
+      assert.equal(
+        (sentBodies[0].output_format as { sample_rate?: number } | undefined)?.sample_rate,
+        44100
+      );
+      assert.equal((sentBodies[1].voice as { id?: string }).id, '22222222-2222-2222-2222-222222222222');
+      assert.match(bnOut.engineLabel, /Cartesia Sonic/i);
+
+      const enOut = await synthesizeMotionTtsClip({
+        text: 'Welcome to our English video studio.',
+        voiceName: 'Kore',
+      });
+      assert.equal(sentBodies[sentBodies.length - 1].language, 'en');
+      assert.match(enOut.engineLabel, /Cartesia Sonic/i);
+    } finally {
+      clearRejectedTtsKeyCache();
+      globalThis.fetch = prevFetch;
+      saveMotionVideoConfig(prevMotionCfg);
+      if (prevKey === undefined) delete process.env.CARTESIA_API_KEY;
+      else process.env.CARTESIA_API_KEY = prevKey;
+      if (prevVoiceId === undefined) delete process.env.CARTESIA_VOICE_ID;
+      else process.env.CARTESIA_VOICE_ID = prevVoiceId;
+    }
+  });
+
+  it('lists Cartesia voices and applies admin-selected cartesiaVoiceId override', async () => {
+    const {
+      clearRejectedTtsKeyCache,
+      listCartesiaVoices,
+      synthesizeMotionTtsClip,
+    } = await import('./motionVideoService');
+
+    const prevKey = process.env.CARTESIA_API_KEY;
+    const prevVoiceId = process.env.CARTESIA_VOICE_ID;
+    const prevFetch = globalThis.fetch;
+    const prevMotionCfg = getMotionVideoConfig();
+    const customVoiceId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+
+    try {
+      clearRejectedTtsKeyCache();
+      process.env.CARTESIA_API_KEY = 'sk_car_list_test_123456';
+      process.env.CARTESIA_VOICE_ID = '99999999-9999-9999-9999-999999999999';
+      saveMotionVideoConfig({
+        ...prevMotionCfg,
+        voiceProvider: 'cartesia',
+        cartesiaVoiceId: customVoiceId,
+        voiceoverEnabled: true,
+      });
+
+      let usedVoiceId: string | undefined;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/voices')) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: customVoiceId,
+                  name: 'Nadia Bangla',
+                  language: 'bn',
+                  description: 'Warm expressive narrator',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.includes('/tts/bytes')) {
+          const parsed = JSON.parse(String(init?.body || '{}')) as { voice?: { id?: string } };
+          usedVoiceId = parsed.voice?.id;
+          const wav = Buffer.alloc(48);
+          wav.write('RIFF', 0);
+          wav.writeUInt32LE(40, 4);
+          wav.write('WAVE', 8);
+          wav.write('fmt ', 12);
+          wav.writeUInt32LE(16, 16);
+          wav.writeUInt16LE(1, 20);
+          wav.writeUInt16LE(1, 22);
+          wav.writeUInt32LE(44100, 24);
+          wav.writeUInt32LE(88200, 28);
+          wav.writeUInt16LE(2, 32);
+          wav.writeUInt16LE(16, 34);
+          wav.write('data', 36);
+          wav.writeUInt32LE(4, 40);
+          return new Response(wav, { status: 200, headers: { 'Content-Type': 'audio/wav' } });
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      }) as typeof fetch;
+
+      const listOut = await listCartesiaVoices();
+      assert.equal(listOut.ok, true);
+      assert.equal(listOut.configured, true);
+      assert.equal(listOut.voices.length, 1);
+      assert.equal(listOut.voices[0].id, customVoiceId);
+      assert.equal(listOut.voices[0].name, 'Nadia Bangla');
+
+      await synthesizeMotionTtsClip({ text: 'হ্যালো বাংলাদেশ!', voiceName: 'Kore' });
+      assert.equal(usedVoiceId, customVoiceId);
+    } finally {
+      clearRejectedTtsKeyCache();
+      globalThis.fetch = prevFetch;
+      saveMotionVideoConfig(prevMotionCfg);
+      if (prevKey === undefined) delete process.env.CARTESIA_API_KEY;
+      else process.env.CARTESIA_API_KEY = prevKey;
+      if (prevVoiceId === undefined) delete process.env.CARTESIA_VOICE_ID;
+      else process.env.CARTESIA_VOICE_ID = prevVoiceId;
     }
   });
 });
