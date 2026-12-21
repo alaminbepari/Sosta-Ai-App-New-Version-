@@ -70,6 +70,7 @@ import type {
   AgentStageEvent,
   AgentStepEvent,
   CodingAgentMode,
+  LiveBrowserFrame,
 } from '../../shared/agentPipeline';
 import type {
   AIModelRecord,
@@ -158,6 +159,9 @@ const PromptLibraryModal = lazyWithRetry(() =>
 );
 const MyAssistantsModal = lazyWithRetry(() =>
   import('./MyAssistantsModal').then((m) => ({ default: m.MyAssistantsModal }))
+);
+const LiveBrowserPane = lazyWithRetry(() =>
+  import('./LiveBrowserPane').then((m) => ({ default: m.LiveBrowserPane }))
 );
 const VoiceChatOverlay = lazyWithRetry(() =>
   import('./VoiceChatOverlay').then((m) => ({ default: m.VoiceChatOverlay }))
@@ -438,7 +442,7 @@ export function ChatInterface({
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
 
   // Mode-specific controls
-  const [codingAgentMode, setCodingAgentMode] = useState<CodingAgentMode>('trio');
+  const [codingAgentMode, setCodingAgentMode] = useState<CodingAgentMode>('single');
   const [reasoningEffort, setReasoningEffort] = useState<UserThinkingPreference>(() =>
     loadSavedThinkingPreference()
   );
@@ -451,6 +455,9 @@ export function ChatInterface({
   const [streamingReasoningOpen, setStreamingReasoningOpen] = useState(true);
   const [streamingGrounding, setStreamingGrounding] = useState<GroundingSource[]>([]);
   const [canvasOpen, setCanvasOpen] = useState(false);
+  const [liveBrowserFrames, setLiveBrowserFrames] = useState<LiveBrowserFrame[]>([]);
+  const [liveBrowserIndex, setLiveBrowserIndex] = useState(0);
+  const [liveBrowserOpen, setLiveBrowserOpen] = useState(false);
   const [canvasExpanded, setCanvasExpanded] = useState(false);
   const [canvasWidthPct, setCanvasWidthPct] = useState(58);
   const [isResizingCanvas, setIsResizingCanvas] = useState(false);
@@ -1649,7 +1656,7 @@ export function ChatInterface({
           modelId: activeModel?.id,
           autoMode: isAutoModelMode,
           mode: mode === 'writing' || mode === 'coding' ? mode : 'chat',
-          agentMode: mode === 'coding' || mode === 'chat' ? codingAgentMode : 'single',
+          agentMode: mode === 'coding' ? codingAgentMode : 'single',
           agentEnabled: mode === 'coding' ? true : undefined,
           reasoningEffort,
           isVoiceMode: opts.isVoiceMode,
@@ -1663,6 +1670,15 @@ export function ChatInterface({
             });
           },
           onAgentStep: (step) => {
+            if (step.browserFrame) {
+              const frame = step.browserFrame;
+              setLiveBrowserFrames((prev) => {
+                const next = [...prev, frame];
+                setLiveBrowserIndex(next.length - 1);
+                return next;
+              });
+              setLiveBrowserOpen(true);
+            }
             setAgentSteps((prev) => {
               const idx = prev.findIndex((item) => item.id === step.id);
               const next = idx === -1 ? [...prev, step] : prev.map((item, i) => (i === idx ? step : item));
@@ -1918,7 +1934,7 @@ export function ChatInterface({
           modelId: activeModel.id,
           autoMode: isAutoModelMode,
           mode,
-          agentMode: mode === 'coding' || mode === 'chat' ? codingAgentMode : 'single',
+          agentMode: mode === 'coding' ? codingAgentMode : 'single',
           agentEnabled: mode === 'coding' ? true : undefined,
           reasoningEffort,
           mcpServerIds:
@@ -1955,6 +1971,15 @@ export function ChatInterface({
           },
           onAgentStep: (step) => {
             serverAccepted = true;
+            if (step.browserFrame) {
+              const frame = step.browserFrame;
+              setLiveBrowserFrames((prev) => {
+                const next = [...prev, frame];
+                setLiveBrowserIndex(next.length - 1);
+                return next;
+              });
+              setLiveBrowserOpen(true);
+            }
             setAgentSteps((prev) => {
               const idx = prev.findIndex((item) => item.id === step.id);
               const next = idx === -1 ? [...prev, step] : prev.map((item, i) => (i === idx ? step : item));
@@ -2958,8 +2983,23 @@ export function ChatInterface({
           )}
         </div>
 
-        {/* Right Top Actions: Canvas Toggle + Guest Log in / Logged-in New Chat & Save */}
+        {/* Right Top Actions: Live Browser + Canvas Toggle + Guest Log in */}
         <div className="flex items-center gap-2 shrink-0">
+          {liveBrowserFrames.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setLiveBrowserOpen((prev) => !prev)}
+              title={liveBrowserOpen ? 'Hide Live Browser' : 'Open Live Browser'}
+              className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full border text-xs font-medium transition-colors shrink-0 ${
+                liveBrowserOpen
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                  : 'border-[#E5E5E5] dark:border-[#3A3A3A] text-[#5C5C5C] dark:text-[#D4D4D8] hover:bg-[#F5F5F5] dark:hover:bg-[#2F2F2F]'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Browser</span>
+            </button>
+          )}
           {supportsUnifiedCanvas && codingArtifacts.length > 0 && (
             <button
               type="button"
@@ -3801,6 +3841,26 @@ export function ChatInterface({
                       setWritingCanvas((prev) => (prev ? { ...prev, content: next } : null))
                     }
                     onClose={() => setWritingCanvas(null)}
+                  />
+                </Suspense>
+              </motion.div>
+            )}
+            {!showArtifactCanvas && !writingCanvas && liveBrowserOpen && liveBrowserFrames.length > 0 && (
+              <motion.div
+                key="live-browser-pane"
+                variants={canvasSplitVariants}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+                className="flex-1 lg:flex-none lg:w-[48%] min-h-0 h-full overflow-hidden flex flex-col"
+              >
+                <Suspense fallback={null}>
+                  <LiveBrowserPane
+                    frames={liveBrowserFrames}
+                    activeIndex={liveBrowserIndex}
+                    onSelectIndex={setLiveBrowserIndex}
+                    isLive={isStreaming}
+                    onClose={() => setLiveBrowserOpen(false)}
                   />
                 </Suspense>
               </motion.div>

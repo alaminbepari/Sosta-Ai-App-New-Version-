@@ -378,12 +378,16 @@ export function getAgentToolDefinitions(options: {
             properties: {
               action: {
                 type: 'string',
-                enum: ['click', 'fill', 'scroll', 'press_key'],
+                enum: ['click', 'fill', 'scroll', 'press_key', 'hover', 'select_option', 'wait_for', 'back', 'forward'],
                 description: 'Interaction type to perform.',
+              },
+              elementIndex: {
+                type: 'integer',
+                description: '1-based interactive element index from browser_inspect diagnostics (e.g. 1, 2, 3). Preferred when selector is unknown.',
               },
               selector: {
                 type: 'string',
-                description: 'CSS or Playwright selector (e.g., button:has-text("Save"), #email, [data-testid="tab"]). Required for click/fill.',
+                description: 'CSS or Playwright selector (e.g., button:has-text("Save"), #email). Optional if elementIndex is provided.',
               },
               text: {
                 type: 'string',
@@ -1158,14 +1162,21 @@ export async function executeAgentTool(
       }
 
       const rawAction = typeof args.action === 'string' ? args.action.toLowerCase() : 'click';
-      const action: VisualInteractAction =
-        rawAction === 'click' ||
-        rawAction === 'fill' ||
-        rawAction === 'scroll' ||
-        rawAction === 'press_key'
-          ? rawAction
-          : 'click';
-      const route = typeof args.route === 'string' && args.route.trim() ? args.route.trim() : '/';
+      const allowedActions: VisualInteractAction[] = [
+        'click',
+        'fill',
+        'scroll',
+        'press_key',
+        'hover',
+        'select_option',
+        'wait_for',
+        'back',
+        'forward',
+      ];
+      const action: VisualInteractAction = allowedActions.includes(rawAction as VisualInteractAction)
+        ? (rawAction as VisualInteractAction)
+        : 'click';
+      const route = typeof args.route === 'string' && args.route.trim() ? args.route.trim() : undefined;
       const rawVp = typeof args.viewport === 'string' ? args.viewport.toLowerCase() : 'desktop';
       const viewport = rawVp === 'mobile' ? 'mobile' : 'desktop';
 
@@ -1174,6 +1185,7 @@ export async function executeAgentTool(
         route,
         action,
         selector: typeof args.selector === 'string' ? args.selector : undefined,
+        elementIndex: typeof args.elementIndex === 'number' ? args.elementIndex : undefined,
         text: typeof args.text === 'string' ? args.text : undefined,
         key: typeof args.key === 'string' ? args.key : undefined,
         viewport,

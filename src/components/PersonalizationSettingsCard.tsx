@@ -2,9 +2,21 @@ import React, { useEffect, useState } from 'react';
 import { Brain, Pin, Plus, Trash2 } from 'lucide-react';
 import type { UserCustomInstructions, UserMemoryRecord } from '../../shared/types';
 
+interface UserBrainState {
+  preferredLanguage: string;
+  responsePreference: string;
+  workDomain: string;
+  codingStack: string;
+  imageStyle: string;
+  videoStyle: string;
+  recentTopics: string[];
+  activityCounts: Record<string, number>;
+}
+
 export const PersonalizationSettingsCard: React.FC = () => {
   const [instructions, setInstructions] = useState<UserCustomInstructions | null>(null);
   const [memories, setMemories] = useState<UserMemoryRecord[]>([]);
+  const [brain, setBrain] = useState<UserBrainState | null>(null);
   const [newMemory, setNewMemory] = useState('');
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
@@ -13,9 +25,10 @@ export const PersonalizationSettingsCard: React.FC = () => {
     let active = true;
     void (async () => {
       try {
-        const [prefRes, memRes] = await Promise.all([
+        const [prefRes, memRes, brainRes] = await Promise.all([
           fetch('/api/memory/instructions', { credentials: 'include' }),
           fetch('/api/memory/items', { credentials: 'include' }),
+          fetch('/api/memory/brain', { credentials: 'include' }),
         ]);
         if (!active) return;
         if (prefRes.ok) {
@@ -25,6 +38,10 @@ export const PersonalizationSettingsCard: React.FC = () => {
         if (memRes.ok) {
           const d = (await memRes.json()) as { memories: UserMemoryRecord[] };
           setMemories(d.memories);
+        }
+        if (brainRes.ok) {
+          const d = (await brainRes.json()) as { brain: UserBrainState };
+          setBrain(d.brain);
         }
       } catch {
         // Non-fatal
@@ -217,6 +234,70 @@ export const PersonalizationSettingsCard: React.FC = () => {
           ))}
         </div>
       </div>
+
+      {brain && (
+        <div className="pt-4 border-t border-slate-200 dark:border-[#1E2436] space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                Adaptive App-Wide Brain (Auto-Learned)
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Learned from your activity across Chat, Code Studio, Image Studio &amp; Motion Video.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                const res = await fetch('/api/memory/brain', {
+                  method: 'DELETE',
+                  credentials: 'include',
+                });
+                if (res.ok) {
+                  const d = (await res.json()) as { brain: UserBrainState };
+                  setBrain(d.brain);
+                }
+              }}
+              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#242B3E] text-[11px] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.06] shrink-0"
+            >
+              Reset Brain
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11.5px]">
+            {brain.preferredLanguage && (
+              <div className="rounded-lg bg-slate-50 dark:bg-[#0B0E17] border border-slate-200/70 dark:border-[#1E2436] px-3 py-2">
+                <span className="text-slate-500 dark:text-slate-400">Language:</span>{' '}
+                <span className="font-semibold text-slate-900 dark:text-white">{brain.preferredLanguage}</span>
+              </div>
+            )}
+            {brain.workDomain && (
+              <div className="rounded-lg bg-slate-50 dark:bg-[#0B0E17] border border-slate-200/70 dark:border-[#1E2436] px-3 py-2">
+                <span className="text-slate-500 dark:text-slate-400">Work Domain:</span>{' '}
+                <span className="font-semibold text-slate-900 dark:text-white">{brain.workDomain}</span>
+              </div>
+            )}
+            {brain.codingStack && (
+              <div className="rounded-lg bg-slate-50 dark:bg-[#0B0E17] border border-slate-200/70 dark:border-[#1E2436] px-3 py-2">
+                <span className="text-slate-500 dark:text-slate-400">Coding Stack:</span>{' '}
+                <span className="font-semibold text-slate-900 dark:text-white">{brain.codingStack}</span>
+              </div>
+            )}
+            {(brain.imageStyle || brain.videoStyle) && (
+              <div className="rounded-lg bg-slate-50 dark:bg-[#0B0E17] border border-slate-200/70 dark:border-[#1E2436] px-3 py-2">
+                <span className="text-slate-500 dark:text-slate-400">Media Style:</span>{' '}
+                <span className="font-semibold text-slate-900 dark:text-white">
+                  {brain.videoStyle || brain.imageStyle}
+                </span>
+              </div>
+            )}
+          </div>
+          {!brain.preferredLanguage && !brain.workDomain && !brain.codingStack && !brain.imageStyle && !brain.videoStyle && (
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Start chatting, coding, or generating media — your Brain profile builds automatically.
+            </p>
+          )}
+        </div>
+      )}
     </div>
   );
 };

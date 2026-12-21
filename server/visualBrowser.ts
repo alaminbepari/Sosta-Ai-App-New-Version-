@@ -57,7 +57,26 @@ function resolveChromiumExecutablePath(): string | undefined {
 
 export type VisualViewportMode = 'desktop' | 'mobile' | 'both';
 export type VisualSingleViewport = 'desktop' | 'mobile';
-export type VisualInteractAction = 'click' | 'fill' | 'scroll' | 'press_key';
+export type VisualInteractAction =
+  | 'click'
+  | 'fill'
+  | 'scroll'
+  | 'press_key'
+  | 'hover'
+  | 'select_option'
+  | 'wait_for'
+  | 'back'
+  | 'forward';
+
+export interface LiveBrowserFrameEvent {
+  url: string;
+  title: string;
+  viewport: VisualSingleViewport;
+  actionNote: string;
+  screenshotBase64: string;
+  errorCount: number;
+  timestamp: string;
+}
 
 export interface VisualViewportMetrics {
   viewport: VisualSingleViewport;
@@ -73,6 +92,7 @@ export interface VisualViewportMetrics {
   pageErrors: string[];
   failedRequests: string[];
   interactiveElements: Array<{
+    index: number;
     tag: string;
     text: string;
     selector: string;
@@ -102,6 +122,7 @@ const VIEWPORT_PRESETS: Record<VisualSingleViewport, { width: number; height: nu
 };
 
 const IDLE_CLOSE_MS = 120_000;
+const SESSION_IDLE_MS = 180_000;
 const MAX_CONCURRENT_PAGES = 2;
 
 let sharedBrowser: Browser | null = null;
@@ -109,6 +130,58 @@ let browserLaunchPromise: Promise<Browser> | null = null;
 let idleCloseTimer: ReturnType<typeof setTimeout> | null = null;
 let activePageCount = 0;
 const waitQueue: Array<() => void> = [];
+
+interface PersistentSessionEntry {
+  context: BrowserContext;
+  page: Page;
+  consoleErrors: string[];
+  pageErrors: string[];
+  failedRequests: string[];
+  port: number;
+  timer: ReturnType<typeof setTimeout>;
+}
+const persistentSessions = new Map<string, PersistentSessionEntry>();
+
+async function getOrCreatePersistentSession(
+  sessionId: string,
+  vp: VisualSingleViewport,
+  port: number
+): Promise<PersistentSessionEntry> {
+  const key = `${sessionId}:${vp}`;
+  const existing = persistentSessions.get(key);
+  if (existing && existing.port === port && !existing.page.isClosed()) {
+    clearTimeout(existing.timer);
+    existing.timer = setTimeout(() => {
+      persistentSessions.delete(key);
+      existing.context.close().catch(() => {});
+    }, SESSION_IDLE_MS);
+    return existing;
+  }
+  if (existing) {
+    clearTimeout(existing.timer);
+    persistentSessions.delete(key);
+    await existing.context.close().catch(() => {});
+  }
+
+  const browser = await getBrowserInstance();
+  const context = await createGuardedContext(browser, vp, port);
+  const page = await context.newPage();
+  const listeners = attachListeners(page);
+  const timer = setTimeout(() => {
+    persistentSessions.delete(key);
+    context.close().catch(() => {});
+  }, SESSION_IDLE_MS);
+
+  const entry: PersistentSessionEntry = {
+    context,
+    page,
+    ...listeners,
+    port,
+    timer,
+  };
+  persistentSessions.set(key, entry);
+  return entry;
+}
 
 function scheduleIdleClose(): void {
   if (idleCloseTimer) {
@@ -347,23 +420,26 @@ async function collectPageDiagnostics(
     const candidates = Array.from(
       document.querySelectorAll('button, a[href], input, select, textarea, [role="button"]')
     );
-    const interactiveElements: Array<{ tag: string; text: string; selector: string }> = [];
-    for (let i = 0; i < candidates.length && interactiveElements.length < 18; i++) {
+    const interactiveElements: Array<{ index: number; tag: string; text: string; selector: string }> = [];
+    for (let i = 0; i < candidates.length && interactiveElements.length < 24; i++) {
       const el = candidates[i] as HTMLElement;
       const rect = el.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) continue;
+      const markIndex = interactiveElements.length + 1;
+      el.setAttribute('data-sosta-mark', String(markIndex));
       const tag = el.tagName.toLowerCase();
       const testId = el.getAttribute('data-testid');
       const id = el.getAttribute('id');
       const aria = el.getAttribute('aria-label');
       const placeholder = el.getAttribute('placeholder');
       const rawText = (el.innerText || el.textContent || aria || placeholder || '').trim().replace(/\s+/g, ' ');
-      let selector = tag;
+      let selector = `[data-sosta-mark="${markIndex}"]`;
       if (testId) selector = `[data-testid="${testId}"]`;
       else if (id) selector = `#${id}`;
       else if (tag === 'button' && rawText) selector = `button:has-text("${rawText.slice(0, 32).replace(/"/g, '\\"')}")`;
       else if (tag === 'input' && placeholder) selector = `input[placeholder="${placeholder.slice(0, 32).replace(/"/g, '\\"')}"]`;
       interactiveElements.push({
+        index: markIndex,
         tag,
         text: rawText.slice(0, 50) || `(unlabeled ${tag})`,
         selector,
@@ -562,6 +638,7 @@ export async function interactWithPreviewSession(params: {
   route?: string;
   action: VisualInteractAction;
   selector?: string;
+  elementIndex?: number;
   text?: string;
   key?: string;
   viewport?: VisualSingleViewport;
@@ -582,30 +659,61 @@ export async function interactWithPreviewSession(params: {
 
   const vp: VisualSingleViewport = params.viewport === 'mobile' ? 'mobile' : 'desktop';
   await acquireBrowserSlot();
-  let context: BrowserContext | null = null;
   try {
-    const browser = await getBrowserInstance();
-    context = await createGuardedContext(browser, vp, port);
-    const page = await context.newPage();
-    const { consoleErrors, pageErrors, failedRequests } = attachListeners(page);
+    const session = await getOrCreatePersistentSession(params.sessionId, vp, port);
+    const { page, consoleErrors, pageErrors, failedRequests } = session;
 
-    await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 12000 });
-    await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
-    await page.waitForTimeout(500);
+    const currentUrl = page.url();
+    const needsNav =
+      !currentUrl ||
+      currentUrl === 'about:blank' ||
+      (params.route && !currentUrl.endsWith(params.route));
+    if (needsNav) {
+      await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 12000 });
+      await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(400);
+    }
+
+    const resolvedSelector =
+      typeof params.elementIndex === 'number' && params.elementIndex > 0
+        ? `[data-sosta-mark="${params.elementIndex}"]`
+        : params.selector;
 
     let actionNote = '';
     if (params.action === 'click') {
-      if (!params.selector) throw new Error('click action requires a selector.');
-      await page.locator(params.selector).first().click({ timeout: 5000 });
-      actionNote = `Clicked "${params.selector}"`;
+      if (!resolvedSelector) throw new Error('click action requires selector or elementIndex.');
+      await page.locator(resolvedSelector).first().click({ timeout: 5000 });
+      actionNote = `Clicked "${resolvedSelector}"`;
     } else if (params.action === 'fill') {
-      if (!params.selector) throw new Error('fill action requires a selector.');
-      await page.locator(params.selector).first().fill(String(params.text ?? ''), { timeout: 5000 });
-      actionNote = `Filled "${params.selector}"`;
+      if (!resolvedSelector) throw new Error('fill action requires selector or elementIndex.');
+      await page.locator(resolvedSelector).first().fill(String(params.text ?? ''), { timeout: 5000 });
+      actionNote = `Filled "${resolvedSelector}"`;
+    } else if (params.action === 'hover') {
+      if (!resolvedSelector) throw new Error('hover action requires selector or elementIndex.');
+      await page.locator(resolvedSelector).first().hover({ timeout: 5000 });
+      actionNote = `Hovered "${resolvedSelector}"`;
+    } else if (params.action === 'select_option') {
+      if (!resolvedSelector) throw new Error('select_option requires selector or elementIndex.');
+      await page.locator(resolvedSelector).first().selectOption(String(params.text ?? ''), { timeout: 5000 });
+      actionNote = `Selected "${params.text ?? ''}" in "${resolvedSelector}"`;
+    } else if (params.action === 'wait_for') {
+      if (resolvedSelector) {
+        await page.locator(resolvedSelector).first().waitFor({ state: 'visible', timeout: 6000 });
+        actionNote = `Waited for "${resolvedSelector}"`;
+      } else {
+        await page.waitForTimeout(1000);
+        actionNote = 'Waited 1s for page update';
+      }
+    } else if (params.action === 'back') {
+      await page.goBack({ waitUntil: 'domcontentloaded', timeout: 8000 }).catch(() => {});
+      actionNote = 'Navigated Back';
+    } else if (params.action === 'forward') {
+      await page.goForward({ waitUntil: 'domcontentloaded', timeout: 8000 }).catch(() => {});
+      actionNote = 'Navigated Forward';
     } else if (params.action === 'press_key') {
       const k = params.key || 'Enter';
-      if (params.selector) {
-        await page.locator(params.selector).first().press(k, { timeout: 5000 });
+      if (resolvedSelector) {
+        await page.locator(resolvedSelector).first().press(k, { timeout: 5000 });
       } else {
         await page.keyboard.press(k);
       }
@@ -615,7 +723,7 @@ export async function interactWithPreviewSession(params: {
       actionNote = 'Scrolled down 520px';
     }
 
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(400);
     const vpMetrics = await collectPageDiagnostics(
       page,
       vp,
@@ -663,9 +771,6 @@ export async function interactWithPreviewSession(params: {
       error: msg,
     };
   } finally {
-    if (context) {
-      await context.close().catch(() => {});
-    }
     releaseBrowserSlot();
   }
 }
@@ -675,6 +780,11 @@ export async function closeVisualBrowser(): Promise<void> {
     clearTimeout(idleCloseTimer);
     idleCloseTimer = null;
   }
+  for (const [, entry] of persistentSessions) {
+    clearTimeout(entry.timer);
+    await entry.context.close().catch(() => {});
+  }
+  persistentSessions.clear();
   if (sharedBrowser) {
     const b = sharedBrowser;
     sharedBrowser = null;

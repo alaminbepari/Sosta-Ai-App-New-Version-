@@ -617,6 +617,19 @@ export function initDatabase(): void {
       updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_user_assistants_user ON user_assistants(user_id, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS user_behavior_brain (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      preferred_language TEXT NOT NULL DEFAULT '',
+      response_preference TEXT NOT NULL DEFAULT '',
+      work_domain TEXT NOT NULL DEFAULT '',
+      coding_stack TEXT NOT NULL DEFAULT '',
+      image_style TEXT NOT NULL DEFAULT '',
+      video_style TEXT NOT NULL DEFAULT '',
+      recent_topics_json TEXT NOT NULL DEFAULT '[]',
+      activity_counts_json TEXT NOT NULL DEFAULT '{}',
+      updated_at TEXT NOT NULL
+    );
   `);
 
   // Upgrade motion_video_jobs CHECK constraint on existing DBs to allow 'canceled'

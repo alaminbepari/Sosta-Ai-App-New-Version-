@@ -162,6 +162,13 @@ export function normalizeVisualBrowserConfig(raw: unknown): VisualBrowserConfig 
   };
 }
 
+export interface LiveBrowserFrame {
+  url: string;
+  viewport: 'desktop' | 'mobile';
+  actionNote: string;
+  screenshotDataUrl: string;
+}
+
 export interface AgentStepEvent {
   id: string;
   iteration: number;
@@ -172,6 +179,7 @@ export interface AgentStepEvent {
   targetPath?: string;
   status: 'running' | 'done' | 'error';
   durationMs?: number;
+  browserFrame?: LiveBrowserFrame;
 }
 
 export interface AgentStageEvent {

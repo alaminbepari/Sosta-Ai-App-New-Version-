@@ -166,7 +166,7 @@ function buildAgentSystemPrompt(params: {
       '4) SELF-HEALING VERIFY: Call `verify_preview` after writing `app/page.tsx`. If `verify_preview` reports any error, fix it with `edit_file`/`write_file` and re-verify.',
       ...(params.includeVisualBrowser
         ? [
-            '5) VISUAL BROWSER QA (HEADLESS CHROMIUM): After `verify_preview` succeeds, call `browser_inspect` (with `viewport: "both"`) to open the live rendered app in headless Chromium. You will receive real Desktop + Mobile screenshots, console/page errors, broken image checks, horizontal overflow metrics, and interactive element selectors. If you see layout overlap, blank sections, poor contrast, mobile overflow, or runtime errors — or want to test clicks/forms via `browser_interact` — fix the code with `edit_file`/`write_file`, run `verify_preview`, and re-inspect before answering.',
+            '5) VISUAL BROWSER QA (HEADLESS CHROMIUM): After `verify_preview` succeeds, call `browser_inspect` (with `viewport: "both"`) to open the live rendered app in persistent headless Chromium. You will receive Desktop + Mobile screenshots, console/page errors, broken images, overflow metrics, and numbered interactive elements (`index`: 1..24). Use `browser_interact` (actions: `click`, `fill`, `hover`, `select_option`, `wait_for`, `scroll`, `press_key`, `back`, `forward` with `elementIndex` or `selector`) to test real user flows, then fix any defects and re-inspect.',
             '6) FINAL ANSWER STYLE: Only after `app/page.tsx` is compiled & visually verified, write 1 brief confirmation sentence and 3 concise bullet points ("What Was Built") in the user\'s language.',
           ]
         : [
@@ -578,6 +578,7 @@ export async function runAgenticLoop(
           // Keep inspectRes.ok result
         }
 
+        const firstVisualImg = inspectRes.images?.[0];
         pushStep({
           id: visualStepId,
           iteration: iter,
@@ -590,6 +591,16 @@ export async function runAgenticLoop(
           targetPath: '/',
           status: hasVisualDefects ? 'error' : 'done',
           durationMs: Date.now() - startedVisual,
+          ...(firstVisualImg
+            ? {
+                browserFrame: {
+                  url: '/',
+                  viewport: 'desktop',
+                  actionNote: inspectRes.detail || 'Visual QA check',
+                  screenshotDataUrl: `data:${firstVisualImg.mimeType};base64,${firstVisualImg.dataBase64}`,
+                },
+              }
+            : {}),
         });
 
         if (hasVisualDefects) {
@@ -699,6 +710,11 @@ export async function runAgenticLoop(
           }
         }
 
+        const firstToolImg =
+          (tc.name === 'browser_inspect' || tc.name === 'browser_interact') &&
+          toolRes.images?.[0]
+            ? toolRes.images[0]
+            : undefined;
         pushStep({
           id: stepId,
           iteration: iter,
@@ -709,6 +725,16 @@ export async function runAgenticLoop(
           targetPath: toolRes.targetPath || meta.targetPath,
           status: toolRes.ok ? 'done' : 'error',
           durationMs: Date.now() - started,
+          ...(firstToolImg
+            ? {
+                browserFrame: {
+                  url: toolRes.targetPath || '/',
+                  viewport: firstToolImg.label?.toLowerCase().includes('mobile') ? 'mobile' : 'desktop',
+                  actionNote: toolRes.detail || meta.title,
+                  screenshotDataUrl: `data:${firstToolImg.mimeType};base64,${firstToolImg.dataBase64}`,
+                },
+              }
+            : {}),
         });
 
         if (workspaceMutated && params.onWorkspaceSync && (tc.name === 'verify_preview' || tc.name === 'write_file' || tc.name === 'edit_file')) {

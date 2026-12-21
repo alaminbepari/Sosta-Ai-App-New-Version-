@@ -397,6 +397,7 @@ export async function directScriptAndPlanWithGPT(params: {
   aspectRatio?: ClaudeMotionAspectRatio;
   style?: ClaudeMotionStyle;
   referenceUrl?: string;
+  userBrainContext?: string;
   modelId?: string;
   signal?: AbortSignal;
 }): Promise<{
@@ -1232,6 +1233,7 @@ export async function generateClaudeMotionArtifact(params: {
   style?: ClaudeMotionStyle;
   directorPlan?: ClaudeMotionDirectorPlan;
   referenceUrl?: string;
+  userBrainContext?: string;
   modelId?: string;
   signal?: AbortSignal;
 }): Promise<{
@@ -1304,6 +1306,9 @@ MANDATORY RULES:
                 : '',
               refContext
                 ? `Reference Video Style & Pacing to Match: ${refContext}`
+                : '',
+              params.userBrainContext
+                ? `User Behavior & Preferences (adapt language, brand context, and style to this user):\n${params.userBrainContext}`
                 : '',
               `Scenes Choreography:\n${JSON.stringify(scenes.map((s) => ({ id: s.id, title: s.title, startSec: s.startSec, endSec: s.endSec, visualBeat: s.visualBeat, caption: s.caption })), null, 2)}`,
               `Subtitles Timing:\n${JSON.stringify(subtitles, null, 2)}`,

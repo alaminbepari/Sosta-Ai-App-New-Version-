@@ -157,7 +157,6 @@ import {
   transcribeAudioWithOpenAI,
 } from '../aiRouter';
 import {
-  buildMemoryAndInstructionsPrompt,
   embedProjectKnowledgeDocAsync,
   extractAndSaveMemoriesFromTurn,
   getUserCustomInstructions,
@@ -165,6 +164,10 @@ import {
   runDeepResearch,
   searchProjectKnowledgeChunksHybrid,
 } from '../powerFeaturesService';
+import {
+  buildUnifiedUserBrainPrompt,
+  learnFromUserActivity,
+} from '../userBrainService';
 import {
   directProduceMotionVideo,
   generateMotionCanvasCode,
@@ -1881,6 +1884,11 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
   if (!parsed.data.regenerate) {
     try {
       extractAndSaveMemoriesFromTurn(userId, parsed.data.content, conversationId);
+      learnFromUserActivity({
+        userId,
+        mode: effectiveAuthMode,
+        prompt: parsed.data.content,
+      });
     } catch {
       // Non-fatal memory extraction failure
     }
@@ -1916,7 +1924,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
       ? loadOwnedActiveSkillsByIds(userId, parsed.data.skillIds)
       : [];
   const skillsSystemBlock = formatActiveSkillsSystemBlock(activeSkills);
-  const memoryBlock = buildMemoryAndInstructionsPrompt(userId);
+  const memoryBlock = buildUnifiedUserBrainPrompt(userId, effectiveAuthMode);
   const convRowForProject = db
     .prepare('SELECT project_id FROM conversations WHERE id = ?')
     .get(conversationId) as { project_id: string | null } | undefined;
@@ -3447,6 +3455,16 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
 
   const userId = req.authUser!.id;
   refreshUserBillingCycleIfDue(userId);
+  try {
+    learnFromUserActivity({
+      userId,
+      mode: 'image',
+      prompt: parsed.data.prompt,
+      aspectRatio: parsed.data.aspectRatio,
+    });
+  } catch {
+    // Non-fatal brain learning failure
+  }
 
   const userRow = db
     .prepare('SELECT id, credits_balance, plan_id FROM users WHERE id = ?')
@@ -3747,6 +3765,16 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
 
   const userId = req.authUser!.id;
   refreshUserBillingCycleIfDue(userId);
+  try {
+    learnFromUserActivity({
+      userId,
+      mode: 'image',
+      prompt: parsed.data.prompt,
+      aspectRatio: parsed.data.aspectRatio,
+    });
+  } catch {
+    // Non-fatal brain learning failure
+  }
 
   const userRow = db
     .prepare('SELECT id, credits_balance, plan_id FROM users WHERE id = ?')
@@ -6557,6 +6585,18 @@ workspaceRouter.post('/motion-video/claude-artifact/generate', requireAuth, aiRa
   }
   const t0 = Date.now();
   try {
+    try {
+      learnFromUserActivity({
+        userId: req.authUser!.id,
+        mode: 'video',
+        prompt: script,
+        aspectRatio,
+        styleHint: style,
+      });
+    } catch {
+      // Non-fatal brain learning failure
+    }
+    const userBrainContext = buildUnifiedUserBrainPrompt(req.authUser!.id, 'video');
     const out = await generateClaudeMotionArtifact({
       script,
       durationInSeconds,
@@ -6564,6 +6604,7 @@ workspaceRouter.post('/motion-video/claude-artifact/generate', requireAuth, aiRa
       style: style as any,
       directorPlan,
       referenceUrl,
+      userBrainContext,
       modelId,
     });
     logMotionStudioUsage({

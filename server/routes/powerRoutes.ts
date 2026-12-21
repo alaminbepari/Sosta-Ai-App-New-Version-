@@ -21,6 +21,10 @@ import {
   togglePinUserMemory,
 } from '../powerFeaturesService';
 import { createRateLimiter, requireAuth } from '../security';
+import {
+  getUserBehaviorBrain,
+  resetUserBehaviorBrain,
+} from '../userBrainService';
 
 export const powerRouter = Router();
 
@@ -139,6 +143,16 @@ powerRouter.delete('/memory/items/:id', requireAuth, (req: Request, res: Respons
     return;
   }
   res.json({ ok: true });
+});
+
+powerRouter.get('/memory/brain', requireAuth, (req: Request, res: Response) => {
+  const brain = getUserBehaviorBrain(req.authUser!.id);
+  res.json({ brain });
+});
+
+powerRouter.delete('/memory/brain', requireAuth, (req: Request, res: Response) => {
+  resetUserBehaviorBrain(req.authUser!.id);
+  res.json({ ok: true, brain: getUserBehaviorBrain(req.authUser!.id) });
 });
 
 // ============================================================================

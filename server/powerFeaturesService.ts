@@ -251,9 +251,9 @@ export function extractAndSaveMemoriesFromTurn(
   if (text.length < 10 || text.length > 2000) return [];
 
   const patterns: Array<{ regex: RegExp; category: string }> = [
-    { regex: /(?:remember(?:\s+that)?|note\s+that|mone\s+rakhbe)\s+(.{8,240})/i, category: 'preference' },
-    { regex: /(?:my name is|i am called|amar nam)\s+([a-zA-Z0-9\s._-]{2,60})/i, category: 'identity' },
-    { regex: /(?:i prefer|always reply in|always use|i work with|my stack is)\s+(.{6,200})/i, category: 'preference' },
+    { regex: /(?:remember(?:\s+that)?|note\s+that|mone\s+rakhbe|mone\s+rakho|মনে\s+রেখো)\s+(.{6,240})/i, category: 'preference' },
+    { regex: /(?:my name is|i am called|amar nam|amr nam|আমার\s+নাম)\s+([a-zA-Z\u0980-\u09FF0-9\s._-]{2,60})/i, category: 'identity' },
+    { regex: /(?:i prefer|always reply in|always use|i work with|my stack is|ami kaj kori|amr business|amar business|banglai bolo|short kore|বিস্তারিত বলো|বাংলায় বলো)\s+(.{4,200})/i, category: 'preference' },
   ];
 
   const saved: UserMemoryRecord[] = [];

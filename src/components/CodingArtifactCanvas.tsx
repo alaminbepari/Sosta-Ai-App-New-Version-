@@ -18,8 +18,8 @@ import {
   FolderOpen,
   GitCompare,
   Globe,
-  Info,
   Loader2,
+  Lock,
   Maximize2,
   Minimize2,
   Monitor,
@@ -922,15 +922,15 @@ export function CodingArtifactCanvas({
         />
       )}
 
-      {/* ANTIGRAVITY ROW 1: Multi-Tab Browser Strip + [+] New Tab + Expand / Close */}
-      <div className="relative z-30 shrink-0 h-10 px-2 sm:px-2.5 pt-1.5 bg-[#EBEEF2] dark:bg-[#111214] border-b border-[#DFE2E7] dark:border-[#26282C] flex items-end justify-between gap-1.5 select-none">
-        <div className="flex items-end gap-1 min-w-0 flex-1 overflow-x-auto zelora-no-scrollbar">
+      {/* ANTIGRAVITY ROW 1: Smooth Pill Multi-Tab Strip + [+] New Tab + Expand / Close */}
+      <div className="relative z-30 shrink-0 h-11 px-2 sm:px-3 bg-[#F3F4F6]/95 dark:bg-[#12141A]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-white/[0.07] flex items-center justify-between gap-2 select-none">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-x-auto zelora-no-scrollbar py-1">
           {/* Mobile Back to Chat */}
           <button
             type="button"
             onClick={onClose}
             aria-label="Back to chat"
-            className="lg:hidden mb-1.5 mr-1 inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#D4D6DC] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-[11px] font-semibold text-[#0D0D0D] dark:text-white shrink-0"
+            className="lg:hidden inline-flex items-center gap-1 h-7 px-2.5 rounded-full border border-slate-200/90 dark:border-white/[0.1] bg-white dark:bg-[#1D2028] text-[11px] font-semibold text-slate-800 dark:text-white shadow-2xs hover:bg-slate-50 dark:hover:bg-[#252934] active:scale-95 transition-all shrink-0"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Chat</span>
@@ -948,10 +948,10 @@ export function CodingArtifactCanvas({
             return (
               <div
                 key={btab.id}
-                className={`group relative inline-flex items-center gap-1.5 h-8 pl-2.5 pr-1.5 rounded-t-xl text-[12px] font-medium transition-colors min-w-0 max-w-[195px] sm:max-w-[235px] shrink-0 ${
+                className={`group relative inline-flex items-center gap-1.5 h-7.5 pl-2.5 pr-1.5 rounded-full text-[12px] font-medium transition-all duration-150 min-w-0 max-w-[195px] sm:max-w-[235px] shrink-0 ${
                   isActive
-                    ? 'bg-white dark:bg-[#1E1F22] text-[#0D0D0D] dark:text-[#F4F4F5] shadow-2xs border-t border-x border-[#DFE2E7] dark:border-[#2C2E33] -mb-px'
-                    : 'text-[#5F6368] dark:text-[#9AA0A6] hover:bg-black/[0.05] dark:hover:bg-white/[0.06] rounded-lg mb-0.5'
+                    ? 'bg-white dark:bg-[#1E212B] text-slate-900 dark:text-white shadow-xs border border-slate-200/90 dark:border-white/[0.1]'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-black/[0.05] dark:hover:bg-white/[0.06] border border-transparent'
                 }`}
               >
                 <button
@@ -1002,20 +1002,20 @@ export function CodingArtifactCanvas({
             onClick={handleOpenNewTab}
             title="New tab (compare versions, code, or open any localhost URL)"
             aria-label="Open new browser tab"
-            className="mb-1 ml-0.5 p-1.5 rounded-lg text-[#5F6368] dark:text-[#9AA0A6] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-[#0D0D0D] dark:hover:text-white transition-colors shrink-0"
+            className="w-7 h-7 inline-flex items-center justify-center rounded-full text-slate-600 dark:text-slate-400 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-slate-900 dark:hover:text-white active:scale-95 transition-all shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        {/* Far-right Corner Window Actions ([ ⛶ ] [ X ]) matching Antigravity */}
-        <div className="flex items-center gap-0.5 pb-1 shrink-0">
+        {/* Far-right Corner Window Actions ([ ⛶ ] [ X ]) */}
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={onToggleExpand}
             title={isExpanded ? 'Restore split view' : 'Expand fullscreen'}
             aria-label={isExpanded ? 'Restore split view' : 'Expand fullscreen'}
-            className="hidden lg:inline-flex p-1.5 rounded-md text-[#5F6368] dark:text-[#9AA0A6] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-[#0D0D0D] dark:hover:text-white transition-colors"
+            className="hidden lg:inline-flex w-7 h-7 items-center justify-center rounded-full text-slate-500 dark:text-slate-400 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-slate-900 dark:hover:text-white active:scale-95 transition-all"
           >
             {isExpanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
           </button>
@@ -1025,7 +1025,7 @@ export function CodingArtifactCanvas({
             onClick={onClose}
             title="Close canvas"
             aria-label="Close artifact canvas"
-            className="p-1.5 rounded-md text-[#5F6368] dark:text-[#9AA0A6] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-[#0D0D0D] dark:hover:text-white transition-colors"
+            className="w-7 h-7 inline-flex items-center justify-center rounded-full text-slate-500 dark:text-slate-400 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-slate-900 dark:hover:text-white active:scale-95 transition-all"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -1033,7 +1033,12 @@ export function CodingArtifactCanvas({
       </div>
 
       {/* ANTIGRAVITY ROW 2: Nav Arrows + Sleek Pill Address Bar + Code Toggle + Responsive + [Copy | ▾] + Open External */}
-      <div className="relative z-30 shrink-0 px-2 sm:px-3 h-11 border-b border-[#E5E7EB] dark:border-[#2B2D31] bg-white dark:bg-[#1E1F22] flex items-center gap-1 sm:gap-2">
+      <div className="relative z-30 shrink-0 px-2 sm:px-3 h-11 border-b border-[#E5E7EB] dark:border-[#2B2D31] bg-white/95 dark:bg-[#1B1D22]/95 backdrop-blur-md flex items-center gap-1.5 sm:gap-2">
+        {(isBundlingPreview || isStreaming) && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] overflow-hidden bg-[#4F6BFF]/15">
+            <div className="h-full w-1/3 bg-[#4F6BFF] animate-[pulse_1.1s_ease-in-out_infinite] rounded-full" />
+          </div>
+        )}
         {activeTab.viewMode !== 'code' ? (
           <>
             {/* Navigation Arrows + Reload */}
@@ -1044,7 +1049,7 @@ export function CodingArtifactCanvas({
                 onClick={handleBrowserBack}
                 title="Back"
                 aria-label="Browser back"
-                className="hidden sm:inline-flex p-1.5 rounded-full text-[#5F6368] dark:text-[#A1A1AA] hover:bg-[#F1F3F4] dark:hover:bg-[#2C2E33] disabled:opacity-35 transition-colors"
+                className="w-7 h-7 inline-flex items-center justify-center rounded-full text-[#5F6368] dark:text-[#A1A1AA] hover:bg-[#F1F3F4] dark:hover:bg-[#2C2E33] disabled:opacity-30 transition-all active:scale-95"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
               </button>
@@ -1054,7 +1059,7 @@ export function CodingArtifactCanvas({
                 onClick={handleBrowserForward}
                 title="Forward"
                 aria-label="Browser forward"
-                className="hidden sm:inline-flex p-1.5 rounded-full text-[#5F6368] dark:text-[#A1A1AA] hover:bg-[#F1F3F4] dark:hover:bg-[#2C2E33] disabled:opacity-35 transition-colors"
+                className="w-7 h-7 inline-flex items-center justify-center rounded-full text-[#5F6368] dark:text-[#A1A1AA] hover:bg-[#F1F3F4] dark:hover:bg-[#2C2E33] disabled:opacity-30 transition-all active:scale-95"
               >
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
@@ -1063,7 +1068,7 @@ export function CodingArtifactCanvas({
                 onClick={handleReloadPreview}
                 title="Reload"
                 aria-label="Reload preview"
-                className="p-1.5 rounded-full text-[#5F6368] dark:text-[#A1A1AA] hover:bg-[#F1F3F4] dark:hover:bg-[#2C2E33] transition-colors"
+                className="w-7 h-7 inline-flex items-center justify-center rounded-full text-[#5F6368] dark:text-[#A1A1AA] hover:bg-[#F1F3F4] dark:hover:bg-[#2C2E33] transition-all active:scale-95"
               >
                 <RotateCw
                   className={`w-3.5 h-3.5 ${isBundlingPreview ? 'animate-spin text-[#4F6BFF]' : ''}`}
@@ -1074,12 +1079,12 @@ export function CodingArtifactCanvas({
             {/* Antigravity Full-Width Pill Address Bar */}
             <form
               onSubmit={handleAddressSubmit}
-              className="flex-1 min-w-0 h-8 rounded-full bg-[#F1F3F4] dark:bg-[#121316] border border-transparent focus-within:border-[#4F6BFF] focus-within:bg-white dark:focus-within:bg-[#121316] px-3 flex items-center gap-2 transition-colors"
+              className="flex-1 min-w-0 h-8 rounded-full bg-[#F1F3F4]/90 dark:bg-[#111318] border border-slate-200/80 dark:border-white/[0.08] focus-within:border-[#4F6BFF] focus-within:ring-2 focus-within:ring-[#4F6BFF]/20 focus-within:bg-white dark:focus-within:bg-[#111318] px-3 flex items-center gap-2 transition-all shadow-2xs"
             >
               {isBundlingPreview || isStreaming ? (
                 <Loader2 className="w-3.5 h-3.5 text-[#4F6BFF] animate-spin shrink-0" />
               ) : (
-                <Info className="w-3.5 h-3.5 text-[#5F6368] dark:text-[#9AA0A6] shrink-0" />
+                <Lock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
               )}
 
               <input
@@ -1088,8 +1093,15 @@ export function CodingArtifactCanvas({
                 placeholder="localhost:3000 or /route"
                 value={addressBarInput}
                 onChange={(e) => setAddressBarInput(e.target.value)}
-                className="flex-1 min-w-0 bg-transparent text-[16px] sm:text-[12.5px] font-sans font-medium text-[#202124] dark:text-[#E8EAED] focus:outline-none truncate"
+                className="flex-1 min-w-0 bg-transparent text-[16px] sm:text-[12.5px] font-mono font-medium text-[#202124] dark:text-[#E8EAED] focus:outline-none truncate"
               />
+
+              {!isBundlingPreview && !isStreaming && currentPreviewSession?.url && (
+                <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 text-[9.5px] font-semibold tracking-wide shrink-0">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  LIVE
+                </span>
+              )}
 
               {!activeTab.customUrl && activeTab.viewMode === 'preview' && availableRoutes.length > 1 && (
                 <div className="relative shrink-0">
