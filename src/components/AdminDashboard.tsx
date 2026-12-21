@@ -191,6 +191,7 @@ type AdminTab =
   | 'file-studio'
   | 'mcp'
   | 'plans'
+  | 'credit-packs'
   | 'payment-gateways'
   | 'financials'
   | 'usage'
@@ -609,10 +610,23 @@ export function AdminDashboard({
           setAdminBdtRate(pRes.bdtRate);
         }
         setModels(mRes.models);
+      } else if (tab === 'credit-packs') {
+        const [cpRes, pRes] = await Promise.all([api.adminGetCreditPacks(), api.adminPlans()]);
+        setCreditPacks(cpRes.creditPacks || []);
+        if (typeof cpRes.yearlyDiscountBadgePercent === 'number') {
+          setYearlyBadgePct(cpRes.yearlyDiscountBadgePercent);
+        }
+        if (typeof pRes.bdtRate === 'number' && Number.isFinite(pRes.bdtRate)) {
+          setAdminBdtRate(pRes.bdtRate);
+        }
       } else if (tab === 'payment-gateways' || tab === 'financials') {
-        const res = await api.adminFinancials();
+        const [res, cpRes] = await Promise.all([api.adminFinancials(), api.adminGetCreditPacks()]);
         setPayments(res.payments);
         setSubscriptions(res.subscriptions);
+        setCreditPacks(cpRes.creditPacks || []);
+        if (typeof cpRes.yearlyDiscountBadgePercent === 'number') {
+          setYearlyBadgePct(cpRes.yearlyDiscountBadgePercent);
+        }
         let effectiveManual = res.manualPayment;
 
         // If local SQLite has no saved bKash/Nagad numbers (e.g. after server restart),
@@ -635,6 +649,9 @@ export function AdminDashboard({
 
         if (effectiveManual) {
           setManualPaymentConfig(effectiveManual);
+          if (typeof effectiveManual.bdtRate === 'number' && Number.isFinite(effectiveManual.bdtRate)) {
+            setAdminBdtRate(effectiveManual.bdtRate);
+          }
         }
       } else if (tab === 'usage') {
         const res = await api.adminUsageLogs({
@@ -1518,6 +1535,7 @@ export function AdminDashboard({
     { id: 'file-studio', group: 'AI Router', label: 'File & Image Studio', icon: FileStack },
     { id: 'mcp', group: 'AI Router', label: 'MCP Connectors', icon: Plug },
     { id: 'plans', group: 'Subscriptions', label: 'Subscription Plans', icon: Layers },
+    { id: 'credit-packs', group: 'Subscriptions', label: 'Credit Packs', icon: Tag },
     { id: 'payment-gateways', group: 'Financials', label: 'Payment Gateway', icon: CreditCard },
     { id: 'financials', group: 'Financials', label: 'Payments & Revenue', icon: DollarSign },
     { id: 'usage', group: 'Telemetry', label: 'Usage & API Costs', icon: Activity },
@@ -1596,6 +1614,229 @@ export function AdminDashboard({
           <span>Log out</span>
         </button>
       </div>
+    </div>
+  );
+
+  const handleAddCreditPack = () => {
+    const existingIds = new Set(creditPacks.map((p) => p.id));
+    let n = creditPacks.length + 1;
+    while (existingIds.has(`pack-custom-${n}`)) n += 1;
+    setCreditPacks((prev) => [
+      ...prev,
+      {
+        id: `pack-custom-${n}`,
+        name: `Top-Up Pack ${n}`,
+        credits: 500_000,
+        priceUsd: 2.5,
+        badge: '',
+        description: 'One-time pay-as-you-go credits that never expire.',
+        isActive: true,
+      },
+    ]);
+  };
+
+  const handleDeleteCreditPack = (idx: number) => {
+    if (creditPacks.length <= 1) {
+      setError('Keep at least 1 credit pack (you can disable it instead of deleting).');
+      return;
+    }
+    setCreditPacks((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const handleSaveCreditPacks = async () => {
+    setSavingCreditPacks(true);
+    try {
+      const sanitized = creditPacks.map((p, idx) => ({
+        id: p.id.trim() || `pack-${idx + 1}`,
+        name: p.name.trim().length >= 2 ? p.name.trim() : `Credit Pack ${idx + 1}`,
+        credits: Math.max(1000, Math.min(50_000_000, Math.round(Number(p.credits) || 1000))),
+        priceUsd: Math.max(0.25, Math.min(5000, Math.round((Number(p.priceUsd) || 0.25) * 100) / 100)),
+        badge: p.badge?.trim() || undefined,
+        description: p.description?.trim() || undefined,
+        isActive: p.isActive !== false,
+      }));
+      const res = await api.adminSaveCreditPacks(sanitized, yearlyBadgePct);
+      setCreditPacks(res.creditPacks);
+      if (typeof res.yearlyDiscountBadgePercent === 'number') {
+        setYearlyBadgePct(res.yearlyDiscountBadgePercent);
+      }
+      await syncCloudBackupNow();
+      onCatalogUpdated();
+      flashNotice('Credit Packs & Yearly discount badge saved.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save credit packs.');
+    } finally {
+      setSavingCreditPacks(false);
+    }
+  };
+
+  const renderCreditPacksEditor = () => (
+    <div
+      data-testid="admin-credit-packs-panel"
+      className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] p-6 space-y-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="font-display text-sm font-semibold text-slate-950 dark:text-white">
+            One-Time Credit Packs (Pay-As-You-Go)
+          </h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Add, edit, toggle, or remove one-time top-up packs shown in user Billing (@ ৳{adminBdtRate}/$).
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+            <span>Yearly Badge %:</span>
+            <input
+              type="number"
+              min={0}
+              max={90}
+              value={yearlyBadgePct}
+              onChange={(e) =>
+                setYearlyBadgePct(Math.max(0, Math.min(90, Number(e.target.value) || 0)))
+              }
+              className="w-16 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-xs font-mono text-slate-900 dark:text-white"
+            />
+          </label>
+          <button
+            type="button"
+            onClick={handleAddCreditPack}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border border-slate-300 dark:border-[#262E45] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#171C2C]"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add Pack</span>
+          </button>
+          <button
+            type="button"
+            disabled={savingCreditPacks}
+            onClick={() => void handleSaveCreditPacks()}
+            className="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50"
+          >
+            {savingCreditPacks ? 'Saving...' : 'Save Credit Packs & Badge'}
+          </button>
+        </div>
+      </div>
+
+      {creditPacks.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-slate-300 dark:border-[#262E45] p-6 text-center text-xs text-slate-500">
+          No credit packs loaded yet. Click &ldquo;Add Pack&rdquo; to create one.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {creditPacks.map((pack, idx) => {
+            const bdtPrice = calculateManualBdtAmount(Number(pack.priceUsd) || 0, adminBdtRate);
+            return (
+              <div
+                key={pack.id}
+                className={`rounded-xl border p-4 space-y-2.5 text-xs transition-opacity ${
+                  pack.isActive
+                    ? 'border-slate-200 dark:border-[#23293A] bg-slate-50/70 dark:bg-[#141824]'
+                    : 'border-slate-200/70 dark:border-[#1E2436] bg-slate-50/40 dark:bg-[#10131C] opacity-75'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[10.5px] text-slate-400 truncate">{pack.id}</span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-medium">
+                      <input
+                        type="checkbox"
+                        checked={pack.isActive}
+                        onChange={(e) =>
+                          setCreditPacks((prev) =>
+                            prev.map((p, i) => (i === idx ? { ...p, isActive: e.target.checked } : p))
+                          )
+                        }
+                      />
+                      Active
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteCreditPack(idx)}
+                      title={`Delete ${pack.name}`}
+                      aria-label={`Delete ${pack.name}`}
+                      className="p-1 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-500/10"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  value={pack.name}
+                  onChange={(e) =>
+                    setCreditPacks((prev) =>
+                      prev.map((p, i) => (i === idx ? { ...p, name: e.target.value } : p))
+                    )
+                  }
+                  placeholder="Pack Name"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white font-medium"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10.5px] text-slate-500 mb-0.5">Credits</label>
+                    <input
+                      type="number"
+                      min={1000}
+                      max={50000000}
+                      value={pack.credits}
+                      onChange={(e) =>
+                        setCreditPacks((prev) =>
+                          prev.map((p, i) =>
+                            i === idx ? { ...p, credits: Number(e.target.value) || 0 } : p
+                          )
+                        )
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] font-mono text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] text-slate-500 mb-0.5">Price (USD)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0.25}
+                      value={pack.priceUsd}
+                      onChange={(e) =>
+                        setCreditPacks((prev) =>
+                          prev.map((p, i) =>
+                            i === idx ? { ...p, priceUsd: Number(e.target.value) || 0.25 } : p
+                          )
+                        )
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] font-mono text-slate-900 dark:text-white"
+                    />
+                  </div>
+                </div>
+                <p className="text-[11px] font-mono text-[#E2136E] dark:text-[#FF5C9E] tabular-nums">
+                  ≈ ৳{bdtPrice.toLocaleString()} BDT · {(Number(pack.credits) || 0).toLocaleString()} credits
+                </p>
+                <input
+                  type="text"
+                  value={pack.badge || ''}
+                  onChange={(e) =>
+                    setCreditPacks((prev) =>
+                      prev.map((p, i) => (i === idx ? { ...p, badge: e.target.value } : p))
+                    )
+                  }
+                  placeholder="Badge (optional, e.g. Best Value)"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
+                />
+                <input
+                  type="text"
+                  value={pack.description || ''}
+                  onChange={(e) =>
+                    setCreditPacks((prev) =>
+                      prev.map((p, i) => (i === idx ? { ...p, description: e.target.value } : p))
+                    )
+                  }
+                  placeholder="Short description (optional)"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
+                />
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 
@@ -4440,143 +4681,17 @@ export function AdminDashboard({
                     </div>
                   </form>
                 )}
-                {/* One-Time Credit Packs Editor */}
-                <div className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] p-6 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h3 className="font-display text-sm font-semibold text-slate-950 dark:text-white">
-                        One-Time Credit Packs (Pay-As-You-Go)
-                      </h3>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">
-                        Configure one-time top-up packs shown alongside Monthly &amp; Yearly plans in user Billing.
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
-                        <span>Yearly Badge %:</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={90}
-                          value={yearlyBadgePct}
-                          onChange={(e) =>
-                            setYearlyBadgePct(Math.max(0, Math.min(90, Number(e.target.value) || 0)))
-                          }
-                          className="w-16 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-xs text-slate-900 dark:text-white"
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        disabled={savingCreditPacks}
-                        onClick={async () => {
-                          setSavingCreditPacks(true);
-                          try {
-                            const res = await api.adminSaveCreditPacks(creditPacks, yearlyBadgePct);
-                            setCreditPacks(res.creditPacks);
-                            if (typeof res.yearlyDiscountBadgePercent === 'number') {
-                              setYearlyBadgePct(res.yearlyDiscountBadgePercent);
-                            }
-                            await syncCloudBackupNow();
-                            onCatalogUpdated();
-                            flashNotice('Credit Packs & Yearly discount badge saved.');
-                          } catch (err) {
-                            setError(err instanceof Error ? err.message : 'Failed to save credit packs.');
-                          } finally {
-                            setSavingCreditPacks(false);
-                          }
-                        }}
-                        className="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50"
-                      >
-                        {savingCreditPacks ? 'Saving...' : 'Save Credit Packs & Badge'}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    {creditPacks.map((pack, idx) => (
-                      <div
-                        key={pack.id}
-                        className="rounded-xl border border-slate-200 dark:border-[#23293A] bg-slate-50/70 dark:bg-[#141824] p-4 space-y-2.5 text-xs"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="font-mono text-[10.5px] text-slate-400">{pack.id}</span>
-                          <label className="inline-flex items-center gap-1.5 text-[11px] font-medium">
-                            <input
-                              type="checkbox"
-                              checked={pack.isActive}
-                              onChange={(e) =>
-                                setCreditPacks((prev) =>
-                                  prev.map((p, i) => (i === idx ? { ...p, isActive: e.target.checked } : p))
-                                )
-                              }
-                            />
-                            Active
-                          </label>
-                        </div>
-                        <input
-                          type="text"
-                          value={pack.name}
-                          onChange={(e) =>
-                            setCreditPacks((prev) =>
-                              prev.map((p, i) => (i === idx ? { ...p, name: e.target.value } : p))
-                            )
-                          }
-                          placeholder="Pack Name"
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
-                        />
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label className="block text-[10.5px] text-slate-500 mb-0.5">Credits</label>
-                            <input
-                              type="number"
-                              min={1000}
-                              value={pack.credits}
-                              onChange={(e) =>
-                                setCreditPacks((prev) =>
-                                  prev.map((p, i) =>
-                                    i === idx ? { ...p, credits: Number(e.target.value) || 0 } : p
-                                  )
-                                )
-                              }
-                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[10.5px] text-slate-500 mb-0.5">Price (USD)</label>
-                            <input
-                              type="number"
-                              step="0.01"
-                              min={0.25}
-                              value={pack.priceUsd}
-                              onChange={(e) =>
-                                setCreditPacks((prev) =>
-                                  prev.map((p, i) =>
-                                    i === idx ? { ...p, priceUsd: Number(e.target.value) || 0.25 } : p
-                                  )
-                                )
-                              }
-                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
-                            />
-                          </div>
-                        </div>
-                        <input
-                          type="text"
-                          value={pack.badge || ''}
-                          onChange={(e) =>
-                            setCreditPacks((prev) =>
-                              prev.map((p, i) => (i === idx ? { ...p, badge: e.target.value } : p))
-                            )
-                          }
-                          placeholder="Badge (optional, e.g. Best Value)"
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
-                        />
-                      </div>
-                    ))}
-                  </div>
-                </div>
+                {renderCreditPacksEditor()}
               </div>
               );
             })()}
+
+            {/* DEDICATED CREDIT PACKS TAB */}
+            {tab === 'credit-packs' && (
+              <div className="space-y-5">
+                {renderCreditPacksEditor()}
+              </div>
+            )}
 
             {/* PAYMENT GATEWAY TAB (Dedicated Manual + Automated Gateway Hub) */}
             {tab === 'payment-gateways' && (() => {
@@ -4928,141 +5043,8 @@ export function AdminDashboard({
                       </div>
                     </div>
                   </form>
-                  {/* One-Time Credit Packs Editor */}
-                <div className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] p-6 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h3 className="font-display text-sm font-semibold text-slate-950 dark:text-white">
-                        One-Time Credit Packs (Pay-As-You-Go)
-                      </h3>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">
-                        Configure one-time top-up packs shown alongside Monthly &amp; Yearly plans in user Billing.
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
-                        <span>Yearly Badge %:</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={90}
-                          value={yearlyBadgePct}
-                          onChange={(e) =>
-                            setYearlyBadgePct(Math.max(0, Math.min(90, Number(e.target.value) || 0)))
-                          }
-                          className="w-16 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-xs text-slate-900 dark:text-white"
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        disabled={savingCreditPacks}
-                        onClick={async () => {
-                          setSavingCreditPacks(true);
-                          try {
-                            const res = await api.adminSaveCreditPacks(creditPacks, yearlyBadgePct);
-                            setCreditPacks(res.creditPacks);
-                            if (typeof res.yearlyDiscountBadgePercent === 'number') {
-                              setYearlyBadgePct(res.yearlyDiscountBadgePercent);
-                            }
-                            await syncCloudBackupNow();
-                            onCatalogUpdated();
-                            flashNotice('Credit Packs & Yearly discount badge saved.');
-                          } catch (err) {
-                            setError(err instanceof Error ? err.message : 'Failed to save credit packs.');
-                          } finally {
-                            setSavingCreditPacks(false);
-                          }
-                        }}
-                        className="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50"
-                      >
-                        {savingCreditPacks ? 'Saving...' : 'Save Credit Packs & Badge'}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    {creditPacks.map((pack, idx) => (
-                      <div
-                        key={pack.id}
-                        className="rounded-xl border border-slate-200 dark:border-[#23293A] bg-slate-50/70 dark:bg-[#141824] p-4 space-y-2.5 text-xs"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="font-mono text-[10.5px] text-slate-400">{pack.id}</span>
-                          <label className="inline-flex items-center gap-1.5 text-[11px] font-medium">
-                            <input
-                              type="checkbox"
-                              checked={pack.isActive}
-                              onChange={(e) =>
-                                setCreditPacks((prev) =>
-                                  prev.map((p, i) => (i === idx ? { ...p, isActive: e.target.checked } : p))
-                                )
-                              }
-                            />
-                            Active
-                          </label>
-                        </div>
-                        <input
-                          type="text"
-                          value={pack.name}
-                          onChange={(e) =>
-                            setCreditPacks((prev) =>
-                              prev.map((p, i) => (i === idx ? { ...p, name: e.target.value } : p))
-                            )
-                          }
-                          placeholder="Pack Name"
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
-                        />
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label className="block text-[10.5px] text-slate-500 mb-0.5">Credits</label>
-                            <input
-                              type="number"
-                              min={1000}
-                              value={pack.credits}
-                              onChange={(e) =>
-                                setCreditPacks((prev) =>
-                                  prev.map((p, i) =>
-                                    i === idx ? { ...p, credits: Number(e.target.value) || 0 } : p
-                                  )
-                                )
-                              }
-                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[10.5px] text-slate-500 mb-0.5">Price (USD)</label>
-                            <input
-                              type="number"
-                              step="0.01"
-                              min={0.25}
-                              value={pack.priceUsd}
-                              onChange={(e) =>
-                                setCreditPacks((prev) =>
-                                  prev.map((p, i) =>
-                                    i === idx ? { ...p, priceUsd: Number(e.target.value) || 0.25 } : p
-                                  )
-                                )
-                              }
-                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
-                            />
-                          </div>
-                        </div>
-                        <input
-                          type="text"
-                          value={pack.badge || ''}
-                          onChange={(e) =>
-                            setCreditPacks((prev) =>
-                              prev.map((p, i) => (i === idx ? { ...p, badge: e.target.value } : p))
-                            )
-                          }
-                          placeholder="Badge (optional, e.g. Best Value)"
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
-                        />
-                      </div>
-                    ))}
-                  </div>
+                  {renderCreditPacksEditor()}
                 </div>
-              </div>
               );
             })()}
 
@@ -5400,140 +5382,7 @@ export function AdminDashboard({
                     </table>
                   </div>
                 </div>
-                {/* One-Time Credit Packs Editor */}
-                <div className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] p-6 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h3 className="font-display text-sm font-semibold text-slate-950 dark:text-white">
-                        One-Time Credit Packs (Pay-As-You-Go)
-                      </h3>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">
-                        Configure one-time top-up packs shown alongside Monthly &amp; Yearly plans in user Billing.
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
-                        <span>Yearly Badge %:</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={90}
-                          value={yearlyBadgePct}
-                          onChange={(e) =>
-                            setYearlyBadgePct(Math.max(0, Math.min(90, Number(e.target.value) || 0)))
-                          }
-                          className="w-16 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-xs text-slate-900 dark:text-white"
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        disabled={savingCreditPacks}
-                        onClick={async () => {
-                          setSavingCreditPacks(true);
-                          try {
-                            const res = await api.adminSaveCreditPacks(creditPacks, yearlyBadgePct);
-                            setCreditPacks(res.creditPacks);
-                            if (typeof res.yearlyDiscountBadgePercent === 'number') {
-                              setYearlyBadgePct(res.yearlyDiscountBadgePercent);
-                            }
-                            await syncCloudBackupNow();
-                            onCatalogUpdated();
-                            flashNotice('Credit Packs & Yearly discount badge saved.');
-                          } catch (err) {
-                            setError(err instanceof Error ? err.message : 'Failed to save credit packs.');
-                          } finally {
-                            setSavingCreditPacks(false);
-                          }
-                        }}
-                        className="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50"
-                      >
-                        {savingCreditPacks ? 'Saving...' : 'Save Credit Packs & Badge'}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    {creditPacks.map((pack, idx) => (
-                      <div
-                        key={pack.id}
-                        className="rounded-xl border border-slate-200 dark:border-[#23293A] bg-slate-50/70 dark:bg-[#141824] p-4 space-y-2.5 text-xs"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="font-mono text-[10.5px] text-slate-400">{pack.id}</span>
-                          <label className="inline-flex items-center gap-1.5 text-[11px] font-medium">
-                            <input
-                              type="checkbox"
-                              checked={pack.isActive}
-                              onChange={(e) =>
-                                setCreditPacks((prev) =>
-                                  prev.map((p, i) => (i === idx ? { ...p, isActive: e.target.checked } : p))
-                                )
-                              }
-                            />
-                            Active
-                          </label>
-                        </div>
-                        <input
-                          type="text"
-                          value={pack.name}
-                          onChange={(e) =>
-                            setCreditPacks((prev) =>
-                              prev.map((p, i) => (i === idx ? { ...p, name: e.target.value } : p))
-                            )
-                          }
-                          placeholder="Pack Name"
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
-                        />
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label className="block text-[10.5px] text-slate-500 mb-0.5">Credits</label>
-                            <input
-                              type="number"
-                              min={1000}
-                              value={pack.credits}
-                              onChange={(e) =>
-                                setCreditPacks((prev) =>
-                                  prev.map((p, i) =>
-                                    i === idx ? { ...p, credits: Number(e.target.value) || 0 } : p
-                                  )
-                                )
-                              }
-                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[10.5px] text-slate-500 mb-0.5">Price (USD)</label>
-                            <input
-                              type="number"
-                              step="0.01"
-                              min={0.25}
-                              value={pack.priceUsd}
-                              onChange={(e) =>
-                                setCreditPacks((prev) =>
-                                  prev.map((p, i) =>
-                                    i === idx ? { ...p, priceUsd: Number(e.target.value) || 0.25 } : p
-                                  )
-                                )
-                              }
-                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
-                            />
-                          </div>
-                        </div>
-                        <input
-                          type="text"
-                          value={pack.badge || ''}
-                          onChange={(e) =>
-                            setCreditPacks((prev) =>
-                              prev.map((p, i) => (i === idx ? { ...p, badge: e.target.value } : p))
-                            )
-                          }
-                          placeholder="Badge (optional, e.g. Best Value)"
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
-                        />
-                      </div>
-                    ))}
-                  </div>
-                </div>
+                {renderCreditPacksEditor()}
               </div>
               );
             })()}

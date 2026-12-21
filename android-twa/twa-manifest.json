@@ -1,6 +1,6 @@
 {
   "packageId": "com.sostaai.app",
-  "host": "sosta-ai.ai.studio",
+  "host": "sostaai.cloud.run",
   "name": "SostaAI",
   "launcherName": "SostaAI",
   "display": "standalone",
@@ -13,9 +13,9 @@
   "backgroundColor": "#FFFFFF",
   "enableNotifications": true,
   "startUrl": "/",
-  "iconUrl": "https://sosta-ai.ai.studio/pwa-512x512.png",
-  "maskableIconUrl": "https://sosta-ai.ai.studio/pwa-maskable-512x512.png",
-  "monochromeIconUrl": "https://sosta-ai.ai.studio/pwa-192x192.png",
+  "iconUrl": "https://sostaai.cloud.run/pwa-512x512.png",
+  "maskableIconUrl": "https://sostaai.cloud.run/pwa-maskable-512x512.png",
+  "monochromeIconUrl": "https://sostaai.cloud.run/pwa-192x192.png",
   "splashScreenFadeOutDuration": 280,
   "signingKey": {
     "path": "./sostaai-release.keystore",
@@ -27,24 +27,24 @@
     {
       "name": "New Chat",
       "shortName": "Chat",
-      "url": "https://sosta-ai.ai.studio/?view=chat",
-      "chosenIconUrl": "https://sosta-ai.ai.studio/pwa-192x192.png"
+      "url": "https://sostaai.cloud.run/?view=chat",
+      "chosenIconUrl": "https://sostaai.cloud.run/pwa-192x192.png"
     },
     {
       "name": "Image Studio",
       "shortName": "Images",
-      "url": "https://sosta-ai.ai.studio/?view=images",
-      "chosenIconUrl": "https://sosta-ai.ai.studio/pwa-192x192.png"
+      "url": "https://sostaai.cloud.run/?view=images",
+      "chosenIconUrl": "https://sostaai.cloud.run/pwa-192x192.png"
     },
     {
       "name": "Video Studio",
       "shortName": "Videos",
-      "url": "https://sosta-ai.ai.studio/?view=videos",
-      "chosenIconUrl": "https://sosta-ai.ai.studio/pwa-192x192.png"
+      "url": "https://sostaai.cloud.run/?view=videos",
+      "chosenIconUrl": "https://sostaai.cloud.run/pwa-192x192.png"
     }
   ],
   "generatorApp": "bubblewrap-cli",
-  "webManifestUrl": "https://sosta-ai.ai.studio/manifest.webmanifest",
+  "webManifestUrl": "https://sostaai.cloud.run/manifest.webmanifest",
   "fallbackType": "customtabs",
   "features": {
     "playBilling": {
@@ -57,7 +57,7 @@
   "enableSiteSettingsShortcut": true,
   "isChromeOSOnly": false,
   "isMetaQuest": false,
-  "fullScopeUrl": "https://sosta-ai.ai.studio/",
+  "fullScopeUrl": "https://sostaai.cloud.run/",
   "minSdkVersion": 24,
   "orientation": "portrait",
   "fingerprints": [

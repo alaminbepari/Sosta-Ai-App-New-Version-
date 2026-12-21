@@ -42,6 +42,7 @@ import { getActiveAdminPortalPath } from './adminSecurity';
 import { getAnyActiveAdminFirebaseToken } from './firebaseVerify';
 import {
   db,
+  getCreditPacks,
   getDeletedUserEmails,
   getManualPaymentConfig,
   getMcpGlobalConfig,
@@ -54,8 +55,10 @@ import {
   getSystemSettings,
   getTrioAgentConfig,
   getVisualBrowserConfig,
+  getYearlyDiscountBadgePercent,
   markLocalAdminModified,
   normalizeMcpGlobalConfig,
+  saveCreditPacks,
   saveDeletedUserEmails,
   saveManualPaymentConfig,
   saveMcpGlobalConfig,
@@ -64,6 +67,7 @@ import {
   savePromoCampaignConfig,
   saveTrioAgentConfig,
   saveVisualBrowserConfig,
+  saveYearlyDiscountBadgePercent,
   withSuppressedAdminModifiedTracking,
 } from './db';
 
@@ -301,6 +305,8 @@ export function exportAdminCloudSnapshot(): AdminCloudSnapshot {
       ...getMcpGlobalConfig(),
       ...(Object.keys(builtinConnectorStates).length > 0 ? { builtinConnectorStates } : {}),
     },
+    creditPacks: getCreditPacks(),
+    yearlyDiscountBadgePercent: getYearlyDiscountBadgePercent(),
     modelCount: models.length,
     planCount: plans.length,
   };
@@ -914,6 +920,17 @@ export function restoreFromCloudSnapshot(
           }
         })();
       }
+      settingsChanged = true;
+    }
+    if (Array.isArray(s.creditPacks) && s.creditPacks.length > 0) {
+      saveCreditPacks(s.creditPacks);
+      settingsChanged = true;
+    }
+    if (
+      typeof s.yearlyDiscountBadgePercent === 'number' &&
+      Number.isFinite(s.yearlyDiscountBadgePercent)
+    ) {
+      saveYearlyDiscountBadgePercent(s.yearlyDiscountBadgePercent);
       settingsChanged = true;
     }
 

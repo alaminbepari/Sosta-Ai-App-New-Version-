@@ -1,4 +1,5 @@
 import type {
+  CreditPackRecord,
   ManualPaymentConfig,
   McpConnectorType,
   McpGlobalConfig,
@@ -92,6 +93,8 @@ export interface CloudPlatformSettingsPayload {
   motionVideoConfig: MotionVideoAdminConfig;
   fileStudioConfig?: FileStudioAdminConfig;
   mcpGlobalConfig: McpGlobalConfig;
+  creditPacks?: CreditPackRecord[];
+  yearlyDiscountBadgePercent?: number;
   modelCount: number;
   planCount: number;
 }

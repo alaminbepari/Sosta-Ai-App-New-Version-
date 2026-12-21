@@ -28,6 +28,7 @@ import {
   parsePromoCampaign,
 } from '../shared/billingLogic';
 import { DEFAULT_MANUAL_BDT_RATE, normalizeBdMobileNumber } from '../shared/manualPaymentLogic';
+import { parsePlanQuotaLimits } from '../shared/quotaPolicy';
 import {
   parseProviderFamilyBranding,
   parseProviderFamilyVisibility,
@@ -3742,6 +3743,172 @@ function seedInitialCatalog(): void {
       ).run('enableGrok420MultiAgentSyncV10', 'true', now);
     });
     txGrok();
+  }
+
+  // One-time migration: Align all 5 monthly plans to the exact approved screenshot specs
+  // Guarded by system_settings flag so future Admin Panel edits persist across restarts
+  const screenshotPlansSynced = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'screenshotMonthlyPlansSyncV1'")
+    .get() as { value: string } | undefined;
+  if (!screenshotPlansSynced) {
+    const planUpdates = [
+      {
+        id: 'plan-free',
+        name: 'Free',
+        targetAudience: 'For everyone · Try GPT, Gemini, Claude & DeepSeek free',
+        monthlyPriceUsd: 0,
+        yearlyPriceUsd: 0,
+        monthlyCredits: 150_000,
+        maxFileSizeMb: 5,
+        features: [
+          'No daily or weekly limit · 150k/mo credits',
+          'Use credits freely for Chat, Coding, Writing & Images',
+          'GPT-6 Luna, Claude Haiku 5.5, Gemini 3.1 Lite & Grok 4.20',
+          'Nano Banana 2 Lite Images · 5 MB uploads · Top-Up ready',
+        ],
+        videoWeekly: 0,
+        videoMonthly: 0,
+        fairUseCap: 0.15,
+      },
+      {
+        id: 'plan-starter',
+        name: 'Starter',
+        targetAudience: 'Students, daily chat, coding & image creation',
+        monthlyPriceUsd: 2.5,
+        yearlyPriceUsd: 24,
+        monthlyCredits: 1_000_000,
+        maxFileSizeMb: 15,
+        features: [
+          'No daily or weekly limit · 1M/mo credits',
+          'Use credits freely across Chat, Code Studio & Image Studio',
+          'GPT-6.1 Terra & Pro, Gemini 4 Hydrogen, 3.8 Flash & Grok 4.3/4.7',
+          'Nano Banana 2 & 2.1 Images · 15 MB uploads · Top-Up ready',
+        ],
+        videoWeekly: 0,
+        videoMonthly: 0,
+        fairUseCap: 1.5,
+      },
+      {
+        id: 'plan-pro',
+        name: 'Pro',
+        targetAudience: 'Freelancers, developers, research & video creators',
+        monthlyPriceUsd: 6,
+        yearlyPriceUsd: 57.6,
+        monthlyCredits: 2_500_000,
+        maxFileSizeMb: 30,
+        features: [
+          'No daily or weekly limit · 2.5M/mo credits',
+          'Use credits freely for Chat, Coding, Images & Motion Video',
+          'GPT-6.2 Sol & Pro, Claude Sonnet 5.5, Gemini 4 Neon & Grok 4.7',
+          'Nano Banana 3, GPT-5 Image & Omni 1.1 Video · 30 MB uploads',
+        ],
+        videoWeekly: 2,
+        videoMonthly: 5,
+        fairUseCap: 3.6,
+      },
+      {
+        id: 'plan-business',
+        name: 'Business',
+        targetAudience: 'Full-stack engineers, teams & heavy AI workloads',
+        monthlyPriceUsd: 12,
+        yearlyPriceUsd: 115.2,
+        monthlyCredits: 5_500_000,
+        maxFileSizeMb: 50,
+        features: [
+          '275k/day · 1.38M/wk · 5.5M/mo credits',
+          'Full access: Chat, App Builder, 4K Images & Motion Video',
+          'GPT-6.2 Astra, Claude Opus 5.5 & Gemini 4 Carbon',
+          'Nano Banana Pro, GPT-5.4 Image 2 & Omni 1.2 Video · 50 MB uploads',
+        ],
+        videoWeekly: 4,
+        videoMonthly: 12,
+        fairUseCap: 7.2,
+      },
+      {
+        id: 'plan-business-ultra',
+        name: 'Agency',
+        targetAudience: 'Agencies & power builders · Maximum daily & weekly limits',
+        monthlyPriceUsd: 20,
+        yearlyPriceUsd: 192,
+        monthlyCredits: 10_000_000,
+        maxFileSizeMb: 100,
+        features: [
+          '500k/day · 2.5M/wk · 10M/mo credits',
+          'Maximum daily & weekly limits · All Studios unlocked',
+          'ALL Ultra-Flagships: GPT-6.2 Astra Pro, Claude Mythos/Fable & Gemini 4 Argon',
+          'Priority 4K Image, Omni 1.2 Video & 3-AI Trio · 100 MB uploads',
+        ],
+        videoWeekly: 10,
+        videoMonthly: 30,
+        fairUseCap: 12,
+      },
+    ];
+
+    const getQuotaStmt = db.prepare(
+      'SELECT quota_limits_json, tier_level FROM subscription_plans WHERE id = ?'
+    );
+    const updatePlanStmt = db.prepare(`
+      UPDATE subscription_plans
+      SET name = ?,
+          target_audience = ?,
+          monthly_price_usd = ?,
+          yearly_price_usd = ?,
+          monthly_credits = ?,
+          max_file_size_mb = ?,
+          features_json = ?,
+          quota_limits_json = ?,
+          is_active = 1,
+          updated_at = ?
+      WHERE id = ?
+    `);
+    const upsertSettingStmt = db.prepare(
+      'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+    );
+
+    const txScreenshotPlans = db.transaction(() => {
+      for (const p of planUpdates) {
+        const existing = getQuotaStmt.get(p.id) as
+          | { quota_limits_json: string; tier_level: number }
+          | undefined;
+        if (!existing) continue;
+        let currentQuota: Record<string, unknown> = {};
+        try {
+          currentQuota = JSON.parse(existing.quota_limits_json || '{}') as Record<string, unknown>;
+        } catch {
+          currentQuota = {};
+        }
+        const mergedQuota = parsePlanQuotaLimits(
+          {
+            ...currentQuota,
+            weeklyVideos: p.videoWeekly,
+            monthlyVideos: p.videoMonthly,
+            fairUseMaxMonthlyApiCostUsd: p.fairUseCap,
+          },
+          p.id,
+          existing.tier_level
+        );
+        updatePlanStmt.run(
+          p.name,
+          p.targetAudience,
+          p.monthlyPriceUsd,
+          p.yearlyPriceUsd,
+          p.monthlyCredits,
+          p.maxFileSizeMb,
+          JSON.stringify(p.features),
+          JSON.stringify(mergedQuota),
+          now,
+          p.id
+        );
+      }
+      upsertSettingStmt.run('screenshotMonthlyPlansSyncV1', 'true', now);
+      const existingLocalMod = db
+        .prepare("SELECT value FROM system_settings WHERE key = 'localAdminModifiedAt'")
+        .get() as { value: string } | undefined;
+      if (existingLocalMod?.value) {
+        upsertSettingStmt.run('localAdminModifiedAt', now, now);
+      }
+    });
+    txScreenshotPlans();
   }
 }
 

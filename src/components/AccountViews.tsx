@@ -1159,12 +1159,12 @@ export function SubscriptionBillingView({
                         </span>
                         <span
                           className={`font-mono text-[11px] font-semibold tabular-nums ${
-                            quotas.monthlyVideos > 0 || plan.tierLevel >= 2
+                            quotas.monthlyVideos > 0
                               ? 'text-emerald-600 dark:text-emerald-400'
                               : 'text-slate-500 dark:text-slate-400'
                           }`}
                         >
-                          {quotas.monthlyVideos > 0 || plan.tierLevel >= 2 ? 'Unlocked' : 'Top-Up'}
+                          {quotas.monthlyVideos > 0 ? 'Unlocked' : 'Top-Up'}
                         </span>
                       </div>
                     </div>
