@@ -4,7 +4,11 @@ import { z } from 'zod';
 import {
   db,
   getFileStudioConfig,
+  getCreditPacks,
   getManualPaymentConfig,
+  getYearlyDiscountBadgePercent,
+  saveCreditPacks,
+  saveYearlyDiscountBadgePercent,
   getMcpGlobalConfig,
   getMotionVideoConfig,
   getPromoCampaignConfig,
@@ -2028,6 +2032,41 @@ const handleUpdateManualPaymentConfig: RequestHandler = (req, res) => {
   res.json({ ok: true, manualPayment: saved });
 };
 
+adminRouter.get('/credit-packs', (_req, res) => {
+  res.json({
+    creditPacks: getCreditPacks(),
+    yearlyDiscountBadgePercent: getYearlyDiscountBadgePercent(),
+  });
+});
+
+adminRouter.put('/credit-packs', (req, res) => {
+  const schema = z.object({
+    creditPacks: z.array(
+      z.object({
+        id: z.string().min(1).max(60),
+        name: z.string().min(2).max(60),
+        credits: z.number().int().min(1000).max(50_000_000),
+        priceUsd: z.number().min(0.25).max(5000),
+        badge: z.string().max(32).optional(),
+        description: z.string().max(180).optional(),
+        isActive: z.boolean(),
+      })
+    ),
+    yearlyDiscountBadgePercent: z.number().int().min(0).max(90).optional(),
+  });
+  const parsed = schema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid credit packs payload.' });
+    return;
+  }
+  const saved = saveCreditPacks(parsed.data.creditPacks);
+  const savedYearlyPct =
+    typeof parsed.data.yearlyDiscountBadgePercent === 'number'
+      ? saveYearlyDiscountBadgePercent(parsed.data.yearlyDiscountBadgePercent)
+      : getYearlyDiscountBadgePercent();
+  res.json({ ok: true, creditPacks: saved, yearlyDiscountBadgePercent: savedYearlyPct });
+});
+
 adminRouter.patch('/manual-payment-config', handleUpdateManualPaymentConfig);
 adminRouter.post('/manual-payment-config', handleUpdateManualPaymentConfig);
 
@@ -2303,6 +2342,9 @@ const settingsSchema = z.object({
   fileUploadEnabled: z.boolean().optional(),
   defaultNewUserModelId: z.string().min(1).max(120).optional(),
   backgroundModelId: z.string().min(1).max(120).optional(),
+  appColorTheme: z
+    .enum(['emerald-graphite', 'midnight-indigo', 'obsidian-amber', 'royal-violet', 'claude-editorial'])
+    .optional(),
   openrouterProfitMarginPercent: z.number().min(0).max(85).optional(),
   globalSystemPrompt: z.string().max(2000).optional(),
   adminGoogleOnly: z.boolean().optional(),
@@ -2370,6 +2412,9 @@ adminRouter.patch('/settings', (req, res) => {
     }
     if (d.backgroundModelId !== undefined) {
       upsert.run('backgroundModelId', d.backgroundModelId.trim() || 'auto', nowIso);
+    }
+    if (d.appColorTheme !== undefined) {
+      upsert.run('appColorTheme', d.appColorTheme, nowIso);
     }
     if (typeof d.openrouterProfitMarginPercent === 'number') {
       upsert.run(

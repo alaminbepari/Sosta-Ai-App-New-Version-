@@ -54,11 +54,85 @@ export function refreshUserBillingCycleIfDue(userId: string): void {
   tx();
 }
 
+export interface UserCreditQuotaSnapshot {
+  creditsBalance: number;
+  topupCredits: number;
+  monthlyCredits: number;
+  dailyCreditsUsed: number;
+  dailyCreditLimit: number;
+  weeklyCreditsUsed: number;
+  weeklyCreditLimit: number;
+  role: 'user' | 'admin';
+}
+
+export function getUserCreditQuotaSnapshot(userId: string): UserCreditQuotaSnapshot | null {
+  const row = db
+    .prepare(
+      `SELECT u.credits_balance, COALESCE(u.topup_credits, 0) as topup_credits, u.role,
+              p.id as plan_id, p.tier_level, p.monthly_credits
+       FROM users u
+       JOIN subscription_plans p ON p.id = u.plan_id
+       WHERE u.id = ?`
+    )
+    .get(userId) as
+    | {
+        credits_balance: number;
+        topup_credits: number;
+        role: 'user' | 'admin';
+        plan_id: string;
+        tier_level: number;
+        monthly_credits: number;
+      }
+    | undefined;
+  if (!row) return null;
+
+  const dayStart = new Date();
+  dayStart.setUTCHours(0, 0, 0, 0);
+  const weekStart = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+
+  const dailyRow = db
+    .prepare(
+      `SELECT COALESCE(SUM(credits_used), 0) as total
+       FROM usage_logs
+       WHERE user_id = ? AND status = 'success' AND created_at >= ?`
+    )
+    .get(userId, dayStart.toISOString()) as { total: number } | undefined;
+
+  const weeklyRow = db
+    .prepare(
+      `SELECT COALESCE(SUM(credits_used), 0) as total
+       FROM usage_logs
+       WHERE user_id = ? AND status = 'success' AND created_at >= ?`
+    )
+    .get(userId, weekStart.toISOString()) as { total: number } | undefined;
+
+  const isUnlimitedDailyWeekly =
+    row.plan_id === 'plan-free' ||
+    row.plan_id === 'plan-starter' ||
+    row.plan_id === 'plan-pro' ||
+    Number(row.tier_level) <= 2;
+  const monthlyCredits = Math.max(10_000, Number(row.monthly_credits || 150_000));
+  const dailyCreditLimit = isUnlimitedDailyWeekly ? 0 : Math.max(5_000, Math.round(monthlyCredits / 20));
+  const weeklyCreditLimit = isUnlimitedDailyWeekly ? 0 : Math.max(25_000, Math.round(monthlyCredits / 4));
+
+  return {
+    creditsBalance: Number(row.credits_balance || 0),
+    topupCredits: Number(row.topup_credits || 0),
+    monthlyCredits,
+    dailyCreditsUsed: Number(dailyRow?.total || 0),
+    dailyCreditLimit,
+    weeklyCreditsUsed: Number(weeklyRow?.total || 0),
+    weeklyCreditLimit,
+    role: row.role,
+  };
+}
+
 export function deductCreditsAtomic(params: {
   userId: string;
   amount: number;
   description: string;
   idempotencyKey: string;
+  preferTopup?: boolean;
 }): { ok: true; balanceAfter: number; alreadyCharged?: boolean } | { ok: false; error: string } {
   const safeAmount = Math.max(1, Math.ceil(params.amount));
 
@@ -72,26 +146,47 @@ export function deductCreditsAtomic(params: {
     }
 
     const userRow = db
-      .prepare('SELECT credits_balance FROM users WHERE id = ?')
-      .get(params.userId) as { credits_balance: number } | undefined;
+      .prepare('SELECT credits_balance, COALESCE(topup_credits, 0) as topup_credits FROM users WHERE id = ?')
+      .get(params.userId) as { credits_balance: number; topup_credits: number } | undefined;
 
     if (!userRow) {
       return { ok: false as const, error: 'User account not found.' };
     }
 
-    const check = validateCreditBalance(userRow.credits_balance, safeAmount);
+    const totalAvailable = userRow.credits_balance + userRow.topup_credits;
+    const check = validateCreditBalance(totalAvailable, safeAmount);
     if (!check.sufficient) {
       return {
         ok: false as const,
-        error: `Insufficient credits. This request requires ${safeAmount} credits, and you have ${userRow.credits_balance} remaining.`,
+        error: `Insufficient credits. This request requires ${safeAmount} credits, and you have ${totalAvailable} remaining.`,
       };
     }
 
-    const newBalance = userRow.credits_balance - safeAmount;
+    let nextMonthly = userRow.credits_balance;
+    let nextTopup = userRow.topup_credits;
+    let remainingToDeduct = safeAmount;
+
+    if (params.preferTopup || nextMonthly <= 0) {
+      const fromTopup = Math.min(nextTopup, remainingToDeduct);
+      nextTopup -= fromTopup;
+      remainingToDeduct -= fromTopup;
+      if (remainingToDeduct > 0) {
+        nextMonthly = Math.max(0, nextMonthly - remainingToDeduct);
+      }
+    } else {
+      const fromMonthly = Math.min(nextMonthly, remainingToDeduct);
+      nextMonthly -= fromMonthly;
+      remainingToDeduct -= fromMonthly;
+      if (remainingToDeduct > 0) {
+        nextTopup = Math.max(0, nextTopup - remainingToDeduct);
+      }
+    }
+
     const nowIso = new Date().toISOString();
 
-    db.prepare('UPDATE users SET credits_balance = ?, updated_at = ? WHERE id = ?').run(
-      newBalance,
+    db.prepare('UPDATE users SET credits_balance = ?, topup_credits = ?, updated_at = ? WHERE id = ?').run(
+      nextMonthly,
+      nextTopup,
       nowIso,
       params.userId
     );
@@ -103,13 +198,13 @@ export function deductCreditsAtomic(params: {
       'ctx-' + crypto.randomUUID(),
       params.userId,
       -safeAmount,
-      newBalance,
+      nextMonthly + nextTopup,
       params.description,
       params.idempotencyKey,
       nowIso
     );
 
-    return { ok: true as const, balanceAfter: newBalance };
+    return { ok: true as const, balanceAfter: nextMonthly };
   });
 
   return tx();

@@ -33,6 +33,7 @@ import {
 } from 'recharts';
 import {
   calculatePlanEffectivePricing,
+  formatCompactTokenCount,
   formatPaymentAmount,
   formatUsdPrice,
   isChatCapableModel,
@@ -41,13 +42,12 @@ import {
 import { calculateManualBdtAmount } from '../../shared/manualPaymentLogic';
 import {
   formatResetCountdown,
-  getPlanTotalDailyChat,
-  getPlanTotalWeeklyChat,
   parsePlanQuotaLimits,
 } from '../../shared/quotaPolicy';
 import type {
   AIModelRecord,
   BillingCycle,
+  CreditPackRecord,
   ManualPaymentConfig,
   PaymentRecord,
   PromoCampaignConfig,
@@ -441,13 +441,17 @@ export function SubscriptionBillingView({
   onUserUpdated: (u: UserProfile) => void;
 }) {
   const [plans, setPlans] = useState<SubscriptionPlanRecord[]>([]);
+  const [creditPacks, setCreditPacks] = useState<CreditPackRecord[]>([]);
+  const [yearlyBadgePct, setYearlyBadgePct] = useState<number>(20);
   const [manualPayment, setManualPayment] = useState<ManualPaymentConfig | null>(null);
   const [promoCampaign, setPromoCampaign] = useState<PromoCampaignConfig | null>(null);
   const [subscription, setSubscription] = useState<SubscriptionRecord | null>(null);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [billingCycle, setBillingCycle] = useState<BillingCycle>(user.billingCycle);
+  const [billingViewTab, setBillingViewTab] = useState<'plans' | 'credit-packs'>('plans');
   const [displayCurrency, setDisplayCurrency] = useState<'bdt' | 'usd'>('bdt');
   const [checkoutModalPlan, setCheckoutModalPlan] = useState<SubscriptionPlanRecord | null>(null);
+  const [checkoutModalPack, setCheckoutModalPack] = useState<CreditPackRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [checkoutBusyId, setCheckoutBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{
@@ -461,6 +465,10 @@ export function SubscriptionBillingView({
       .getBilling()
       .then(async (d) => {
         setPlans(d.plans);
+        setCreditPacks(d.creditPacks ?? []);
+        if (typeof d.yearlyDiscountBadgePercent === 'number') {
+          setYearlyBadgePct(d.yearlyDiscountBadgePercent);
+        }
         setPromoCampaign(d.promoCampaign ?? null);
         let manualCfg = d.manualPayment ?? null;
         if (manualCfg && !manualCfg.bkashNumber.trim() && !manualCfg.nagadNumber.trim()) {
@@ -640,9 +648,12 @@ export function SubscriptionBillingView({
               <div className="inline-flex items-center gap-1 p-1 rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] shadow-sm">
                 <button
                   type="button"
-                  onClick={() => setBillingCycle('monthly')}
+                  onClick={() => {
+                    setBillingViewTab('plans');
+                    setBillingCycle('monthly');
+                  }}
                   className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                    billingCycle === 'monthly'
+                    billingViewTab === 'plans' && billingCycle === 'monthly'
                       ? 'bg-[#4F6BFF] text-white shadow-sm'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
@@ -651,23 +662,39 @@ export function SubscriptionBillingView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setBillingCycle('yearly')}
+                  onClick={() => {
+                    setBillingViewTab('plans');
+                    setBillingCycle('yearly');
+                  }}
                   className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                    billingCycle === 'yearly'
+                    billingViewTab === 'plans' && billingCycle === 'yearly'
                       ? 'bg-[#4F6BFF] text-white shadow-sm'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   <span>Yearly</span>
-                  <span
-                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
-                      billingCycle === 'yearly'
-                        ? 'bg-white/20 text-white'
-                        : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                    }`}
-                  >
-                    2 Mo Free
-                  </span>
+                  {yearlyBadgePct > 0 && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
+                        billingViewTab === 'plans' && billingCycle === 'yearly'
+                          ? 'bg-white/20 text-white'
+                          : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      {yearlyBadgePct}% Off
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBillingViewTab('credit-packs')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    billingViewTab === 'credit-packs'
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <span>Credit Packs</span>
                 </button>
               </div>
             </div>
@@ -723,19 +750,47 @@ export function SubscriptionBillingView({
                 )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <QuotaProgressCircle
-                  percent={dailyChatPct}
-                  label="Today's Chat"
+                  percent={!user.dailyCreditLimit ? 0 : dailyChatPct}
+                  label="Today's Usage"
                   strokeClass="text-[#4F6BFF]"
-                  subLabel="Daily allowance"
+                  subLabel={
+                    !user.dailyCreditLimit
+                      ? `${(user.dailyCreditsUsed ?? 0).toLocaleString()} cr · No limit`
+                      : `${(user.dailyCreditsUsed ?? 0).toLocaleString()} / ${user.dailyCreditLimit.toLocaleString()} cr`
+                  }
                 />
                 <QuotaProgressCircle
-                  percent={weeklyChatPct}
+                  percent={!user.weeklyCreditLimit ? 0 : weeklyChatPct}
                   label="Weekly Auto-Reset"
                   strokeClass="text-emerald-500"
-                  subLabel="Weekly pool"
+                  subLabel={
+                    !user.weeklyCreditLimit
+                      ? `${(user.weeklyCreditsUsed ?? 0).toLocaleString()} cr · No limit`
+                      : `${(user.weeklyCreditsUsed ?? 0).toLocaleString()} / ${user.weeklyCreditLimit.toLocaleString()} cr`
+                  }
                 />
+                <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/[0.06] px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                      Top-Up Credits
+                    </p>
+                    <p className="text-base font-bold text-slate-950 dark:text-white tabular-nums">
+                      {(user.topupCredits ?? 0).toLocaleString()}
+                    </p>
+                    <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                      No daily limit · Never expires
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setBillingViewTab('credit-packs')}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold shrink-0"
+                  >
+                    + Top Up
+                  </button>
+                </div>
                 <QuotaProgressCircle
                   percent={monthlyImgPct}
                   label="Monthly Images"
@@ -801,8 +856,96 @@ export function SubscriptionBillingView({
               </div>
             )}
 
-            {/* Structured 5-Package Pricing Sections (Personal & Student + Developer & Business) */}
-            {(() => {
+            {/* Structured 5-Package Pricing Sections or One-Time Credit Packs */}
+            {billingViewTab === 'credit-packs' ? (
+              <div className="space-y-4">
+                <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/[0.06] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-950 dark:text-white">
+                      One-Time Credit Packs (Pay-As-You-Go)
+                    </h2>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                      No monthly commitment. Purchased credits stack on top of your current balance and never expire.
+                    </p>
+                  </div>
+                  <span className="text-xs font-mono font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
+                    Current Balance: {user.creditsBalance.toLocaleString()} credits
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  {creditPacks.map((pack) => {
+                    const packBdt = calculateManualBdtAmount(pack.priceUsd, bdtRate);
+                    return (
+                      <div
+                        key={pack.id}
+                        className="relative flex flex-col rounded-2xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] p-6 shadow-sm hover:border-emerald-500/45 transition-all"
+                      >
+                        {pack.badge && (
+                          <div className="absolute -top-3 left-6 px-3 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-bold uppercase tracking-wider">
+                            {pack.badge}
+                          </div>
+                        )}
+                        <h3 className="font-display text-lg font-bold text-slate-950 dark:text-white">
+                          {pack.name}
+                        </h3>
+                        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 min-h-[2.25rem]">
+                          {pack.description || 'One-time instant credit top-up that never expires.'}
+                        </p>
+
+                        <div className="mt-4 pt-4 border-t border-slate-100 dark:border-[#1B2030]">
+                          <div className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                            +{pack.credits.toLocaleString()}{' '}
+                            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                              Credits
+                            </span>
+                          </div>
+                          <div className="mt-1 text-lg font-bold text-slate-900 dark:text-white tabular-nums">
+                            {showBdtPrimary
+                              ? `৳${packBdt.toLocaleString()}`
+                              : `$${formatUsdPrice(pack.priceUsd)}`}
+                            <span className="ml-1.5 text-xs font-normal text-slate-500">
+                              one-time
+                            </span>
+                          </div>
+                        </div>
+
+                        <ul className="mt-4 space-y-2 text-xs text-slate-600 dark:text-slate-300 flex-1">
+                          <li className="flex items-center gap-2">
+                            <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                            <span>Never expires — carries over every month</span>
+                          </li>
+                          <li className="flex items-center gap-2">
+                            <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                            <span>Works across Chat, Coding, Motion &amp; Voice</span>
+                          </li>
+                        </ul>
+
+                        <button
+                          type="button"
+                          disabled={!hasManualOption}
+                          onClick={() => {
+                            if (!hasManualOption) {
+                              setNotice({
+                                type: 'error',
+                                text: 'Manual bKash / Nagad payment is currently unavailable.',
+                              });
+                              return;
+                            }
+                            setCheckoutModalPack(pack);
+                          }}
+                          className="mt-5 w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors disabled:opacity-50"
+                        >
+                          {showBdtPrimary
+                            ? `Buy Pack · ৳${packBdt.toLocaleString()}`
+                            : `Buy Pack · $${formatUsdPrice(pack.priceUsd)}`}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (() => {
               const studentPlans = plans.filter((p) => p.tierLevel <= 2);
               const proBusinessPlans = plans.filter((p) => p.tierLevel >= 3);
               const useSplitSections = studentPlans.length > 0 && proBusinessPlans.length > 0;
@@ -843,8 +986,17 @@ export function SubscriptionBillingView({
                     : 0;
 
                 const quotas = parsePlanQuotaLimits(plan.quotaLimits, plan.slug, plan.tierLevel);
-                const dailyChatTotal = getPlanTotalDailyChat(quotas);
-                const weeklyChatTotal = getPlanTotalWeeklyChat(quotas);
+                const isNoDailyWeeklyCard =
+                  plan.tierLevel <= 2 ||
+                  plan.slug === 'free' ||
+                  plan.slug === 'starter' ||
+                  plan.slug === 'pro';
+                const dailyCreditCap = isNoDailyWeeklyCard
+                  ? 0
+                  : Math.max(5_000, Math.round(plan.monthlyCredits / 20));
+                const weeklyCreditCap = isNoDailyWeeklyCard
+                  ? 0
+                  : Math.max(25_000, Math.round(plan.monthlyCredits / 4));
 
                 const categoryLabel =
                   plan.tierLevel === 0
@@ -917,7 +1069,7 @@ export function SubscriptionBillingView({
                     </div>
 
                     {/* Price Block */}
-                    <div className="mt-4 pt-4 border-t border-slate-100 dark:border-[#1B2030]">
+                    <div className="mt-4 pt-4 border-t border-slate-100 dark:border-[#1B2030] min-h-[4.5rem] flex flex-col justify-center">
                       {effectiveCycleUsd <= 0 ? (
                         <div className="flex items-baseline gap-2">
                           <span className="font-display text-3xl font-bold text-slate-950 dark:text-white tabular-nums">
@@ -975,31 +1127,45 @@ export function SubscriptionBillingView({
                       )}
                     </div>
 
-                    {/* 3-Layer Quota Specs (Chat, Images & Videos) */}
-                    <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-1.5 rounded-xl bg-slate-50 dark:bg-[#0B0E17] border border-slate-200/70 dark:border-[#1B2030] p-2.5 text-center">
-                      <div>
-                        <p className="text-[10px] text-slate-500 dark:text-slate-400">Daily</p>
-                        <p className="font-mono text-xs font-bold text-slate-900 dark:text-white tabular-nums whitespace-nowrap">
-                          {dailyChatTotal.toLocaleString()}/d
-                        </p>
+                    {/* 3-Layer Credit Quota Specs (Daily, Weekly, Monthly & Video) */}
+                    <div className="mt-4 grid grid-cols-2 gap-1.5 rounded-xl bg-slate-50/90 dark:bg-[#0B0E17] border border-slate-200/70 dark:border-[#1B2030] p-2">
+                      <div className="flex items-center justify-between gap-2 rounded-lg bg-white dark:bg-[#111522] border border-slate-200/60 dark:border-[#1B2030]/80 px-2.5 py-1.5">
+                        <span className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
+                          Daily
+                        </span>
+                        <span className="font-mono text-xs font-bold text-slate-900 dark:text-white tabular-nums">
+                          {dailyCreditCap > 0 ? formatCompactTokenCount(dailyCreditCap) : 'No limit'}
+                        </span>
                       </div>
-                      <div className="sm:border-x border-slate-200/80 dark:border-[#1B2030]">
-                        <p className="text-[10px] text-slate-500 dark:text-slate-400">Weekly</p>
-                        <p className="font-mono text-xs font-bold text-slate-900 dark:text-white tabular-nums whitespace-nowrap">
-                          {weeklyChatTotal.toLocaleString()}/w
-                        </p>
+                      <div className="flex items-center justify-between gap-2 rounded-lg bg-white dark:bg-[#111522] border border-slate-200/60 dark:border-[#1B2030]/80 px-2.5 py-1.5">
+                        <span className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
+                          Weekly
+                        </span>
+                        <span className="font-mono text-xs font-bold text-slate-900 dark:text-white tabular-nums">
+                          {weeklyCreditCap > 0 ? formatCompactTokenCount(weeklyCreditCap) : 'No limit'}
+                        </span>
                       </div>
-                      <div className="sm:border-r border-slate-200/80 dark:border-[#1B2030]">
-                        <p className="text-[10px] text-slate-500 dark:text-slate-400">Images</p>
-                        <p className="font-mono text-xs font-bold text-slate-900 dark:text-white tabular-nums whitespace-nowrap">
-                          {quotas.monthlyImages.toLocaleString()}/mo
-                        </p>
+                      <div className="flex items-center justify-between gap-2 rounded-lg bg-white dark:bg-[#111522] border border-slate-200/60 dark:border-[#1B2030]/80 px-2.5 py-1.5">
+                        <span className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
+                          Monthly
+                        </span>
+                        <span className="font-mono text-xs font-bold text-slate-900 dark:text-white tabular-nums">
+                          {formatCompactTokenCount(plan.monthlyCredits)}
+                        </span>
                       </div>
-                      <div>
-                        <p className="text-[10px] text-slate-500 dark:text-slate-400">Videos</p>
-                        <p className="font-mono text-xs font-bold text-slate-900 dark:text-white tabular-nums whitespace-nowrap">
-                          {quotas.monthlyVideos > 0 ? `${quotas.monthlyVideos.toLocaleString()}/mo` : '—'}
-                        </p>
+                      <div className="flex items-center justify-between gap-2 rounded-lg bg-white dark:bg-[#111522] border border-slate-200/60 dark:border-[#1B2030]/80 px-2.5 py-1.5">
+                        <span className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
+                          Video
+                        </span>
+                        <span
+                          className={`font-mono text-[11px] font-semibold tabular-nums ${
+                            quotas.monthlyVideos > 0 || plan.tierLevel >= 2
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {quotas.monthlyVideos > 0 || plan.tierLevel >= 2 ? 'Unlocked' : 'Top-Up'}
+                        </span>
                       </div>
                     </div>
 
@@ -1143,12 +1309,17 @@ export function SubscriptionBillingView({
             </div>
 
             <ManualPaymentModal
-              open={Boolean(checkoutModalPlan)}
+              open={Boolean(checkoutModalPlan || checkoutModalPack)}
               plan={checkoutModalPlan}
+              creditPack={checkoutModalPack}
               billingCycle={billingCycle}
+              yearlyDiscountBadgePercent={yearlyBadgePct}
               config={manualPayment}
               promoCampaign={promoCampaign}
-              onClose={() => setCheckoutModalPlan(null)}
+              onClose={() => {
+                setCheckoutModalPlan(null);
+                setCheckoutModalPack(null);
+              }}
               onSubmitted={(message) => {
                 setNotice({ type: 'info', text: message });
                 loadBilling();

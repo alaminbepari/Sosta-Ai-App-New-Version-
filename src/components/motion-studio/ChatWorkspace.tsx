@@ -1219,7 +1219,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
             {/* Right Action Buttons */}
             <div className="flex items-center gap-2">
-              {!attachedFootage && !activeSessionJob && (
+              {false && !attachedFootage && !activeSessionJob && (
                 <button
                   type="button"
                   onClick={() => void handleGenerateCartoonStory()}

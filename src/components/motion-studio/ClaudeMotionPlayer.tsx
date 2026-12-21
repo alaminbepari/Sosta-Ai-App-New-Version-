@@ -46,6 +46,7 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
   const [artifact, setArtifact] = useState<ClaudeMotionArtifact>(initialArtifact);
   const [playing, setPlaying] = useState(false);
   const [showKaraokeCaptions, setShowKaraokeCaptions] = useState(true);
+  const [captionStyleMode, setCaptionStyleMode] = useState<'auto' | 0 | 1 | 2 | 3>('auto');
   const sfxCtxRef = useRef<AudioContext | null>(null);
   const lastSfxSceneIdxRef = useRef<number>(-1);
   const [currentTime, setCurrentTime] = useState(0);
@@ -62,7 +63,13 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
     const fullActiveIdx = Math.floor(progress * words.length);
     const chunkStart = Math.floor(fullActiveIdx / 4) * 4;
     const visibleWords = words.slice(chunkStart, chunkStart + 4);
-    return { words: visibleWords, activeWordIdx: fullActiveIdx - chunkStart, chunkKey: `${cue.id}-${chunkStart}` };
+    const cueIdx = artifact.subtitles.indexOf(cue);
+    return {
+      words: visibleWords,
+      activeWordIdx: fullActiveIdx - chunkStart,
+      chunkKey: `${cue.id}-${chunkStart}`,
+      cueIdx: cueIdx >= 0 ? cueIdx : 0,
+    };
   }, [showKaraokeCaptions, artifact.subtitles, currentTime]);
   const [muted, setMuted] = useState(false);
   const [editPrompt, setEditPrompt] = useState('');
@@ -364,8 +371,8 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
       }
       const res = await exportMotionVideoToFile({
         title: artifact.title || 'motion-video',
-        width: artifact.width || 720,
-        height: artifact.height || 1280,
+        width: artifact.width || 1080,
+        height: artifact.height || 1920,
         fps: 60,
         durationInSeconds: duration,
         audioUrl: exportAudioUrl,
@@ -458,34 +465,61 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
             onLoad={() => postSeekToIframe(currentTime, playing)}
             className="w-full h-full border-0 block"
           />
-          {activeKaraokeWords && (
-            <div className="pointer-events-none absolute inset-x-3 bottom-3 flex justify-center">
-              <div
-                key={activeKaraokeWords.chunkKey}
-                style={{ fontFamily: "'Hind Siliguri', 'Noto Sans Bengali', 'Plus Jakarta Sans', system-ui, sans-serif" }}
-                className="px-3.5 py-1.5 rounded-xl bg-black/75 backdrop-blur-md border border-amber-400/35 text-center text-sm sm:text-base font-extrabold tracking-tight leading-snug shadow-xl animate-[fadeIn_0.15s_ease-out]"
-              >
-                {activeKaraokeWords.words.map((w, idx) => {
-                  const isActive = idx === activeKaraokeWords.activeWordIdx;
-                  const isSpoken = idx < activeKaraokeWords.activeWordIdx;
-                  return (
-                    <span
-                      key={`${idx}-${w}`}
-                      className={`inline-block mx-0.5 px-1.5 py-0.5 rounded-md transition-all duration-100 ${
-                        isActive
-                          ? 'bg-amber-400 text-neutral-950 scale-110 -translate-y-0.5 shadow-md'
-                          : isSpoken
-                            ? 'text-white'
-                            : 'text-white/50'
-                      }`}
-                    >
-                      {w}
-                    </span>
-                  );
-                })}
+          {activeKaraokeWords && (() => {
+            const styleSeed = (artifact.id || artifact.title || '')
+              .split('')
+              .reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+            const captionVariant =
+              captionStyleMode === 'auto'
+                ? (styleSeed + activeKaraokeWords.cueIdx) % 4
+                : captionStyleMode;
+            const containerCls =
+              captionVariant === 0
+                ? 'px-3 py-1 text-center text-sm sm:text-base font-extrabold tracking-tight leading-snug drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)]'
+                : captionVariant === 1
+                  ? 'px-3.5 py-1.5 rounded-2xl bg-slate-900/55 backdrop-blur-md border border-white/15 text-center text-sm sm:text-base font-bold tracking-tight leading-snug shadow-xl'
+                  : captionVariant === 2
+                    ? 'px-3.5 py-1.5 rounded-xl bg-neutral-950/60 backdrop-blur-sm border border-emerald-400/30 text-center text-sm sm:text-base font-extrabold tracking-tight leading-snug shadow-xl'
+                    : 'px-3.5 py-1.5 rounded-xl bg-black/75 backdrop-blur-md border border-amber-400/35 text-center text-sm sm:text-base font-extrabold tracking-tight leading-snug shadow-xl';
+
+            return (
+              <div className="pointer-events-none absolute inset-x-3 bottom-3 flex justify-center">
+                <div
+                  key={activeKaraokeWords.chunkKey}
+                  style={{ fontFamily: "'Hind Siliguri', 'Noto Sans Bengali', 'Plus Jakarta Sans', system-ui, sans-serif" }}
+                  className={`${containerCls} animate-[fadeIn_0.15s_ease-out]`}
+                >
+                  {activeKaraokeWords.words.map((w, idx) => {
+                    const isActive = idx === activeKaraokeWords.activeWordIdx;
+                    const isSpoken = idx < activeKaraokeWords.activeWordIdx;
+                    const activeCls =
+                      captionVariant === 0
+                        ? 'text-cyan-300 underline decoration-2 underline-offset-4 scale-105'
+                        : captionVariant === 1
+                          ? 'bg-sky-400 text-slate-950 scale-105 -translate-y-0.5 shadow-md'
+                          : captionVariant === 2
+                            ? 'text-emerald-300 scale-110 -translate-y-0.5'
+                            : 'bg-amber-400 text-neutral-950 scale-110 -translate-y-0.5 shadow-md';
+
+                    return (
+                      <span
+                        key={`${idx}-${w}`}
+                        className={`inline-block mx-0.5 px-1.5 py-0.5 rounded-md transition-all duration-100 ${
+                          isActive
+                            ? activeCls
+                            : isSpoken
+                              ? 'text-white'
+                              : 'text-white/55'
+                        }`}
+                      >
+                        {w}
+                      </span>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
 
         {/* Transport Controls */}
@@ -535,6 +569,28 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
           >
             CC
           </button>
+          {showKaraokeCaptions && (
+            <button
+              type="button"
+              onClick={() =>
+                setCaptionStyleMode((prev) =>
+                  prev === 'auto' ? 0 : prev === 0 ? 1 : prev === 1 ? 2 : prev === 2 ? 3 : 'auto'
+                )
+              }
+              className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-neutral-200 text-[10px] font-medium transition"
+              title="Cycle subtitle style (Auto rotates per scene)"
+            >
+              {captionStyleMode === 'auto'
+                ? 'Style: Auto'
+                : captionStyleMode === 0
+                  ? 'Style: Minimal'
+                  : captionStyleMode === 1
+                    ? 'Style: Glass'
+                    : captionStyleMode === 2
+                      ? 'Style: Emerald'
+                      : 'Style: Amber'}
+            </button>
+          )}
           <button
             type="button"
             data-testid="motion-player-mute-btn"
@@ -708,7 +764,7 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
 
       {/* Prompt-based Full Video Design Editor */}
       <div className="p-3 border-t border-[#E5E5E5] dark:border-[#2e2e2e] bg-white dark:bg-[#212121] space-y-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
           <input
             type="text"
             value={editPrompt}
@@ -723,7 +779,7 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
               }
             }}
             placeholder="Change video background, design, or style by prompt..."
-            className="flex-1 rounded-xl bg-[#FAFAFA] dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] px-3 py-2 text-xs text-[#0D0D0D] dark:text-neutral-100 placeholder:text-[#8E8E93] outline-none focus:border-amber-500/60"
+            className="w-full min-w-0 sm:flex-1 rounded-xl bg-[#FAFAFA] dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] px-3 py-2 text-xs text-[#0D0D0D] dark:text-neutral-100 placeholder:text-[#8E8E93] outline-none focus:border-amber-500/60"
           />
           <button
             type="button"
@@ -739,7 +795,7 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
                 scriptDraft.trim() === (artifact.script || '').trim()) ||
               editing
             }
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-semibold disabled:opacity-45 transition shrink-0"
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-semibold disabled:opacity-45 transition shrink-0"
           >
             {editing ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />

@@ -78,9 +78,9 @@ export function getThinkingStages(ctx: ThinkingStatusContext): ThinkingStage[] {
 
   return [
     { label: 'Thinking...', icon: 'thinking' },
-    { label: 'Working on your request...', icon: 'working' },
-    { label: 'Searching for the best answer...', icon: 'searching' },
-    { label: 'Preparing response...', icon: 'writing' },
+    { label: 'Understanding your prompt...', icon: 'working' },
+    { label: 'Synthesizing key details...', icon: 'searching' },
+    { label: 'Generating response...', icon: 'writing' },
   ];
 }
 

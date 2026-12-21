@@ -13,8 +13,13 @@ import {
 import type { UserProfile } from '../../shared/types';
 import { db, getRuntimeConfig, getSystemSettings, removeDeletedUserEmail } from '../db';
 import { scheduleBackgroundAdminCloudSync } from '../cloudPersistence';
-import { refreshUserBillingCycleIfDue } from '../creditService';
+import { refreshUserBillingCycleIfDue, getUserCreditQuotaSnapshot } from '../creditService';
 import { getUserQuotaStatus } from '../quotaService';
+import {
+  checkFreeCreditEligibility,
+  extractDeviceFingerprint,
+  generateReferralCode,
+} from '../abuseGuard';
 import {
   authenticateSessionToken,
   clearSessionCookie,
@@ -89,7 +94,7 @@ export function loadUserProfile(userId: string): UserProfile | null {
   refreshUserBillingCycleIfDue(userId);
   const row = db
     .prepare(
-      `SELECT u.id, u.email, u.name, u.role, u.status, u.credits_balance, u.plan_id,
+      `SELECT u.id, u.email, u.name, u.role, u.status, u.credits_balance, COALESCE(u.topup_credits, 0) as topup_credits, u.plan_id,
               u.billing_cycle, u.cycle_renews_at, u.default_model_id, u.has_password, u.created_at,
               p.name as plan_name, p.slug as plan_slug, p.monthly_credits as plan_monthly_credits
        FROM users u
@@ -104,6 +109,7 @@ export function loadUserProfile(userId: string): UserProfile | null {
         role: 'user' | 'admin';
         status: 'active' | 'suspended';
         credits_balance: number;
+        topup_credits: number;
         plan_id: string;
         billing_cycle: 'monthly' | 'yearly';
         cycle_renews_at: string;
@@ -117,6 +123,7 @@ export function loadUserProfile(userId: string): UserProfile | null {
     | undefined;
 
   if (!row) return null;
+  const creditSnap = getUserCreditQuotaSnapshot(row.id);
   return {
     id: row.id,
     email: row.email,
@@ -124,6 +131,11 @@ export function loadUserProfile(userId: string): UserProfile | null {
     role: row.role,
     status: row.status,
     creditsBalance: row.credits_balance,
+    topupCredits: Number(row.topup_credits ?? 0),
+    dailyCreditsUsed: creditSnap?.dailyCreditsUsed ?? 0,
+    dailyCreditLimit: creditSnap?.dailyCreditLimit ?? 7500,
+    weeklyCreditsUsed: creditSnap?.weeklyCreditsUsed ?? 0,
+    weeklyCreditLimit: creditSnap?.weeklyCreditLimit ?? 37500,
     planId: row.plan_id,
     planName: row.plan_name,
     planSlug: row.plan_slug,
@@ -396,11 +408,20 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
     )
     .get() as { id: string; monthly_credits: number } | undefined;
   const planId = targetPlan?.id ?? 'plan-free';
-  const defaultCredits = isOwnerAdmin
+  const deviceId = extractDeviceFingerprint(req);
+  const eligibility = checkFreeCreditEligibility({
+    email: normalizedEmail,
+    deviceId,
+    ip: clientIp,
+    isOwnerAdmin,
+  });
+  const baseFreeCredits = isOwnerAdmin
     ? targetPlan?.monthly_credits ?? 9000
     : resolveDefaultFreeCredits(settings.defaultFreeCredits, targetPlan?.monthly_credits);
+  const defaultCredits = isOwnerAdmin || eligibility.eligible ? baseFreeCredits : 0;
 
   const userId = 'usr-' + crypto.randomUUID();
+  const referralCode = generateReferralCode();
   const displayName =
     (typeof decoded.name === 'string' && decoded.name.trim()) ||
     normalizedEmail.split('@')[0] ||
@@ -415,8 +436,10 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
     db.prepare(`
       INSERT INTO users (
         id, email, name, password_hash, role, status, credits_balance, plan_id,
-        billing_cycle, cycle_renews_at, default_model_id, has_password, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, 'monthly', ?, ?, 0, ?, ?)
+        billing_cycle, cycle_renews_at, default_model_id, has_password,
+        canonical_email, signup_ip, device_id, referral_code, free_credits_granted,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, 'monthly', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       userId,
       normalizedEmail,
@@ -427,6 +450,11 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
       planId,
       nextRenewal,
       defaultModelId,
+      eligibility.canonicalEmail,
+      clientIp || null,
+      deviceId || null,
+      referralCode,
+      defaultCredits > 0 ? 1 : 0,
       nowIso,
       nowIso
     );
@@ -438,10 +466,12 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
       ) VALUES (?, ?, ?, 'monthly', 'active', 'manual', NULL, ?, ?, ?, ?)
     `).run('sub-' + crypto.randomUUID(), userId, planId, nowIso, nextRenewal, nowIso, nowIso);
 
-    db.prepare(`
-      INSERT INTO credit_transactions (id, user_id, amount, balance_after, type, description, idempotency_key, created_at)
-      VALUES (?, ?, ?, ?, 'cycle_reset', 'Welcome monthly credit grant', ?, ?)
-    `).run('ctx-' + crypto.randomUUID(), userId, defaultCredits, defaultCredits, `welcome:${userId}`, nowIso);
+    if (defaultCredits > 0) {
+      db.prepare(`
+        INSERT INTO credit_transactions (id, user_id, amount, balance_after, type, description, idempotency_key, created_at)
+        VALUES (?, ?, ?, ?, 'cycle_reset', 'Welcome monthly credit grant', ?, ?)
+      `).run('ctx-' + crypto.randomUUID(), userId, defaultCredits, defaultCredits, `welcome:${userId}`, nowIso);
+    }
   });
   tx();
   removeDeletedUserEmail(normalizedEmail);
@@ -938,9 +968,18 @@ authRouter.post('/register', authRateLimit, (req, res) => {
     .prepare("SELECT id, monthly_credits FROM subscription_plans WHERE slug = 'free' LIMIT 1")
     .get() as { id: string; monthly_credits: number } | undefined;
   const planId = freePlan?.id ?? 'plan-free';
-  const defaultCredits = resolveDefaultFreeCredits(settings.defaultFreeCredits, freePlan?.monthly_credits);
+  const clientIp = getClientIp(req);
+  const deviceId = extractDeviceFingerprint(req);
+  const eligibility = checkFreeCreditEligibility({
+    email: normalizedEmail,
+    deviceId,
+    ip: clientIp,
+  });
+  const baseFreeCredits = resolveDefaultFreeCredits(settings.defaultFreeCredits, freePlan?.monthly_credits);
+  const defaultCredits = eligibility.eligible ? baseFreeCredits : 0;
 
   const userId = 'usr-' + crypto.randomUUID();
+  const referralCode = generateReferralCode();
   const nowIso = new Date().toISOString();
   const nextRenewal = getNextCycleDate('monthly');
 
@@ -950,9 +989,27 @@ authRouter.post('/register', authRateLimit, (req, res) => {
     db.prepare(`
       INSERT INTO users (
         id, email, name, password_hash, role, status, credits_balance, plan_id,
-        billing_cycle, cycle_renews_at, default_model_id, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, 'user', 'active', ?, ?, 'monthly', ?, ?, ?, ?)
-    `).run(userId, normalizedEmail, name.trim(), hashPassword(password), defaultCredits, planId, nextRenewal, defaultModelId, nowIso, nowIso);
+        billing_cycle, cycle_renews_at, default_model_id,
+        canonical_email, signup_ip, device_id, referral_code, free_credits_granted,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, 'user', 'active', ?, ?, 'monthly', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      userId,
+      normalizedEmail,
+      name.trim(),
+      hashPassword(password),
+      defaultCredits,
+      planId,
+      nextRenewal,
+      defaultModelId,
+      eligibility.canonicalEmail,
+      clientIp || null,
+      deviceId || null,
+      referralCode,
+      defaultCredits > 0 ? 1 : 0,
+      nowIso,
+      nowIso
+    );
 
     db.prepare(`
       INSERT INTO subscriptions (
@@ -961,10 +1018,12 @@ authRouter.post('/register', authRateLimit, (req, res) => {
       ) VALUES (?, ?, ?, 'monthly', 'active', 'manual', NULL, ?, ?, ?, ?)
     `).run('sub-' + crypto.randomUUID(), userId, planId, nowIso, nextRenewal, nowIso, nowIso);
 
-    db.prepare(`
-      INSERT INTO credit_transactions (id, user_id, amount, balance_after, type, description, idempotency_key, created_at)
-      VALUES (?, ?, ?, ?, 'cycle_reset', 'Welcome monthly credit grant', ?, ?)
-    `).run('ctx-' + crypto.randomUUID(), userId, defaultCredits, defaultCredits, `welcome:${userId}`, nowIso);
+    if (defaultCredits > 0) {
+      db.prepare(`
+        INSERT INTO credit_transactions (id, user_id, amount, balance_after, type, description, idempotency_key, created_at)
+        VALUES (?, ?, ?, ?, 'cycle_reset', 'Welcome monthly credit grant', ?, ?)
+      `).run('ctx-' + crypto.randomUUID(), userId, defaultCredits, defaultCredits, `welcome:${userId}`, nowIso);
+    }
   });
   tx();
 

@@ -4,6 +4,12 @@ import { NATIVE_SPRING } from '../lib/motionConfig';
 import { CustomSelectDropdown } from './CustomSelectDropdown';
 import { MobileSwipeDrawer } from './MobileSwipeDrawer';
 import { AdminModelsCatalog } from './AdminModelsCatalog';
+import {
+  APP_COLOR_THEMES,
+  DEFAULT_APP_COLOR_THEME,
+  normalizeAppColorTheme,
+  type AppColorThemeId,
+} from '../../shared/appThemes';
 import { AdminModelHub } from './AdminModelHub';
 import { AdminTrioAgentPanel } from './AdminTrioAgentPanel';
 import { AdminMcpPanel } from './AdminMcpPanel';
@@ -61,6 +67,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  Palette,
   Pencil,
   Percent,
   Plug,
@@ -105,6 +112,7 @@ import type {
   PromoCampaignConfig,
   SubscriptionPlanRecord,
   SubscriptionRecord,
+  CreditPackRecord,
   SystemSettingsMap,
   UsageLogRecord,
   UserProfile,
@@ -186,6 +194,7 @@ type AdminTab =
   | 'payment-gateways'
   | 'financials'
   | 'usage'
+  | 'theme'
   | 'settings';
 
 interface AdminDashboardProps {
@@ -283,6 +292,9 @@ export function AdminDashboard({
 
   // Plans & Marketing Promo Campaign
   const [plans, setPlans] = useState<SubscriptionPlanRecord[]>([]);
+  const [creditPacks, setCreditPacks] = useState<CreditPackRecord[]>([]);
+  const [yearlyBadgePct, setYearlyBadgePct] = useState<number>(20);
+  const [savingCreditPacks, setSavingCreditPacks] = useState(false);
   const [editingPlan, setEditingPlan] = useState<SubscriptionPlanRecord | null>(null);
   const [editingPlanFeaturesText, setEditingPlanFeaturesText] = useState('');
   const [showAddPlan, setShowAddPlan] = useState(false);
@@ -580,8 +592,16 @@ export function AdminDashboard({
         setGlobalProviderFamilyBranding(parsedBranding);
         setProviders(pRes.providers);
       } else if (tab === 'plans') {
-        const [pRes, mRes] = await Promise.all([api.adminPlans(), api.adminModels()]);
+        const [pRes, mRes, cpRes] = await Promise.all([
+          api.adminPlans(),
+          api.adminModels(),
+          api.adminGetCreditPacks(),
+        ]);
         setPlans(pRes.plans);
+        setCreditPacks(cpRes.creditPacks || []);
+        if (typeof cpRes.yearlyDiscountBadgePercent === 'number') {
+          setYearlyBadgePct(cpRes.yearlyDiscountBadgePercent);
+        }
         if (pRes.promoCampaign) {
           setPromoCampaign(pRes.promoCampaign);
         }
@@ -622,7 +642,7 @@ export function AdminDashboard({
           status: usageStatusFilter,
         });
         setUsageLogs(res.logs);
-      } else if (tab === 'settings') {
+      } else if (tab === 'settings' || tab === 'theme') {
         const [res, mRes] = await Promise.all([api.adminSettings(), api.adminModels()]);
         setSettings(res.settings);
         setSecurityInfo(res.security);
@@ -1501,6 +1521,7 @@ export function AdminDashboard({
     { id: 'payment-gateways', group: 'Financials', label: 'Payment Gateway', icon: CreditCard },
     { id: 'financials', group: 'Financials', label: 'Payments & Revenue', icon: DollarSign },
     { id: 'usage', group: 'Telemetry', label: 'Usage & API Costs', icon: Activity },
+    { id: 'theme', group: 'System', label: 'Color Theme', icon: Palette },
     { id: 'settings', group: 'System', label: 'Settings & Audit Logs', icon: Settings },
   ];
 
@@ -4419,6 +4440,140 @@ export function AdminDashboard({
                     </div>
                   </form>
                 )}
+                {/* One-Time Credit Packs Editor */}
+                <div className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="font-display text-sm font-semibold text-slate-950 dark:text-white">
+                        One-Time Credit Packs (Pay-As-You-Go)
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Configure one-time top-up packs shown alongside Monthly &amp; Yearly plans in user Billing.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+                        <span>Yearly Badge %:</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={90}
+                          value={yearlyBadgePct}
+                          onChange={(e) =>
+                            setYearlyBadgePct(Math.max(0, Math.min(90, Number(e.target.value) || 0)))
+                          }
+                          className="w-16 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-xs text-slate-900 dark:text-white"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        disabled={savingCreditPacks}
+                        onClick={async () => {
+                          setSavingCreditPacks(true);
+                          try {
+                            const res = await api.adminSaveCreditPacks(creditPacks, yearlyBadgePct);
+                            setCreditPacks(res.creditPacks);
+                            if (typeof res.yearlyDiscountBadgePercent === 'number') {
+                              setYearlyBadgePct(res.yearlyDiscountBadgePercent);
+                            }
+                            await syncCloudBackupNow();
+                            onCatalogUpdated();
+                            flashNotice('Credit Packs & Yearly discount badge saved.');
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : 'Failed to save credit packs.');
+                          } finally {
+                            setSavingCreditPacks(false);
+                          }
+                        }}
+                        className="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50"
+                      >
+                        {savingCreditPacks ? 'Saving...' : 'Save Credit Packs & Badge'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {creditPacks.map((pack, idx) => (
+                      <div
+                        key={pack.id}
+                        className="rounded-xl border border-slate-200 dark:border-[#23293A] bg-slate-50/70 dark:bg-[#141824] p-4 space-y-2.5 text-xs"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono text-[10.5px] text-slate-400">{pack.id}</span>
+                          <label className="inline-flex items-center gap-1.5 text-[11px] font-medium">
+                            <input
+                              type="checkbox"
+                              checked={pack.isActive}
+                              onChange={(e) =>
+                                setCreditPacks((prev) =>
+                                  prev.map((p, i) => (i === idx ? { ...p, isActive: e.target.checked } : p))
+                                )
+                              }
+                            />
+                            Active
+                          </label>
+                        </div>
+                        <input
+                          type="text"
+                          value={pack.name}
+                          onChange={(e) =>
+                            setCreditPacks((prev) =>
+                              prev.map((p, i) => (i === idx ? { ...p, name: e.target.value } : p))
+                            )
+                          }
+                          placeholder="Pack Name"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
+                        />
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[10.5px] text-slate-500 mb-0.5">Credits</label>
+                            <input
+                              type="number"
+                              min={1000}
+                              value={pack.credits}
+                              onChange={(e) =>
+                                setCreditPacks((prev) =>
+                                  prev.map((p, i) =>
+                                    i === idx ? { ...p, credits: Number(e.target.value) || 0 } : p
+                                  )
+                                )
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10.5px] text-slate-500 mb-0.5">Price (USD)</label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min={0.25}
+                              value={pack.priceUsd}
+                              onChange={(e) =>
+                                setCreditPacks((prev) =>
+                                  prev.map((p, i) =>
+                                    i === idx ? { ...p, priceUsd: Number(e.target.value) || 0.25 } : p
+                                  )
+                                )
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
+                            />
+                          </div>
+                        </div>
+                        <input
+                          type="text"
+                          value={pack.badge || ''}
+                          onChange={(e) =>
+                            setCreditPacks((prev) =>
+                              prev.map((p, i) => (i === idx ? { ...p, badge: e.target.value } : p))
+                            )
+                          }
+                          placeholder="Badge (optional, e.g. Best Value)"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
               );
             })()}
@@ -4773,7 +4928,141 @@ export function AdminDashboard({
                       </div>
                     </div>
                   </form>
+                  {/* One-Time Credit Packs Editor */}
+                <div className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="font-display text-sm font-semibold text-slate-950 dark:text-white">
+                        One-Time Credit Packs (Pay-As-You-Go)
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Configure one-time top-up packs shown alongside Monthly &amp; Yearly plans in user Billing.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+                        <span>Yearly Badge %:</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={90}
+                          value={yearlyBadgePct}
+                          onChange={(e) =>
+                            setYearlyBadgePct(Math.max(0, Math.min(90, Number(e.target.value) || 0)))
+                          }
+                          className="w-16 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-xs text-slate-900 dark:text-white"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        disabled={savingCreditPacks}
+                        onClick={async () => {
+                          setSavingCreditPacks(true);
+                          try {
+                            const res = await api.adminSaveCreditPacks(creditPacks, yearlyBadgePct);
+                            setCreditPacks(res.creditPacks);
+                            if (typeof res.yearlyDiscountBadgePercent === 'number') {
+                              setYearlyBadgePct(res.yearlyDiscountBadgePercent);
+                            }
+                            await syncCloudBackupNow();
+                            onCatalogUpdated();
+                            flashNotice('Credit Packs & Yearly discount badge saved.');
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : 'Failed to save credit packs.');
+                          } finally {
+                            setSavingCreditPacks(false);
+                          }
+                        }}
+                        className="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50"
+                      >
+                        {savingCreditPacks ? 'Saving...' : 'Save Credit Packs & Badge'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {creditPacks.map((pack, idx) => (
+                      <div
+                        key={pack.id}
+                        className="rounded-xl border border-slate-200 dark:border-[#23293A] bg-slate-50/70 dark:bg-[#141824] p-4 space-y-2.5 text-xs"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono text-[10.5px] text-slate-400">{pack.id}</span>
+                          <label className="inline-flex items-center gap-1.5 text-[11px] font-medium">
+                            <input
+                              type="checkbox"
+                              checked={pack.isActive}
+                              onChange={(e) =>
+                                setCreditPacks((prev) =>
+                                  prev.map((p, i) => (i === idx ? { ...p, isActive: e.target.checked } : p))
+                                )
+                              }
+                            />
+                            Active
+                          </label>
+                        </div>
+                        <input
+                          type="text"
+                          value={pack.name}
+                          onChange={(e) =>
+                            setCreditPacks((prev) =>
+                              prev.map((p, i) => (i === idx ? { ...p, name: e.target.value } : p))
+                            )
+                          }
+                          placeholder="Pack Name"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
+                        />
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[10.5px] text-slate-500 mb-0.5">Credits</label>
+                            <input
+                              type="number"
+                              min={1000}
+                              value={pack.credits}
+                              onChange={(e) =>
+                                setCreditPacks((prev) =>
+                                  prev.map((p, i) =>
+                                    i === idx ? { ...p, credits: Number(e.target.value) || 0 } : p
+                                  )
+                                )
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10.5px] text-slate-500 mb-0.5">Price (USD)</label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min={0.25}
+                              value={pack.priceUsd}
+                              onChange={(e) =>
+                                setCreditPacks((prev) =>
+                                  prev.map((p, i) =>
+                                    i === idx ? { ...p, priceUsd: Number(e.target.value) || 0.25 } : p
+                                  )
+                                )
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
+                            />
+                          </div>
+                        </div>
+                        <input
+                          type="text"
+                          value={pack.badge || ''}
+                          onChange={(e) =>
+                            setCreditPacks((prev) =>
+                              prev.map((p, i) => (i === idx ? { ...p, badge: e.target.value } : p))
+                            )
+                          }
+                          placeholder="Badge (optional, e.g. Best Value)"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    ))}
+                  </div>
                 </div>
+              </div>
               );
             })()}
 
@@ -5111,6 +5400,140 @@ export function AdminDashboard({
                     </table>
                   </div>
                 </div>
+                {/* One-Time Credit Packs Editor */}
+                <div className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="font-display text-sm font-semibold text-slate-950 dark:text-white">
+                        One-Time Credit Packs (Pay-As-You-Go)
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Configure one-time top-up packs shown alongside Monthly &amp; Yearly plans in user Billing.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+                        <span>Yearly Badge %:</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={90}
+                          value={yearlyBadgePct}
+                          onChange={(e) =>
+                            setYearlyBadgePct(Math.max(0, Math.min(90, Number(e.target.value) || 0)))
+                          }
+                          className="w-16 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-xs text-slate-900 dark:text-white"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        disabled={savingCreditPacks}
+                        onClick={async () => {
+                          setSavingCreditPacks(true);
+                          try {
+                            const res = await api.adminSaveCreditPacks(creditPacks, yearlyBadgePct);
+                            setCreditPacks(res.creditPacks);
+                            if (typeof res.yearlyDiscountBadgePercent === 'number') {
+                              setYearlyBadgePct(res.yearlyDiscountBadgePercent);
+                            }
+                            await syncCloudBackupNow();
+                            onCatalogUpdated();
+                            flashNotice('Credit Packs & Yearly discount badge saved.');
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : 'Failed to save credit packs.');
+                          } finally {
+                            setSavingCreditPacks(false);
+                          }
+                        }}
+                        className="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50"
+                      >
+                        {savingCreditPacks ? 'Saving...' : 'Save Credit Packs & Badge'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {creditPacks.map((pack, idx) => (
+                      <div
+                        key={pack.id}
+                        className="rounded-xl border border-slate-200 dark:border-[#23293A] bg-slate-50/70 dark:bg-[#141824] p-4 space-y-2.5 text-xs"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono text-[10.5px] text-slate-400">{pack.id}</span>
+                          <label className="inline-flex items-center gap-1.5 text-[11px] font-medium">
+                            <input
+                              type="checkbox"
+                              checked={pack.isActive}
+                              onChange={(e) =>
+                                setCreditPacks((prev) =>
+                                  prev.map((p, i) => (i === idx ? { ...p, isActive: e.target.checked } : p))
+                                )
+                              }
+                            />
+                            Active
+                          </label>
+                        </div>
+                        <input
+                          type="text"
+                          value={pack.name}
+                          onChange={(e) =>
+                            setCreditPacks((prev) =>
+                              prev.map((p, i) => (i === idx ? { ...p, name: e.target.value } : p))
+                            )
+                          }
+                          placeholder="Pack Name"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
+                        />
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[10.5px] text-slate-500 mb-0.5">Credits</label>
+                            <input
+                              type="number"
+                              min={1000}
+                              value={pack.credits}
+                              onChange={(e) =>
+                                setCreditPacks((prev) =>
+                                  prev.map((p, i) =>
+                                    i === idx ? { ...p, credits: Number(e.target.value) || 0 } : p
+                                  )
+                                )
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10.5px] text-slate-500 mb-0.5">Price (USD)</label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min={0.25}
+                              value={pack.priceUsd}
+                              onChange={(e) =>
+                                setCreditPacks((prev) =>
+                                  prev.map((p, i) =>
+                                    i === idx ? { ...p, priceUsd: Number(e.target.value) || 0.25 } : p
+                                  )
+                                )
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
+                            />
+                          </div>
+                        </div>
+                        <input
+                          type="text"
+                          value={pack.badge || ''}
+                          onChange={(e) =>
+                            setCreditPacks((prev) =>
+                              prev.map((p, i) => (i === idx ? { ...p, badge: e.target.value } : p))
+                            )
+                          }
+                          placeholder="Badge (optional, e.g. Best Value)"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262E45] bg-white dark:bg-[#0D1018] text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
               );
             })()}
@@ -5260,6 +5683,186 @@ export function AdminDashboard({
                         )}
                       </tbody>
                     </table>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* COLOR THEME TAB */}
+            {tab === 'theme' && settings && (
+              <div className="space-y-6">
+                <div className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] p-6 space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="font-display text-sm font-semibold text-slate-950 dark:text-white">
+                        Global App Color Theme
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        Select a color theme here and it will update automatically across the entire workspace for all users.
+                      </p>
+                    </div>
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/25">
+                      <Palette className="w-3.5 h-3.5" />
+                      Active:{' '}
+                      {APP_COLOR_THEMES.find(
+                        (t) =>
+                          t.id ===
+                          normalizeAppColorTheme(settings.appColorTheme || DEFAULT_APP_COLOR_THEME)
+                      )?.name || 'Emerald Graphite'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    {APP_COLOR_THEMES.map((preset) => {
+                      const activeId = normalizeAppColorTheme(
+                        settings.appColorTheme || DEFAULT_APP_COLOR_THEME
+                      );
+                      const isSelected = activeId === preset.id;
+                      const previewColors = theme === 'dark' ? preset.dark : preset.light;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={async () => {
+                            const nextSettings = {
+                              ...settings,
+                              appColorTheme: preset.id as AppColorThemeId,
+                            };
+                            setSettings(nextSettings);
+                            document.documentElement.dataset.colorTheme = preset.id;
+                            try {
+                              window.localStorage.setItem('sosta_app_color_theme', preset.id);
+                            } catch {
+                              // Ignore storage errors
+                            }
+                            try {
+                              await api.adminUpdateSettings(nextSettings);
+                              await syncCloudBackupNow();
+                              flashNotice(
+                                `${preset.name} theme activated across the entire app!`
+                              );
+                              onCatalogUpdated();
+                            } catch (err) {
+                              setError(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Failed to update app color theme.'
+                              );
+                            }
+                          }}
+                          className={`group text-left rounded-2xl border p-4 transition-all duration-150 ${
+                            isSelected
+                              ? 'border-emerald-500 ring-2 ring-emerald-500/25 bg-emerald-500/[0.04]'
+                              : 'border-slate-200 dark:border-[#23293A] hover:border-slate-300 dark:hover:border-slate-600 bg-slate-50/70 dark:bg-[#141824]'
+                          }`}
+                        >
+                          {/* Mini UI Visual Preview */}
+                          <div
+                            style={{
+                              backgroundColor: previewColors.bg,
+                              borderColor: previewColors.border,
+                            }}
+                            className="rounded-xl border overflow-hidden mb-3.5 h-28 flex"
+                          >
+                            <div
+                              style={{
+                                backgroundColor: previewColors.sidebar,
+                                borderColor: previewColors.border,
+                              }}
+                              className="w-1/4 border-r p-2 flex flex-col justify-between"
+                            >
+                              <div
+                                style={{
+                                  backgroundColor: previewColors.accent,
+                                  color: previewColors.accentText,
+                                }}
+                                className="h-4 rounded-md text-[8px] font-bold flex items-center justify-center"
+                              >
+                                + New
+                              </div>
+                              <div className="space-y-1">
+                                <div
+                                  style={{ backgroundColor: previewColors.surface }}
+                                  className="h-2 w-full rounded opacity-80"
+                                />
+                                <div
+                                  style={{ backgroundColor: previewColors.surface }}
+                                  className="h-2 w-3/4 rounded opacity-60"
+                                />
+                              </div>
+                            </div>
+                            <div className="flex-1 p-2.5 flex flex-col justify-between">
+                              <div className="flex justify-end">
+                                <div
+                                  style={{
+                                    backgroundColor: previewColors.surface,
+                                    color: previewColors.text,
+                                  }}
+                                  className="px-2 py-1 rounded-lg text-[8px] font-medium"
+                                >
+                                  Hello SostaAI
+                                </div>
+                              </div>
+                              <div
+                                style={{
+                                  backgroundColor: previewColors.surface,
+                                  borderColor: previewColors.border,
+                                }}
+                                className="h-6 rounded-lg border px-2 flex items-center justify-between"
+                              >
+                                <span
+                                  style={{ color: previewColors.mutedText }}
+                                  className="text-[8px]"
+                                >
+                                  Ask anything...
+                                </span>
+                                <span
+                                  style={{ backgroundColor: previewColors.accent }}
+                                  className="w-3.5 h-3.5 rounded-full inline-block"
+                                />
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                                {preset.name}
+                              </span>
+                              {preset.badge && (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-200/80 dark:bg-white/10 text-slate-700 dark:text-slate-200 shrink-0">
+                                  {preset.badge}
+                                </span>
+                              )}
+                            </div>
+                            {isSelected && (
+                              <span className="w-5 h-5 rounded-full bg-emerald-500 text-white flex items-center justify-center shrink-0">
+                                <Check className="w-3 h-3" />
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                            {preset.subtitle}
+                          </p>
+
+                          <div className="mt-3 flex items-center gap-1.5">
+                            {[
+                              previewColors.bg,
+                              previewColors.sidebar,
+                              previewColors.surface,
+                              previewColors.accent,
+                            ].map((hex, i) => (
+                              <span
+                                key={`${preset.id}-sw-${i}`}
+                                title={hex}
+                                style={{ backgroundColor: hex }}
+                                className="w-5 h-5 rounded-full border border-black/15 dark:border-white/15"
+                              />
+                            ))}
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               </div>

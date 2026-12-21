@@ -133,9 +133,9 @@ export const RemotionVideoCard: React.FC<RemotionVideoCardProps> = ({
   };
 
   const dims = useMemo(() => {
-    if (plan.aspectRatio === '9:16') return { width: 720, height: 1280 };
+    if (plan.aspectRatio === '9:16') return { width: 1080, height: 1920 };
     if (plan.aspectRatio === '1:1') return { width: 1080, height: 1080 };
-    return { width: 1280, height: 720 };
+    return { width: 1920, height: 1080 };
   }, [plan.aspectRatio]);
 
   const fps = plan.fps || 30;

@@ -108,7 +108,7 @@ export function CodingAgentModeDropdown({
             ? 'Trio Agent active (Gemini + Claude + GPT) — click to switch'
             : 'Single AI active — click to switch to Trio Agent'
         }
-        className={`h-9 px-2 rounded-full inline-flex items-center gap-1 text-[12.5px] font-medium transition-all active:scale-95 shrink-0 disabled:opacity-40 ${
+        className={`h-8 px-2.5 rounded-full inline-flex items-center gap-1 text-[12px] font-medium transition-all active:scale-95 shrink-0 disabled:opacity-40 ${
           isTrio
             ? 'bg-[#EBF3FF] dark:bg-[#1E314F] text-[#2563EB] dark:text-[#8FB7FF] border border-[#2563EB]/25'
             : open
@@ -116,7 +116,7 @@ export function CodingAgentModeDropdown({
             : 'text-[#4A4A4A] dark:text-[#D4D4D8] hover:bg-[#F2F2F2] dark:hover:bg-[#3D3D3D]'
         }`}
       >
-        <Bot className="w-4 h-4 shrink-0" />
+        <Bot className="w-3.5 h-3.5 shrink-0" />
         <ChevronDown
           className={`w-3 h-3 shrink-0 opacity-75 transition-transform duration-150 ${
             open ? 'rotate-180' : ''

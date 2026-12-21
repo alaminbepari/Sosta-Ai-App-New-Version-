@@ -238,6 +238,11 @@ export const FacetalkComposition: React.FC<FacetalkCompositionProps> = ({
     plan.scenes[plan.scenes.length - 1] ||
     plan.scenes[0];
 
+  const activeSceneIndex = Math.max(
+    0,
+    plan.scenes.findIndex((s) => s.id === activeScene?.id)
+  );
+
   const palette = THEME_PALETTES[activeScene?.bgTheme || 'warm-amber'];
 
   const sceneDurSec = Math.max(0.5, (activeScene?.endSec || 4) - (activeScene?.startSec || 0));
@@ -468,7 +473,7 @@ export const FacetalkComposition: React.FC<FacetalkCompositionProps> = ({
               flexDirection: 'column',
               alignItems: 'center',
               justifyContent: 'center',
-              transform: `scale(${0.95 + enterSpring * 0.05})`,
+              transform: `scale(${(0.95 + enterSpring * 0.05) * camScale}) translateX(${camX * 0.45 * scale}px)`,
               opacity: enterSpring,
             }}
           >
@@ -483,7 +488,7 @@ export const FacetalkComposition: React.FC<FacetalkCompositionProps> = ({
                 zIndex: 5,
               }}
             >
-              {activeScene.subline && (
+              {activeScene.subline && (activeScene.mediaUrl || activeSceneIndex % 2 === 0) && (
                 <div
                   style={{
                     display: 'inline-block',
@@ -511,6 +516,40 @@ export const FacetalkComposition: React.FC<FacetalkCompositionProps> = ({
               >
                 {activeScene.headline}
               </div>
+              {activeScene.subline && !activeScene.mediaUrl && activeSceneIndex % 2 === 1 && (
+                <div
+                  style={{
+                    position: 'relative',
+                    display: 'inline-block',
+                    marginTop: 10 * scale,
+                    maxWidth: '86%',
+                    padding: `${8 * scale}px ${16 * scale}px`,
+                    borderRadius: 18 * scale,
+                    backgroundColor: '#FFFFFF',
+                    border: `2.5px solid #0F172A`,
+                    color: '#0F172A',
+                    fontSize: Math.round(13.5 * scale),
+                    fontWeight: 800,
+                    lineHeight: 1.35,
+                    boxShadow: `0 ${8 * scale}px ${20 * scale}px rgba(0,0,0,0.35)`,
+                  }}
+                >
+                  {activeScene.subline}
+                  <div
+                    style={{
+                      position: 'absolute',
+                      bottom: -8 * scale,
+                      left: '50%',
+                      transform: 'translateX(-50%) rotate(45deg)',
+                      width: 12 * scale,
+                      height: 12 * scale,
+                      backgroundColor: '#FFFFFF',
+                      borderRight: '2.5px solid #0F172A',
+                      borderBottom: '2.5px solid #0F172A',
+                    }}
+                  />
+                </div>
+              )}
             </div>
 
             {/* Center Full-Screen (~80% Stage) 2D Characters (hidden when AI Pixar frame is active) */}

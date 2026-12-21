@@ -16,10 +16,74 @@ export interface AppNotificationItem {
 const NOTIFY_EVENT = 'sosta-app-notify';
 const STORAGE_KEY = 'sosta_notifications_v1';
 
+export function isUserInactive(): boolean {
+  if (typeof document === 'undefined') return false;
+  return document.visibilityState !== 'visible' || !document.hasFocus();
+}
+
+export async function requestNotificationPermission(): Promise<NotificationPermission | 'unsupported'> {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
+    return 'unsupported';
+  }
+  if (Notification.permission !== 'default') {
+    return Notification.permission;
+  }
+  try {
+    return await Notification.requestPermission();
+  } catch {
+    return Notification.permission;
+  }
+}
+
+export async function notifyTaskCompletedWhenAway(params: {
+  title: string;
+  body?: string;
+  tag?: string;
+}): Promise<boolean> {
+  if (typeof window === 'undefined' || !('Notification' in window)) return false;
+  if (!isUserInactive()) return false;
+  if (Notification.permission !== 'granted') return false;
+
+  const options: NotificationOptions = {
+    body: params.body || 'Your task is complete.',
+    icon: '/pwa-192x192.png',
+    badge: '/pwa-192x192.png',
+    tag: params.tag || 'sosta-task-complete',
+  };
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg && typeof reg.showNotification === 'function') {
+        await reg.showNotification(params.title, options);
+        return true;
+      }
+    }
+  } catch {
+    // Fall back to standard Notification constructor below
+  }
+
+  try {
+    const n = new Notification(params.title, options);
+    n.onclick = () => {
+      try {
+        window.focus();
+        n.close();
+      } catch {
+        // Ignore
+      }
+    };
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function notifyUser(params: {
   title: string;
   message?: string;
   type?: AppNotificationType;
+  systemWhenAway?: boolean;
 }): void {
   if (typeof window === 'undefined') return;
   const item: AppNotificationItem = {
@@ -31,6 +95,12 @@ export function notifyUser(params: {
     read: false,
   };
   window.dispatchEvent(new CustomEvent<AppNotificationItem>(NOTIFY_EVENT, { detail: item }));
+  if (params.systemWhenAway) {
+    void notifyTaskCompletedWhenAway({
+      title: params.title,
+      body: params.message,
+    });
+  }
 }
 
 function loadSavedNotifications(): AppNotificationItem[] {

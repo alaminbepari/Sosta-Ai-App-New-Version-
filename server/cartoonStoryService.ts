@@ -3,27 +3,262 @@ import type {
   FacetalkAnimationPlan,
   FacetalkAspectRatio,
   FacetalkBgmMood,
+  FacetalkCharacterExpression,
+  FacetalkCharacterPose,
   FacetalkCharacterRole,
   FacetalkEnvironmentType,
+  FacetalkPropType,
+  FacetalkSceneCharacter,
   FacetalkSceneItem,
+  FacetalkSceneProp,
+  FacetalkSceneType,
+  FacetalkSfxType,
   FacetalkSubtitleCue,
+  FacetalkTransitionType,
+  FacetalkVfxOverlay,
 } from '../shared/facetalk';
 import type { ProviderSlug } from '../shared/types';
 import { generateStructuredJson, routeImageGeneration } from './aiRouter';
 import { db } from './db';
 
+export interface CartoonBeatCharacter {
+  name: string;
+  role: FacetalkCharacterRole;
+  expression?: FacetalkCharacterExpression;
+  pose?: FacetalkCharacterPose;
+  position?: 'left' | 'center' | 'right';
+  facing?: 'left' | 'right';
+  isSpeaking?: boolean;
+}
+
+export interface CartoonBeatProp {
+  type: FacetalkPropType;
+  label?: string;
+  position?: 'left' | 'center' | 'right' | 'top-left' | 'top-right';
+  motion?: 'float' | 'bounce' | 'pulse' | 'spin-slow' | 'drive-right' | 'drive-left' | 'static';
+  size?: 'normal' | 'hero';
+}
+
 export interface CartoonDialogueBeat {
   id: string;
+  sceneType?: FacetalkSceneType;
   speakerName: string;
   speakerRole: FacetalkCharacterRole;
   line: string;
   headline: string;
   environment: FacetalkEnvironmentType;
-  expression: 'happy' | 'excited' | 'confused' | 'angry' | 'calm' | 'surprised';
-  pose: 'talking' | 'walking' | 'pointing' | 'thinking' | 'celebrating' | 'working';
+  expression: FacetalkCharacterExpression;
+  pose: FacetalkCharacterPose;
   cameraMove: 'zoom-in' | 'zoom-out' | 'pan-left' | 'pan-right' | 'static';
   bgTheme: 'warm-amber' | 'midnight-slate' | 'emerald-studio' | 'crimson-promo';
+  transitionStyle?: FacetalkTransitionType;
+  sfxType?: FacetalkSfxType;
+  vfxOverlay?: FacetalkVfxOverlay;
+  characters?: CartoonBeatCharacter[];
+  props?: CartoonBeatProp[];
   visualScenePrompt?: string;
+}
+
+const VALID_PROPS: FacetalkPropType[] = [
+  'rickshaw',
+  'van',
+  'bike',
+  'bicycle',
+  'car',
+  'bus',
+  'boat',
+  'market-stall',
+  'laptop',
+  'book',
+  'coffee-cup',
+  'phone',
+  'rocket',
+  'tree',
+  'money-bag',
+  'trophy',
+  'clock',
+  'megaphone',
+  'house',
+  'gift-box',
+  'camera',
+  'lightbulb',
+  'chart-board',
+  'backpack',
+  'desk',
+];
+
+function buildPromptAwareFallbackBeats(prompt: string): CartoonDialogueBeat[] {
+  const lower = prompt.toLowerCase();
+  const shortPrompt = prompt.trim().slice(0, 85) || 'Let us explore something amazing today!';
+
+  if (/(space|planet|rocket|star|moon|alien|galaxy|মহাকাশ|রকেট|চাঁদ)/.test(lower)) {
+    return [
+      {
+        id: 'fb-1',
+        sceneType: 'cartoon-facetalk',
+        speakerName: 'Tariq',
+        speakerRole: 'kid',
+        line: shortPrompt,
+        headline: 'Launch Countdown',
+        environment: 'space-cosmos',
+        expression: 'excited',
+        pose: 'pointing',
+        cameraMove: 'zoom-in',
+        bgTheme: 'midnight-slate',
+        transitionStyle: 'zoom-reveal',
+        sfxType: 'impact_boom',
+        vfxOverlay: 'hud-rings',
+        props: [{ type: 'rocket', position: 'right', motion: 'float', size: 'hero' }],
+      },
+      {
+        id: 'fb-2',
+        sceneType: 'cartoon-story',
+        speakerName: 'Nova',
+        speakerRole: 'robot',
+        line: 'Sensors locked! Ready to discover a whole new world together.',
+        headline: 'Into The Orbit',
+        environment: 'cyber-lab',
+        expression: 'surprised',
+        pose: 'working',
+        cameraMove: 'pan-right',
+        bgTheme: 'emerald-studio',
+        transitionStyle: 'wipe-left',
+        sfxType: 'soft_whoosh',
+        vfxOverlay: 'light-sweep',
+        props: [{ type: 'laptop', position: 'left', motion: 'pulse', size: 'normal' }],
+      },
+      {
+        id: 'fb-3',
+        sceneType: 'cartoon-story',
+        speakerName: 'Tariq',
+        speakerRole: 'kid',
+        line: 'Mission accomplished — curiosity always leads to big discoveries!',
+        headline: 'Mission Complete',
+        environment: 'night-sky',
+        expression: 'happy',
+        pose: 'celebrating',
+        cameraMove: 'zoom-out',
+        bgTheme: 'warm-amber',
+        transitionStyle: 'fade',
+        sfxType: 'sparkle_rise',
+        vfxOverlay: 'confetti',
+        props: [{ type: 'trophy', position: 'center', motion: 'bounce', size: 'normal' }],
+      },
+    ];
+  }
+
+  if (/(school|study|exam|book|class|teacher|student|পড়া|স্কুল|বই|পরীক্ষা)/.test(lower)) {
+    return [
+      {
+        id: 'fb-1',
+        sceneType: 'cartoon-story',
+        speakerName: 'Sadia',
+        speakerRole: 'girl',
+        line: shortPrompt,
+        headline: 'A Tough Question',
+        environment: 'classroom',
+        expression: 'confused',
+        pose: 'thinking',
+        cameraMove: 'zoom-in',
+        bgTheme: 'warm-amber',
+        transitionStyle: 'slide-up',
+        sfxType: 'gentle_pop',
+        vfxOverlay: 'none',
+        props: [
+          { type: 'book', position: 'left', motion: 'float', size: 'normal' },
+          { type: 'clock', position: 'top-right', motion: 'pulse', size: 'normal' },
+        ],
+      },
+      {
+        id: 'fb-2',
+        sceneType: 'cartoon-story',
+        speakerName: 'Sir Karim',
+        speakerRole: 'teacher',
+        line: 'Break the problem into small steps and everything becomes clear!',
+        headline: 'The Smart Trick',
+        environment: 'classroom',
+        expression: 'happy',
+        pose: 'pointing',
+        cameraMove: 'pan-left',
+        bgTheme: 'emerald-studio',
+        transitionStyle: 'wipe-left',
+        sfxType: 'soft_whoosh',
+        vfxOverlay: 'spotlight',
+        props: [{ type: 'lightbulb', position: 'top-left', motion: 'pulse', size: 'normal' }],
+      },
+      {
+        id: 'fb-3',
+        sceneType: 'cartoon-story',
+        speakerName: 'Sadia',
+        speakerRole: 'girl',
+        line: 'Aha! Now it all makes sense — learning can actually be fun!',
+        headline: 'Problem Solved',
+        environment: 'home-living',
+        expression: 'excited',
+        pose: 'celebrating',
+        cameraMove: 'zoom-out',
+        bgTheme: 'crimson-promo',
+        transitionStyle: 'zoom-reveal',
+        sfxType: 'sparkle_rise',
+        vfxOverlay: 'confetti',
+        props: [{ type: 'trophy', position: 'right', motion: 'bounce', size: 'normal' }],
+      },
+    ];
+  }
+
+  return [
+    {
+      id: 'fb-1',
+      sceneType: 'cartoon-facetalk',
+      speakerName: 'Nabil',
+      speakerRole: 'boy',
+      line: shortPrompt,
+      headline: 'The Story Begins',
+      environment: 'city-street',
+      expression: 'excited',
+      pose: 'walking',
+      cameraMove: 'zoom-in',
+      bgTheme: 'warm-amber',
+      transitionStyle: 'slide-up',
+      sfxType: 'gentle_pop',
+      vfxOverlay: 'bokeh-particles',
+      props: [{ type: 'rickshaw', position: 'right', motion: 'drive-left', size: 'hero' }],
+    },
+    {
+      id: 'fb-2',
+      sceneType: 'cartoon-story',
+      speakerName: 'Tania',
+      speakerRole: 'girl',
+      line: 'Wait — look closer! Every challenge has a clever way forward.',
+      headline: 'A Clever Twist',
+      environment: 'market-bazaar',
+      expression: 'surprised',
+      pose: 'pointing',
+      cameraMove: 'pan-right',
+      bgTheme: 'emerald-studio',
+      transitionStyle: 'wipe-left',
+      sfxType: 'soft_whoosh',
+      vfxOverlay: 'spotlight',
+      props: [{ type: 'lightbulb', position: 'top-right', motion: 'pulse', size: 'normal' }],
+    },
+    {
+      id: 'fb-3',
+      sceneType: 'cartoon-story',
+      speakerName: 'Nabil',
+      speakerRole: 'boy',
+      line: 'Together we turned an ordinary day into a winning story!',
+      headline: 'Happy Ending',
+      environment: 'village-morning',
+      expression: 'happy',
+      pose: 'celebrating',
+      cameraMove: 'zoom-out',
+      bgTheme: 'midnight-slate',
+      transitionStyle: 'zoom-reveal',
+      sfxType: 'sparkle_rise',
+      vfxOverlay: 'confetti',
+      props: [{ type: 'gift-box', position: 'center', motion: 'bounce', size: 'normal' }],
+    },
+  ];
 }
 
 interface ActiveImageModelRow {
@@ -79,7 +314,7 @@ export async function generateCartoonStoryPlan(params: {
       envKeyName: params.envKeyName,
       modelKey: params.modelKey,
       systemInstruction:
-        'You are a Pixar-grade Cartoon Story Director. Create a 4 scene multi-character animated cartoon story in the exact language of the user prompt (Bangla, Banglish, or English). Include a consistent `characterDesignNote` describing exact appearance & clothes of every character, and for each beat include `visualScenePrompt` in English describing the 3D Pixar animated movie scene clearly (no text in image).',
+        'You are a creative 2D Cartoon Story Director. Create a 4 to 5 scene animated cartoon story in the exact language of the user prompt (Bangla, Banglish, or English). Make every story visually distinct: vary `sceneType` (`cartoon-facetalk` for solo close-up focus, `cartoon-story` for multi-character action/dialogue), vary `characters` (1, 2, or 3 characters with distinct positions, poses, and expressions), and include 1 to 2 animated `props` per scene from the allowed list (using `drive-right`/`drive-left` for vehicles like rickshaw/car/bus/bike/van/boat, `float`/`bounce`/`pulse` for objects like rocket/lightbulb/book/laptop/trophy). Vary `environment`, `bgTheme`, `transitionStyle`, `sfxType`, and `vfxOverlay` so each scene feels alive and unique.',
       prompt: `Story Idea: ${params.prompt}\nTarget Duration: ${durationInSeconds}s`,
       structuredOutput: {
         name: 'cartoon_story_plan',
@@ -98,6 +333,10 @@ export async function generateCartoonStoryPlan(params: {
                 type: 'object',
                 properties: {
                   id: { type: 'string' },
+                  sceneType: {
+                    type: 'string',
+                    enum: ['cartoon-story', 'cartoon-facetalk'],
+                  },
                   speakerName: { type: 'string' },
                   speakerRole: {
                     type: 'string',
@@ -137,6 +376,60 @@ export async function generateCartoonStoryPlan(params: {
                     type: 'string',
                     enum: ['warm-amber', 'midnight-slate', 'emerald-studio', 'crimson-promo'],
                   },
+                  transitionStyle: {
+                    type: 'string',
+                    enum: ['fade', 'slide-up', 'zoom-reveal', 'wipe-left'],
+                  },
+                  sfxType: {
+                    type: 'string',
+                    enum: ['soft_whoosh', 'forest_chime', 'gentle_pop', 'impact_boom', 'sparkle_rise', 'warm_pad'],
+                  },
+                  vfxOverlay: {
+                    type: 'string',
+                    enum: ['none', 'spotlight', 'bokeh-particles', 'light-sweep', 'hud-rings', 'confetti'],
+                  },
+                  characters: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        name: { type: 'string' },
+                        role: {
+                          type: 'string',
+                          enum: ['boy', 'girl', 'founder', 'robot', 'elder', 'teacher', 'merchant', 'kid'],
+                        },
+                        expression: {
+                          type: 'string',
+                          enum: ['happy', 'excited', 'confused', 'angry', 'calm', 'surprised'],
+                        },
+                        pose: {
+                          type: 'string',
+                          enum: ['talking', 'walking', 'pointing', 'thinking', 'celebrating', 'working'],
+                        },
+                        position: { type: 'string', enum: ['left', 'center', 'right'] },
+                        facing: { type: 'string', enum: ['left', 'right'] },
+                        isSpeaking: { type: 'boolean' },
+                      },
+                      required: ['name', 'role'],
+                    },
+                  },
+                  props: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        type: { type: 'string', enum: VALID_PROPS },
+                        label: { type: 'string' },
+                        position: { type: 'string', enum: ['left', 'center', 'right', 'top-left', 'top-right'] },
+                        motion: {
+                          type: 'string',
+                          enum: ['float', 'bounce', 'pulse', 'spin-slow', 'drive-right', 'drive-left', 'static'],
+                        },
+                        size: { type: 'string', enum: ['normal', 'hero'] },
+                      },
+                      required: ['type'],
+                    },
+                  },
                 },
                 required: ['speakerName', 'speakerRole', 'line', 'headline', 'environment'],
               },
@@ -152,51 +445,14 @@ export async function generateCartoonStoryPlan(params: {
     if (res.data?.bgmMood) bgmMood = res.data.bgmMood;
     if (res.data?.characterDesignNote) characterDesignNote = res.data.characterDesignNote;
     if (Array.isArray(res.data?.beats) && res.data.beats.length > 0) {
-      beats = res.data.beats.slice(0, 4);
+      beats = res.data.beats.slice(0, 5);
     }
   } catch {
-    // Deterministic fallback below
+    // Prompt-aware fallback below
   }
 
   if (beats.length === 0) {
-    beats = [
-      {
-        id: 'b1',
-        speakerName: 'Rafi',
-        speakerRole: 'boy',
-        line: params.prompt.slice(0, 90) || 'Let us start a brand new adventure today!',
-        headline: 'The Adventure Begins',
-        environment: 'village-morning',
-        expression: 'excited',
-        pose: 'walking',
-        cameraMove: 'zoom-in',
-        bgTheme: 'warm-amber',
-      },
-      {
-        id: 'b2',
-        speakerName: 'Mina',
-        speakerRole: 'girl',
-        line: 'Look what we discovered along the trail!',
-        headline: 'A Surprising Discovery',
-        environment: 'forest-trail',
-        expression: 'surprised',
-        pose: 'pointing',
-        cameraMove: 'pan-right',
-        bgTheme: 'emerald-studio',
-      },
-      {
-        id: 'b3',
-        speakerName: 'Robo',
-        speakerRole: 'robot',
-        line: 'Calculating the smartest solution together!',
-        headline: 'Teamwork Wins',
-        environment: 'cyber-lab',
-        expression: 'happy',
-        pose: 'celebrating',
-        cameraMove: 'zoom-out',
-        bgTheme: 'midnight-slate',
-      },
-    ];
+    beats = buildPromptAwareFallbackBeats(params.prompt);
   }
 
   const slice = durationInSeconds / beats.length;
@@ -205,9 +461,16 @@ export async function generateCartoonStoryPlan(params: {
     if (!castMap.has(b.speakerName)) {
       castMap.set(b.speakerName, { name: b.speakerName, role: b.speakerRole || 'boy' });
     }
+    if (Array.isArray(b.characters)) {
+      for (const ch of b.characters) {
+        if (ch?.name && !castMap.has(ch.name)) {
+          castMap.set(ch.name, { name: ch.name, role: ch.role || 'boy' });
+        }
+      }
+    }
   }
   const castSummary = Array.from(castMap.values());
-  const secondaryCast = castSummary[1] || { name: 'Mina', role: 'girl' as FacetalkCharacterRole };
+  const secondaryCast = castSummary[1] || { name: 'Tania', role: 'girl' as FacetalkCharacterRole };
 
   const imageModel = findActiveCartoonImageModel();
   const sceneImageUrls: Array<string | undefined> = imageModel
@@ -239,22 +502,51 @@ export async function generateCartoonStoryPlan(params: {
       )
     : beats.map(() => undefined);
 
+  const fallbackTransitions: FacetalkTransitionType[] = ['slide-up', 'wipe-left', 'zoom-reveal', 'fade'];
+  const fallbackSfx: FacetalkSfxType[] = ['impact_boom', 'gentle_pop', 'soft_whoosh', 'sparkle_rise'];
+
   const scenes: FacetalkSceneItem[] = beats.map((b, idx) => {
     const startSec = Number((idx * slice).toFixed(2));
     const endSec = idx === beats.length - 1 ? durationInSeconds : Number(((idx + 1) * slice).toFixed(2));
     const partner =
       b.speakerName === secondaryCast.name
-        ? castSummary[0] || { name: 'Rafi', role: 'boy' as FacetalkCharacterRole }
+        ? castSummary[0] || { name: 'Nabil', role: 'boy' as FacetalkCharacterRole }
         : secondaryCast;
 
-    return {
-      id: b.id || `cs-${idx + 1}-${crypto.randomUUID().slice(0, 4)}`,
-      sceneType: 'cartoon-story',
-      headline: b.headline || `Scene ${idx + 1}`,
-      subline: b.line,
-      mediaUrl: sceneImageUrls[idx],
-      environment: sceneImageUrls[idx] ? 'none' : b.environment || 'village-morning',
-      characters: [
+    const sceneType: FacetalkSceneType =
+      b.sceneType === 'cartoon-facetalk' || b.sceneType === 'cartoon-story'
+        ? b.sceneType
+        : idx === 0 && beats.length > 2
+          ? 'cartoon-facetalk'
+          : 'cartoon-story';
+
+    let sceneCharacters: FacetalkSceneCharacter[];
+    if (Array.isArray(b.characters) && b.characters.length > 0) {
+      sceneCharacters = b.characters.slice(0, 3).map((ch, cIdx) => ({
+        id: `char-${idx}-${cIdx}`,
+        name: ch.name || b.speakerName,
+        role: ch.role || b.speakerRole || 'boy',
+        expression: ch.expression || b.expression || 'happy',
+        pose: ch.pose || b.pose || 'talking',
+        position: ch.position || (b.characters!.length === 1 ? 'center' : cIdx === 0 ? 'left' : 'right'),
+        facing: ch.facing || (cIdx % 2 === 0 ? 'right' : 'left'),
+        isSpeaking: ch.isSpeaking ?? cIdx === 0,
+      }));
+    } else if (sceneType === 'cartoon-facetalk') {
+      sceneCharacters = [
+        {
+          id: `char-solo-${idx}`,
+          name: b.speakerName,
+          role: b.speakerRole || 'boy',
+          expression: b.expression || 'happy',
+          pose: b.pose || 'talking',
+          position: 'center',
+          facing: 'right',
+          isSpeaking: true,
+        },
+      ];
+    } else {
+      sceneCharacters = [
         {
           id: `char-main-${idx}`,
           name: b.speakerName,
@@ -269,18 +561,43 @@ export async function generateCartoonStoryPlan(params: {
           id: `char-partner-${idx}`,
           name: partner.name,
           role: partner.role,
-          expression: 'happy',
-          pose: idx % 2 === 0 ? 'thinking' : 'talking',
+          expression: idx % 2 === 0 ? 'surprised' : 'happy',
+          pose: idx % 2 === 0 ? 'thinking' : 'pointing',
           position: 'right',
           facing: 'left',
           isSpeaking: false,
         },
-      ],
+      ];
+    }
+
+    const sceneProps: FacetalkSceneProp[] | undefined = Array.isArray(b.props)
+      ? b.props
+          .filter((p) => p && VALID_PROPS.includes(p.type))
+          .slice(0, 3)
+          .map((p, pIdx) => ({
+            type: p.type,
+            label: p.label,
+            position: p.position || (pIdx === 0 ? 'right' : 'top-left'),
+            motion: p.motion || 'float',
+            size: p.size || 'normal',
+          }))
+      : undefined;
+
+    return {
+      id: b.id || `cs-${idx + 1}-${crypto.randomUUID().slice(0, 4)}`,
+      sceneType,
+      headline: b.headline || `Scene ${idx + 1}`,
+      subline: b.line,
+      mediaUrl: sceneImageUrls[idx],
+      environment: sceneImageUrls[idx] ? 'none' : b.environment || 'village-morning',
+      characters: sceneCharacters,
+      props: sceneProps,
+      characterRole: b.speakerRole || 'boy',
       expression: b.expression || 'happy',
       cameraMove: b.cameraMove || 'zoom-in',
-      transitionStyle: idx % 2 === 0 ? 'slide-up' : 'zoom-reveal',
-      sfxType: idx === 0 ? 'impact_boom' : idx % 2 === 0 ? 'gentle_pop' : 'soft_whoosh',
-      vfxOverlay: idx === beats.length - 1 ? 'confetti' : 'bokeh-particles',
+      transitionStyle: b.transitionStyle || fallbackTransitions[idx % fallbackTransitions.length],
+      sfxType: b.sfxType || fallbackSfx[idx % fallbackSfx.length],
+      vfxOverlay: b.vfxOverlay || (idx === beats.length - 1 ? 'confetti' : 'bokeh-particles'),
       bgTheme: b.bgTheme || 'warm-amber',
       startSec,
       endSec,

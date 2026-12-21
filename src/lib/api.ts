@@ -7,6 +7,7 @@ import type {
   BillingCycle,
   ChatMessage,
   Conversation,
+  CreditPackRecord,
   CreditTransactionRecord,
   GeneratedMediaItem,
   GroundingSource,
@@ -777,11 +778,55 @@ export const api = {
     requestJson<{
       user: UserProfile;
       plans: SubscriptionPlanRecord[];
+      creditPacks?: CreditPackRecord[];
+      yearlyDiscountBadgePercent?: number;
       manualPayment?: ManualPaymentConfig;
       promoCampaign?: PromoCampaignConfig;
       subscription: SubscriptionRecord | null;
       payments: PaymentRecord[];
     }>('/api/billing'),
+
+  listAssistants: () =>
+    requestJson<{
+      assistants: Array<{
+        id: string;
+        name: string;
+        description: string;
+        systemPrompt: string;
+        icon: string;
+        modelId: string | null;
+        createdAt: string;
+        updatedAt: string;
+      }>;
+    }>('/api/assistants'),
+
+  createAssistant: (payload: {
+    name: string;
+    description?: string;
+    systemPrompt: string;
+    icon?: string;
+    modelId?: string | null;
+  }) =>
+    requestJson<{
+      assistant: {
+        id: string;
+        name: string;
+        description: string;
+        systemPrompt: string;
+        icon: string;
+        modelId: string | null;
+        createdAt: string;
+        updatedAt: string;
+      };
+    }>('/api/assistants', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteAssistant: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/assistants/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
 
   initiateCheckout: (payload: {
     planId: string;
@@ -800,6 +845,7 @@ export const api = {
 
   submitManualPayment: (payload: {
     planId: string;
+    creditPackId?: string;
     billingCycle: BillingCycle;
     method: ManualPaymentMethod;
     senderNumber: string;
@@ -821,6 +867,20 @@ export const api = {
     }),
 
   // Admin API
+  adminGetCreditPacks: () =>
+    requestJson<{ creditPacks: CreditPackRecord[]; yearlyDiscountBadgePercent?: number }>(
+      '/api/admin/credit-packs'
+    ),
+
+  adminSaveCreditPacks: (creditPacks: CreditPackRecord[], yearlyDiscountBadgePercent?: number) =>
+    requestJson<{ ok: boolean; creditPacks: CreditPackRecord[]; yearlyDiscountBadgePercent?: number }>(
+      '/api/admin/credit-packs',
+      {
+        method: 'PUT',
+        body: JSON.stringify({ creditPacks, yearlyDiscountBadgePercent }),
+      }
+    ),
+
   adminOverview: () =>
     requestJson<{
       kpis: {

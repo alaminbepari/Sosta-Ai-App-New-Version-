@@ -14,6 +14,7 @@ import {
   type UserQuotaStatus,
 } from '../shared/quotaPolicy';
 import { db } from './db';
+import { getUserCreditQuotaSnapshot } from './creditService';
 
 interface QuotaContext {
   planId: string;
@@ -207,6 +208,48 @@ export function checkUserQuotaBeforeAction(params: {
   if (!ctx) {
     return { allowed: false, error: 'Account or subscription plan not found.' };
   }
+
+  const creditSnap = getUserCreditQuotaSnapshot(params.userId);
+  if (creditSnap && creditSnap.role === 'admin') {
+    return { allowed: true };
+  }
+
+  // Purchased Top-Up Credits bypass daily/weekly limits across Chat, Image, Video & Coding
+  if (creditSnap && creditSnap.topupCredits > 0) {
+    return { allowed: true };
+  }
+
+  if (creditSnap) {
+    if (creditSnap.dailyCreditLimit > 0 && creditSnap.dailyCreditsUsed >= creditSnap.dailyCreditLimit) {
+      return {
+        allowed: false,
+        code: params.action === 'video' ? 'MONTHLY_VIDEO_LIMIT' : 'DAILY_CHAT_LIMIT',
+        error: `Daily credit limit (${creditSnap.dailyCreditLimit.toLocaleString()} credits) reached for your ${ctx.planName} plan. Buy a Credit Pack to continue immediately with no daily limit!`,
+      };
+    }
+    if (creditSnap.weeklyCreditLimit > 0 && creditSnap.weeklyCreditsUsed >= creditSnap.weeklyCreditLimit) {
+      return {
+        allowed: false,
+        code: params.action === 'video' ? 'WEEKLY_VIDEO_LIMIT' : 'WEEKLY_CHAT_LIMIT',
+        error: `Weekly credit limit (${creditSnap.weeklyCreditLimit.toLocaleString()} credits) reached for your ${ctx.planName} plan. Buy a Credit Pack to continue immediately with no daily limit!`,
+      };
+    }
+    if (creditSnap.creditsBalance <= 0) {
+      return {
+        allowed: false,
+        code: params.action === 'video' ? 'MONTHLY_VIDEO_LIMIT' : 'DAILY_CHAT_LIMIT',
+        error: `Your monthly ${ctx.planName} credits are exhausted. Buy a Credit Pack to continue immediately!`,
+      };
+    }
+    if (
+      ctx.planId === 'plan-free' ||
+      ctx.planId === 'plan-starter' ||
+      ctx.planId === 'plan-pro'
+    ) {
+      return { allowed: true };
+    }
+  }
+
   return evaluateQuotaAction({
     action: params.action,
     planName: ctx.planName,

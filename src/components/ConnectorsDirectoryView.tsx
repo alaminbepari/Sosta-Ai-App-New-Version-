@@ -1534,32 +1534,34 @@ export function ConnectorsDirectoryView({
                         {activeSkillsCount}/{MAX_ACTIVE_SKILLS_PER_CHAT} active in chat · ChatGPT, Gemini &amp; Claude compatible
                       </p>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingSkill(null);
-                          setSkillsModalMode('import');
-                          setSkillsModalOpen(true);
-                        }}
-                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full border border-black/[0.1] dark:border-white/[0.14] bg-white dark:bg-[#242428] hover:bg-[#F3F3F5] dark:hover:bg-[#2E2E34] text-[12px] font-semibold text-[#0D0D0D] dark:text-white transition-colors whitespace-nowrap shrink-0"
-                      >
-                        <Upload className="w-3.5 h-3.5" />
-                        <span>Import .skill / MD</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingSkill(null);
-                          setSkillsModalMode('create');
-                          setSkillsModalOpen(true);
-                        }}
-                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-[#0D0D0D] hover:bg-[#262626] dark:bg-white dark:text-[#0D0D0D] dark:hover:bg-[#E5E5E5] text-white text-[12px] font-semibold transition-colors whitespace-nowrap shrink-0"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>Create Skill</span>
-                      </button>
-                    </div>
+                    {filteredSkills.length > 0 && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingSkill(null);
+                            setSkillsModalMode('import');
+                            setSkillsModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full border border-black/[0.1] dark:border-white/[0.14] bg-white dark:bg-[#242428] hover:bg-[#F3F3F5] dark:hover:bg-[#2E2E34] text-[12px] font-semibold text-[#0D0D0D] dark:text-white transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>Import .skill / MD</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingSkill(null);
+                            setSkillsModalMode('create');
+                            setSkillsModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-[#0D0D0D] hover:bg-[#262626] dark:bg-white dark:text-[#0D0D0D] dark:hover:bg-[#E5E5E5] text-white text-[12px] font-semibold transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Create Skill</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {skillsLoading && skills.length === 0 ? (
@@ -1698,9 +1700,9 @@ export function ConnectorsDirectoryView({
                       })}
                     </div>
                   ) : skills.length === 0 && !onlyConnectedFilter && !normalizedQuery ? (
-                    <div className="rounded-[18px] border border-dashed border-[#CFCFD5] dark:border-[#3D3D42] bg-white/80 dark:bg-[#202022] px-5 py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="rounded-2xl border border-emerald-500/25 bg-gradient-to-r from-emerald-500/[0.08] via-white to-white dark:from-emerald-500/[0.12] dark:via-[#202026] dark:to-[#202026] px-5 py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-[0_2px_12px_rgba(16,185,129,0.06)]">
                       <div className="flex items-start gap-3.5 min-w-0">
-                        <div className="w-10 h-10 rounded-[12px] bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                        <div className="w-11 h-11 rounded-xl bg-emerald-500/15 ring-1 ring-emerald-500/30 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
                           <BookOpen className="w-5 h-5" />
                         </div>
                         <div className="min-w-0">
@@ -1910,7 +1912,11 @@ export function ConnectorsDirectoryView({
                               return (
                                 <div
                                   key={preset.presetId}
-                                  className="group w-full rounded-[18px] border border-black/[0.055] dark:border-white/[0.07] hover:border-black/[0.12] dark:hover:border-white/[0.15] bg-white dark:bg-[#222224] px-4 py-3.5 flex items-center gap-3.5 transition-all duration-150 shadow-[0_1px_2px_rgba(0,0,0,0.02)]"
+                                  className={`group w-full rounded-2xl border px-4 py-3.5 flex items-center gap-3.5 transition-all duration-150 ${
+                                    isActiveInChat
+                                      ? 'border-[#2563EB]/35 bg-[#F2F7FF]/80 dark:bg-[#1A2538]/75 shadow-[0_4px_16px_rgba(37,99,235,0.1)]'
+                                      : 'border-black/[0.07] dark:border-white/[0.08] hover:border-black/[0.15] dark:hover:border-white/[0.18] bg-white dark:bg-[#222228] hover:bg-[#FCFCFE] dark:hover:bg-[#282830] shadow-[0_1px_3px_rgba(0,0,0,0.04)] hover:shadow-[0_8px_24px_rgba(0,0,0,0.14)]'
+                                  }`}
                                 >
                                   <button
                                     type="button"
@@ -1922,7 +1928,7 @@ export function ConnectorsDirectoryView({
                                     }
                                     className="flex-1 min-w-0 flex items-start gap-3.5 text-left"
                                   >
-                                    <div className="w-10 h-10 mt-0.5 rounded-[12px] border border-black/[0.06] dark:border-white/[0.08] bg-[#FAFAFB] dark:bg-[#2B2B2E] flex items-center justify-center shrink-0">
+                                    <div className="w-11 h-11 mt-0.5 rounded-xl border border-black/[0.07] dark:border-white/[0.1] bg-[#F4F5F8] dark:bg-[#18181C] flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
                                       <BrandConnectorLogo iconKey={preset.iconKey} size="md" />
                                     </div>
 
@@ -1933,13 +1939,13 @@ export function ConnectorsDirectoryView({
                                         </span>
                                         {preset.verified && <VerifiedSealIcon />}
                                         {preset.interactive && (
-                                          <span className="text-[11.5px] text-[#6E6E73] dark:text-[#9A9AA2] whitespace-nowrap">
-                                            · In-chat UI
+                                          <span className="px-2 py-0.5 rounded-full bg-black/[0.045] dark:bg-white/[0.08] text-[10.5px] font-medium text-[#52525B] dark:text-[#D4D4D8] whitespace-nowrap">
+                                            In-chat UI
                                           </span>
                                         )}
                                         {preset.defaultAuto && isActiveInChat && (
-                                          <span className="text-[11.5px] font-medium text-[#2563EB] dark:text-[#7AB3FF] whitespace-nowrap">
-                                            · Auto
+                                          <span className="px-2 py-0.5 rounded-full bg-[#2563EB]/12 text-[10.5px] font-semibold text-[#2563EB] dark:text-[#7AB3FF] whitespace-nowrap">
+                                            Auto
                                           </span>
                                         )}
                                       </div>

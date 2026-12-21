@@ -705,7 +705,12 @@ describe('AI Motion Video Service & Runtime', () => {
     const prevVoiceId = process.env.CARTESIA_VOICE_ID;
     const prevFetch = globalThis.fetch;
     const prevMotionCfg = getMotionVideoConfig();
-    saveMotionVideoConfig({ ...prevMotionCfg, voiceProvider: 'cartesia', voiceoverEnabled: true });
+    saveMotionVideoConfig({
+      ...prevMotionCfg,
+      voiceProvider: 'cartesia',
+      voiceoverEnabled: true,
+      cartesiaVoiceId: '',
+    });
 
     try {
       clearRejectedTtsKeyCache();

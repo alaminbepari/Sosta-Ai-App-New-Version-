@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  CreditPackRecord,
   ManualAccountType,
   ManualPaymentConfig,
   McpConnectorType,
@@ -12,6 +13,10 @@ import type {
   PromoCampaignConfig,
   UserSkillRecord,
 } from '../shared/types';
+import {
+  DEFAULT_APP_COLOR_THEME,
+  normalizeAppColorTheme,
+} from '../shared/appThemes';
 import {
   MAX_ACTIVE_SKILLS_PER_CHAT,
   MAX_COMBINED_SKILL_CHARS,
@@ -91,6 +96,7 @@ export function initDatabase(): void {
       role TEXT NOT NULL CHECK(role IN ('user', 'admin')) DEFAULT 'user',
       status TEXT NOT NULL CHECK(status IN ('active', 'suspended')) DEFAULT 'active',
       credits_balance INTEGER NOT NULL DEFAULT 100,
+      topup_credits INTEGER NOT NULL DEFAULT 0,
       plan_id TEXT NOT NULL REFERENCES subscription_plans(id),
       billing_cycle TEXT NOT NULL CHECK(billing_cycle IN ('monthly', 'yearly')) DEFAULT 'monthly',
       cycle_renews_at TEXT NOT NULL,
@@ -549,6 +555,68 @@ export function initDatabase(): void {
   if (!userColNames.has('has_password')) {
     db.exec('ALTER TABLE users ADD COLUMN has_password INTEGER NOT NULL DEFAULT 1;');
   }
+  if (!userColNames.has('topup_credits')) {
+    db.exec('ALTER TABLE users ADD COLUMN topup_credits INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!userColNames.has('canonical_email')) {
+    db.exec('ALTER TABLE users ADD COLUMN canonical_email TEXT;');
+  }
+  if (!userColNames.has('signup_ip')) {
+    db.exec('ALTER TABLE users ADD COLUMN signup_ip TEXT;');
+  }
+  if (!userColNames.has('device_id')) {
+    db.exec('ALTER TABLE users ADD COLUMN device_id TEXT;');
+  }
+  if (!userColNames.has('referral_code')) {
+    db.exec('ALTER TABLE users ADD COLUMN referral_code TEXT;');
+  }
+  if (!userColNames.has('referred_by_user_id')) {
+    db.exec('ALTER TABLE users ADD COLUMN referred_by_user_id TEXT;');
+  }
+  if (!userColNames.has('free_credits_granted')) {
+    db.exec('ALTER TABLE users ADD COLUMN free_credits_granted INTEGER NOT NULL DEFAULT 1;');
+  }
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_users_canonical_email ON users(canonical_email);
+    CREATE INDEX IF NOT EXISTS idx_users_device_id ON users(device_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_referral_code ON users(referral_code) WHERE referral_code IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS daily_bonus_claims (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      device_id TEXT,
+      claim_ip TEXT,
+      claim_date TEXT NOT NULL,
+      credits_awarded INTEGER NOT NULL,
+      created_at TEXT NOT NULL,
+      UNIQUE(user_id, claim_date)
+    );
+    CREATE INDEX IF NOT EXISTS idx_daily_bonus_device_date ON daily_bonus_claims(device_id, claim_date);
+
+    CREATE TABLE IF NOT EXISTS referral_rewards (
+      id TEXT PRIMARY KEY,
+      referrer_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      referred_user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+      referrer_credits INTEGER NOT NULL DEFAULT 0,
+      referred_credits INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'awarded',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS user_assistants (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      system_prompt TEXT NOT NULL,
+      icon TEXT NOT NULL DEFAULT 'bot',
+      model_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_assistants_user ON user_assistants(user_id, updated_at DESC);
+  `);
 
   // Upgrade motion_video_jobs CHECK constraint on existing DBs to allow 'canceled'
   const motionJobsTableSql = db
@@ -951,7 +1019,11 @@ function seedInitialCatalog(): void {
   }
 
   // Ensure full Google Gemini model lineup exists on both fresh and pre-existing databases
-  const upsertGeminiModel = db.prepare(`
+  const isOpenRouterOnly = Boolean(
+    db.prepare("SELECT value FROM system_settings WHERE key = 'removeNonOpenRouterProvidersSyncV8'").get()
+  );
+  if (!isOpenRouterOnly) {
+    const upsertGeminiModel = db.prepare(`
     INSERT OR IGNORE INTO ai_models (
       id, provider_id, model_key, display_name, description, capabilities_json,
       credit_cost_base, credit_cost_per_1k_tokens, provider_input_cost_per_1m,
@@ -1044,6 +1116,7 @@ function seedInitialCatalog(): void {
     now,
     now
   );
+  }
 
   // Ensure OpenRouter unified multi-provider gateway exists on both fresh and pre-existing databases
   db.prepare(`
@@ -1781,6 +1854,7 @@ function seedInitialCatalog(): void {
   }
 
   // Ensure core API providers exist (OpenRouter, FreeModel, Google Gemini, OpenAI, Anthropic)
+  if (!isOpenRouterOnly) {
   const hasDirectGeminiKey = Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
   const hasDirectOpenAiKey = Boolean(resolveProviderApiKey('OPENAI_API_KEY'));
   const hasDirectAnthropicKey = Boolean(resolveProviderApiKey('ANTHROPIC_API_KEY'));
@@ -1916,6 +1990,7 @@ function seedInitialCatalog(): void {
     for (const m of directProviderModels) upsertDirectModel.run(...m);
   });
   seedDirectModelsTx();
+  }
 
   // One-time migration: Route all chat families (ChatGPT, Gemini, Claude, Grok) cleanly via OpenRouter and remove Free Model suite
   const fourFamiliesMigrated = db
@@ -2250,6 +2325,7 @@ function seedInitialCatalog(): void {
       'mdl-or-gemini-4-hydrogen',
       'mdl-or-grok-420-multi',
       'mdl-or-grok-43',
+      'mdl-or-grok-420-multi',
       'mdl-or-nano-banana-2',
       'mdl-or-nano-banana-21',
     ];
@@ -2997,10 +3073,10 @@ function seedInitialCatalog(): void {
           id: 'plan-starter',
           slug: 'starter',
           name: 'Starter',
-          targetAudience: '৳490/mo · Students, daily chat, coding & study notes',
-          monthlyUsd: 4.08,
-          yearlyUsd: 40.83,
-          monthlyCredits: 2_000_000,
+          targetAudience: '৳300/mo ($2.50) · Students, daily chat, coding & study notes',
+          monthlyUsd: 2.5,
+          yearlyUsd: 24.0,
+          monthlyCredits: 1_000_000,
           allowedIds: idsUpToTier(1),
           maxIn: 64_000,
           maxOut: 4096,
@@ -3017,10 +3093,10 @@ function seedInitialCatalog(): void {
           id: 'plan-pro',
           slug: 'pro',
           name: 'Pro',
-          targetAudience: '৳1,190/mo · Freelancers, CSE devs, research & creators',
-          monthlyUsd: 9.92,
-          yearlyUsd: 99.17,
-          monthlyCredits: 6_000_000,
+          targetAudience: '৳720/mo ($6) · Freelancers, CSE devs, research & creators',
+          monthlyUsd: 6.0,
+          yearlyUsd: 57.6,
+          monthlyCredits: 2_500_000,
           allowedIds: idsUpToTier(2),
           maxIn: 128_000,
           maxOut: 8192,
@@ -3037,10 +3113,10 @@ function seedInitialCatalog(): void {
           id: 'plan-business',
           slug: 'business',
           name: 'Business',
-          targetAudience: '৳2,990/mo · Full-stack engineers & indie SaaS builders',
-          monthlyUsd: 24.92,
-          yearlyUsd: 249.17,
-          monthlyCredits: 16_000_000,
+          targetAudience: '৳1,440/mo ($12) · Full-stack engineers & indie SaaS builders',
+          monthlyUsd: 12.0,
+          yearlyUsd: 115.2,
+          monthlyCredits: 5_500_000,
           allowedIds: idsUpToTier(3),
           maxIn: 256_000,
           maxOut: 16384,
@@ -3057,10 +3133,10 @@ function seedInitialCatalog(): void {
           id: 'plan-business-ultra',
           slug: 'agency',
           name: 'Agency',
-          targetAudience: '৳9,990/mo · Agencies, startups & commercial AI teams',
-          monthlyUsd: 83.25,
-          yearlyUsd: 832.5,
-          monthlyCredits: 55_000_000,
+          targetAudience: '৳2,400/mo ($20) · Agencies, startups & commercial AI teams',
+          monthlyUsd: 20.0,
+          yearlyUsd: 192.0,
+          monthlyCredits: 10_000_000,
           allowedIds: ['*'],
           maxIn: 256_000,
           maxOut: 32768,
@@ -3102,6 +3178,31 @@ function seedInitialCatalog(): void {
       ).run('sostaPackagesBdtV2', 'true', now);
     });
     sostaV2Tx();
+  }
+
+  // One-time migration: align Monthly Plans to $0-$20 (৳0-৳2,400) tiering
+  const packagesUsd20Migrated = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'sostaPackagesUsd20V3'")
+    .get() as { value: string } | undefined;
+  if (!packagesUsd20Migrated) {
+    const updatePlanPrices = db.prepare(
+      'UPDATE subscription_plans SET target_audience = ?, monthly_price_usd = ?, yearly_price_usd = ?, monthly_credits = ?, updated_at = ? WHERE id = ?'
+    );
+    const usd20Plans = [
+      { id: 'plan-starter', audience: '৳300/mo ($2.50) · Students, daily chat, coding & study notes', m: 2.5, y: 24.0, c: 1_000_000 },
+      { id: 'plan-pro', audience: '৳720/mo ($6) · Freelancers, CSE devs, research & creators', m: 6.0, y: 57.6, c: 2_500_000 },
+      { id: 'plan-business', audience: '৳1,440/mo ($12) · Full-stack engineers & indie SaaS builders', m: 12.0, y: 115.2, c: 5_500_000 },
+      { id: 'plan-business-ultra', audience: '৳2,400/mo ($20) · Agencies, startups & commercial AI teams', m: 20.0, y: 192.0, c: 10_000_000 },
+    ];
+    const txUsd20 = db.transaction(() => {
+      for (const p of usd20Plans) {
+        updatePlanPrices.run(p.audience, p.m, p.y, p.c, now, p.id);
+      }
+      db.prepare(
+        'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+      ).run('sostaPackagesUsd20V3', 'true', now);
+    });
+    txUsd20();
   }
 
   // Ensure users whose default_model_id pointed to a paused/removed model fall back cleanly to GPT-6 Luna
@@ -3148,6 +3249,7 @@ function seedInitialCatalog(): void {
       ['allowRegistration', 'true'],
       ['defaultFreeCredits', '100000'],
       ['maintenanceMode', 'false'],
+      ['appColorTheme', DEFAULT_APP_COLOR_THEME],
     ];
     const tx = db.transaction(() => {
       for (const [k, v] of defaults) insertSetting.run(k, v, now);
@@ -3216,6 +3318,431 @@ function seedInitialCatalog(): void {
     );
   });
   seedBuiltinMcpTx();
+
+  // One-time migration: Align package card copy and model allowlists with Credit-based Daily/Weekly/Monthly limits
+  const creditPackageCopySynced = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'creditPackageCopySyncV2'")
+    .get() as { value: string } | undefined;
+
+  if (!creditPackageCopySynced) {
+    const freeModels = JSON.stringify([
+      'mdl-e91e6455-5b5', // GPT-6 Luna (FreeModel)
+      'mdl-73a06a6b-582', // Claude Haiku 5.5 (FreeModel)
+      'mdl-1be26fee-34a', // DeepSeek V4.1 Flash 1017 (FreeModel)
+      'mdl-or-gpt6-luna',
+      'mdl-or-claude-haiku',
+      'mdl-or-gemini-31-flash-lite',
+      'mdl-or-nano-banana-2-lite',
+    ]);
+    const starterModels = JSON.stringify([
+      'mdl-e91e6455-5b5',
+      'mdl-73a06a6b-582',
+      'mdl-1be26fee-34a',
+      'mdl-f48d8ef5-678', // Grok 4.7 (FreeModel)
+      'mdl-or-gpt6-luna',
+      'mdl-or-claude-haiku',
+      'mdl-or-gemini-31-flash-lite',
+      'mdl-or-nano-banana-2-lite',
+      'mdl-or-gpt61-terra',
+      'mdl-or-gpt61-terra-pro',
+      'mdl-or-gemini-38-flash',
+      'mdl-or-gemini-4-hydrogen',
+      'mdl-or-grok-420',
+      'mdl-or-grok-420-multi',
+      'mdl-or-grok-43',
+      'mdl-or-grok-420-multi',
+      'mdl-or-nano-banana-2',
+      'mdl-or-nano-banana-21',
+      'mdl-gemini-nano-banana-21',
+    ]);
+    const proModels = JSON.stringify([
+      'mdl-e91e6455-5b5',
+      'mdl-73a06a6b-582',
+      'mdl-1be26fee-34a',
+      'mdl-f48d8ef5-678',
+      'mdl-or-gpt6-luna',
+      'mdl-or-claude-haiku',
+      'mdl-or-gemini-31-flash-lite',
+      'mdl-or-nano-banana-2-lite',
+      'mdl-or-gpt61-terra',
+      'mdl-or-gpt61-terra-pro',
+      'mdl-or-gemini-38-flash',
+      'mdl-or-gemini-4-hydrogen',
+      'mdl-or-grok-420',
+      'mdl-or-grok-420-multi',
+      'mdl-or-grok-43',
+      'mdl-or-grok-420-multi',
+      'mdl-or-nano-banana-2',
+      'mdl-or-nano-banana-21',
+      'mdl-gemini-nano-banana-21',
+      'mdl-or-gpt62-sol',
+      'mdl-or-gpt62-sol-pro',
+      'mdl-or-claude-sonnet',
+      'mdl-or-gemini-4-neon',
+      'mdl-or-grok-47',
+      'mdl-or-nano-banana-3',
+      'mdl-or-gpt5-image',
+      'mdl-or-gemini-omni-11-video',
+      'mdl-gemini-video',
+    ]);
+
+    const updatePlanCopy = db.prepare(`
+      UPDATE subscription_plans
+      SET target_audience = ?,
+          allowed_model_ids_json = ?,
+          features_json = ?,
+          updated_at = ?
+      WHERE id = ?
+    `);
+
+    const syncTx = db.transaction(() => {
+      updatePlanCopy.run(
+        'For everyone · Try GPT, Gemini, Claude & DeepSeek free',
+        freeModels,
+        JSON.stringify([
+          '7.5k/day · 37.5k/wk · 150k/mo credits',
+          'Use credits for Chat, Coding, Writing & Images',
+          'GPT-6 Luna, Claude Haiku 5.5, DeepSeek V4.1 & Gemini 3.1 Lite',
+          'Nano Banana 2 Lite Images · 5 MB uploads · Top-Up ready',
+        ]),
+        now,
+        'plan-free'
+      );
+      updatePlanCopy.run(
+        'Students, daily chat, coding & image creation',
+        starterModels,
+        JSON.stringify([
+          '50k/day · 250k/wk · 1M/mo credits',
+          'Use credits across Chat, Code Studio & Image Studio',
+          'GPT-6.1 Terra & Pro, Gemini 4 Hydrogen, 3.8 Flash & Grok 4.3/4.7',
+          'Nano Banana 2 & 2.1 Images · 15 MB uploads · Top-Up ready',
+        ]),
+        now,
+        'plan-starter'
+      );
+      updatePlanCopy.run(
+        'Freelancers, developers, research & video creators',
+        proModels,
+        JSON.stringify([
+          '125k/day · 625k/wk · 2.5M/mo credits',
+          'Use credits for Chat, Coding, Images & Motion Video',
+          'GPT-6.2 Sol & Pro, Claude Sonnet 5.5, Gemini 4 Neon & Grok 4.7',
+          'Nano Banana 3, GPT-5 Image & Omni 1.1 Video · 30 MB uploads',
+        ]),
+        now,
+        'plan-pro'
+      );
+      updatePlanCopy.run(
+        'Full-stack engineers, teams & heavy AI workloads',
+        JSON.stringify(['*']),
+        JSON.stringify([
+          '275k/day · 1.38M/wk · 5.5M/mo credits',
+          'Full access: Chat, App Builder, 4K Images & Motion Video',
+          'GPT-6.2 Astra, Claude Opus 5.5 & Gemini 4 Carbon',
+          'Nano Banana Pro, GPT-5.4 Image 2 & Omni 1.2 Video · 50 MB uploads',
+        ]),
+        now,
+        'plan-business'
+      );
+      updatePlanCopy.run(
+        'Agencies & power builders · Maximum daily & weekly limits',
+        JSON.stringify(['*']),
+        JSON.stringify([
+          '500k/day · 2.5M/wk · 10M/mo credits',
+          'Maximum daily & weekly limits · All Studios unlocked',
+          'ALL Ultra-Flagships: GPT-6.2 Astra Pro, Claude Mythos/Fable & Gemini 4 Argon',
+          'Priority 4K Image, Omni 1.2 Video & 3-AI Trio · 100 MB uploads',
+        ]),
+        now,
+        'plan-business-ultra'
+      );
+
+      db.prepare(
+        'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+      ).run('creditPackageCopySyncV2', 'true', now);
+    });
+    syncTx();
+  }
+
+  // One-time migration: Remove daily/weekly limits copy on Free tier
+  const freeNoLimitSynced = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'freeNoLimitCopySyncV3'")
+    .get() as { value: string } | undefined;
+
+  if (!freeNoLimitSynced) {
+    const txFree = db.transaction(() => {
+      db.prepare(
+        'UPDATE subscription_plans SET features_json = ?, updated_at = ? WHERE id = ?'
+      ).run(
+        JSON.stringify([
+          'No daily or weekly limit · 150k/mo credits',
+          'Use credits freely for Chat, Coding, Writing & Images',
+          'GPT-6 Luna, Claude Haiku 5.5, DeepSeek V4.1 & Gemini 3.1 Lite',
+          'Nano Banana 2 Lite Images · 5 MB uploads · Top-Up ready',
+        ]),
+        now,
+        'plan-free'
+      );
+      db.prepare(
+        'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+      ).run('freeNoLimitCopySyncV3', 'true', now);
+    });
+    txFree();
+  }
+
+  // One-time migration: Remove daily/weekly limits copy on Starter & Pro tiers
+  const starterProNoLimitSynced = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'starterProNoLimitCopySyncV4'")
+    .get() as { value: string } | undefined;
+
+  if (!starterProNoLimitSynced) {
+    const txStarterPro = db.transaction(() => {
+      db.prepare(
+        'UPDATE subscription_plans SET features_json = ?, updated_at = ? WHERE id = ?'
+      ).run(
+        JSON.stringify([
+          'No daily or weekly limit · 1M/mo credits',
+          'Use credits freely across Chat, Code Studio & Image Studio',
+          'GPT-6.1 Terra & Pro, Gemini 4 Hydrogen, 3.8 Flash & Grok 4.3/4.7',
+          'Nano Banana 2 & 2.1 Images · 15 MB uploads · Top-Up ready',
+        ]),
+        now,
+        'plan-starter'
+      );
+      db.prepare(
+        'UPDATE subscription_plans SET features_json = ?, updated_at = ? WHERE id = ?'
+      ).run(
+        JSON.stringify([
+          'No daily or weekly limit · 2.5M/mo credits',
+          'Use credits freely for Chat, Coding, Images & Motion Video',
+          'GPT-6.2 Sol & Pro, Claude Sonnet 5.5, Gemini 4 Neon & Grok 4.7',
+          'Nano Banana 3, GPT-5 Image & Omni 1.1 Video · 30 MB uploads',
+        ]),
+        now,
+        'plan-pro'
+      );
+      db.prepare(
+        'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+      ).run('starterProNoLimitCopySyncV4', 'true', now);
+    });
+    txStarterPro();
+  }
+
+  // One-time migration: Unlock Motion Video in Starter package copy and model allowlist
+  const starterVideoUnlocked = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'starterMotionVideoUnlockSyncV5'")
+    .get() as { value: string } | undefined;
+
+  if (!starterVideoUnlocked) {
+    const txStarterVideo = db.transaction(() => {
+      const starterRow = db
+        .prepare('SELECT allowed_model_ids_json FROM subscription_plans WHERE id = ?')
+        .get('plan-starter') as { allowed_model_ids_json: string } | undefined;
+      let starterIds: string[] = [];
+      try {
+        starterIds = starterRow ? (JSON.parse(starterRow.allowed_model_ids_json) as string[]) : [];
+      } catch {
+        starterIds = [];
+      }
+      for (const vidId of ['mdl-or-gemini-omni-11-video', 'mdl-gemini-video']) {
+        if (!starterIds.includes(vidId)) {
+          starterIds.push(vidId);
+        }
+      }
+      db.prepare(
+        'UPDATE subscription_plans SET target_audience = ?, allowed_model_ids_json = ?, features_json = ?, updated_at = ? WHERE id = ?'
+      ).run(
+        'Students, daily chat, coding, images & motion video',
+        JSON.stringify(starterIds),
+        JSON.stringify([
+          'No daily or weekly limit · 1M/mo credits',
+          'Use credits freely for Chat, Coding, Images & Motion Video',
+          'GPT-6.1 Terra & Pro, Gemini 4 Hydrogen, 3.8 Flash & Grok 4.3/4.7',
+          'Nano Banana 2 & 2.1 Images + Omni 1.1 Video · 15 MB uploads',
+        ]),
+        now,
+        'plan-starter'
+      );
+      db.prepare(
+        'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+      ).run('starterMotionVideoUnlockSyncV5', 'true', now);
+    });
+    txStarterVideo();
+  }
+
+  // One-time migration: Keep Motion Video off in Starter package
+  const starterVideoLocked = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'starterMotionVideoLockSyncV6'")
+    .get() as { value: string } | undefined;
+
+  if (!starterVideoLocked) {
+    const txStarterLock = db.transaction(() => {
+      const starterRow = db
+        .prepare('SELECT allowed_model_ids_json FROM subscription_plans WHERE id = ?')
+        .get('plan-starter') as { allowed_model_ids_json: string } | undefined;
+      let starterIds: string[] = [];
+      try {
+        starterIds = starterRow ? (JSON.parse(starterRow.allowed_model_ids_json) as string[]) : [];
+      } catch {
+        starterIds = [];
+      }
+      const filteredIds = starterIds.filter(
+        (id) => id !== 'mdl-or-gemini-omni-11-video' && id !== 'mdl-gemini-video'
+      );
+      db.prepare(
+        'UPDATE subscription_plans SET target_audience = ?, allowed_model_ids_json = ?, features_json = ?, updated_at = ? WHERE id = ?'
+      ).run(
+        'Students, daily chat, coding & image creation',
+        JSON.stringify(filteredIds),
+        JSON.stringify([
+          'No daily or weekly limit · 1M/mo credits',
+          'Use credits freely across Chat, Code Studio & Image Studio',
+          'GPT-6.1 Terra & Pro, Gemini 4 Hydrogen, 3.8 Flash & Grok 4.3/4.7',
+          'Nano Banana 2 & 2.1 Images · 15 MB uploads · Top-Up ready',
+        ]),
+        now,
+        'plan-starter'
+      );
+      const motionCfgRow = db
+        .prepare("SELECT value FROM system_settings WHERE key = 'motionVideoConfigJson'")
+        .get() as { value: string } | undefined;
+      if (motionCfgRow?.value) {
+        try {
+          const parsed = JSON.parse(motionCfgRow.value) as { allowedPlanSlugs?: string[] };
+          if (Array.isArray(parsed.allowedPlanSlugs)) {
+            parsed.allowedPlanSlugs = parsed.allowedPlanSlugs.filter((s) => s !== 'starter');
+            db.prepare(
+              'UPDATE system_settings SET value = ?, updated_at = ? WHERE key = ?'
+            ).run(JSON.stringify(parsed), now, 'motionVideoConfigJson');
+          }
+        } catch {
+          // ignore invalid JSON
+        }
+      }
+      db.prepare(
+        'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+      ).run('starterMotionVideoLockSyncV6', 'true', now);
+    });
+    txStarterLock();
+  }
+
+  // One-time migration: Disable all providers except OpenRouter and route all active models via OpenRouter
+  const openrouterOnlySynced = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'openrouterOnlyModeSyncV7'")
+    .get() as { value: string } | undefined;
+
+  if (!openrouterOnlySynced) {
+    const txOrOnly = db.transaction(() => {
+      db.prepare(
+        "UPDATE ai_providers SET is_active = CASE WHEN id = 'prov-openrouter' THEN 1 ELSE 0 END, updated_at = ?"
+      ).run(now);
+      db.prepare(
+        "UPDATE ai_models SET is_active = 0, updated_at = ? WHERE provider_id != 'prov-openrouter'"
+      ).run(now);
+      db.prepare(
+        "UPDATE ai_models SET is_active = 1, updated_at = ? WHERE provider_id = 'prov-openrouter'"
+      ).run(now);
+      db.prepare(
+        "UPDATE users SET default_model_id = 'mdl-or-gpt6-luna', updated_at = ? WHERE default_model_id NOT IN (SELECT id FROM ai_models WHERE provider_id = 'prov-openrouter')"
+      ).run(now);
+      db.prepare(
+        "UPDATE subscription_plans SET features_json = ?, updated_at = ? WHERE id = 'plan-free'"
+      ).run(
+        JSON.stringify([
+          'No daily or weekly limit · 150k/mo credits',
+          'Use credits freely for Chat, Coding, Writing & Images',
+          'GPT-6 Luna, Claude Haiku 5.5, Gemini 3.1 Lite & Grok 4.20',
+          'Nano Banana 2 Lite Images · 5 MB uploads · Top-Up ready',
+        ]),
+        now
+      );
+      db.prepare(
+        'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+      ).run('openrouterOnlyModeSyncV7', 'true', now);
+    });
+    txOrOnly();
+  }
+
+  // Enforce OpenRouter-only provider list (removes legacy non-OpenRouter providers & models)
+  const txCleanProviders = db.transaction(() => {
+    db.prepare("DELETE FROM ai_models WHERE provider_id != 'prov-openrouter'").run();
+    db.prepare("DELETE FROM ai_providers WHERE id != 'prov-openrouter'").run();
+    db.prepare(
+      'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+    ).run('removeNonOpenRouterProvidersSyncV8', 'true', now);
+  });
+  txCleanProviders();
+
+  // One-time migration: Keep ONLY the models required by subscription packages active
+  const packageModelsOnly = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'packageModelsOnlyActiveSyncV9'")
+    .get() as { value: string } | undefined;
+
+  if (!packageModelsOnly) {
+    const activePackageModelIds = [
+      // Free
+      'mdl-or-gpt6-luna',
+      'mdl-or-claude-haiku',
+      'mdl-or-gemini-31-flash-lite',
+      'mdl-or-grok-420',
+      'mdl-or-nano-banana-2-lite',
+      // Starter
+      'mdl-or-gpt61-terra',
+      'mdl-or-gpt61-terra-pro',
+      'mdl-or-gemini-4-hydrogen',
+      'mdl-or-gemini-38-flash',
+      'mdl-or-grok-43',
+      'mdl-or-grok-420-multi',
+      'mdl-or-nano-banana-2',
+      'mdl-or-nano-banana-21',
+      // Pro
+      'mdl-or-gpt62-sol',
+      'mdl-or-gpt62-sol-pro',
+      'mdl-or-claude-sonnet',
+      'mdl-or-gemini-4-neon',
+      'mdl-or-grok-47',
+      'mdl-or-nano-banana-3',
+      'mdl-or-gpt5-image',
+      'mdl-or-gemini-omni-11-video',
+      // Business & Ultra
+      'mdl-or-gpt62-astra',
+      'mdl-or-gpt62-astra-pro',
+      'mdl-or-claude-opus',
+      'mdl-or-claude-fable',
+      'mdl-or-claude-mythos',
+      'mdl-or-gemini-4-carbon',
+      'mdl-or-gemini-4-argon',
+      'mdl-or-nano-banana-pro',
+      'mdl-or-gpt54-image-2',
+      'mdl-or-gemini-omni-12-video',
+    ];
+    const placeholders = activePackageModelIds.map(() => '?').join(', ');
+    const txPkgModels = db.transaction(() => {
+      db.prepare('UPDATE ai_models SET is_active = 0, updated_at = ?').run(now);
+      db.prepare(
+        `UPDATE ai_models SET is_active = 1, updated_at = ? WHERE id IN (${placeholders})`
+      ).run(now, ...activePackageModelIds);
+      db.prepare(
+        'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+      ).run('packageModelsOnlyActiveSyncV9', 'true', now);
+    });
+    txPkgModels();
+  }
+
+  const grokMultiEnabled = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'enableGrok420MultiAgentSyncV10'")
+    .get() as { value: string } | undefined;
+  if (!grokMultiEnabled) {
+    const txGrok = db.transaction(() => {
+      db.prepare(
+        "UPDATE ai_models SET is_active = 1, updated_at = ? WHERE id = 'mdl-or-grok-420-multi'"
+      ).run(now);
+      db.prepare(
+        'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+      ).run('enableGrok420MultiAgentSyncV10', 'true', now);
+    });
+    txGrok();
+  }
 }
 
 export function getSystemSettings(): Record<string, string> {
@@ -3347,6 +3874,7 @@ export function getRuntimeConfig() {
     fileUploadEnabled: raw.fileUploadEnabled !== 'false',
     defaultNewUserModelId: raw.defaultNewUserModelId?.trim() || 'mdl-or-gpt6-luna',
     backgroundModelId: raw.backgroundModelId?.trim() || 'auto',
+    appColorTheme: normalizeAppColorTheme(raw.appColorTheme),
     openrouterProfitMarginPercent: clampProfitMarginPercent(
       raw.openrouterProfitMarginPercent ?? DEFAULT_OPENROUTER_PROFIT_MARGIN_PERCENT
     ),
@@ -3354,8 +3882,126 @@ export function getRuntimeConfig() {
     providerFamilyVisibility: parseProviderFamilyVisibility(raw.providerFamilyVisibility),
     providerFamilyBranding: getProviderFamilyBranding(),
     promoCampaign: getPromoCampaignConfig(),
+    creditPacks: getCreditPacks(),
+    yearlyDiscountBadgePercent: getYearlyDiscountBadgePercent(),
     trioAgentConfig: getTrioAgentConfig(),
   };
+}
+
+export function getYearlyDiscountBadgePercent(): number {
+  const raw = getSystemSettings();
+  if (raw.yearlyDiscountBadgePercent === undefined) return 20;
+  const parsed = Number.parseInt(raw.yearlyDiscountBadgePercent, 10);
+  if (!Number.isFinite(parsed)) return 20;
+  return Math.max(0, Math.min(90, parsed));
+}
+
+export function saveYearlyDiscountBadgePercent(percent: number): number {
+  const clamped = Math.max(0, Math.min(90, Math.round(Number(percent) || 0)));
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+  ).run('yearlyDiscountBadgePercent', String(clamped), nowIso);
+  markLocalAdminModified();
+  return clamped;
+}
+
+export const DEFAULT_CREDIT_PACKS: CreditPackRecord[] = [
+  {
+    id: 'pack-starter',
+    name: 'Starter Top-Up',
+    credits: 150_000,
+    priceUsd: 1.0,
+    description: 'Entry credit pack for quick chats & daily tasks. Never expires.',
+    isActive: true,
+  },
+  {
+    id: 'pack-value',
+    name: 'Value Top-Up',
+    credits: 500_000,
+    priceUsd: 3.0,
+    description: 'Great value top-up for regular AI chat & writing. Never expires.',
+    isActive: true,
+  },
+  {
+    id: 'pack-popular',
+    name: 'Popular Top-Up',
+    credits: 900_000,
+    priceUsd: 5.0,
+    badge: 'Best Value',
+    description: 'Most popular pack for coding, study & multi-model chat. Never expires.',
+    isActive: true,
+  },
+  {
+    id: 'pack-pro',
+    name: 'Pro Top-Up',
+    credits: 2_000_000,
+    priceUsd: 10.0,
+    description: 'High-volume credit pack for heavy developers & creators.',
+    isActive: true,
+  },
+  {
+    id: 'pack-studio',
+    name: 'Studio Top-Up',
+    credits: 5_500_000,
+    priceUsd: 25.0,
+    badge: 'Pro Choice',
+    description: 'Built for Motion Studio, Deep Research & full-stack app building.',
+    isActive: true,
+  },
+  {
+    id: 'pack-business',
+    name: 'Business Top-Up',
+    credits: 12_000_000,
+    priceUsd: 50.0,
+    description: 'Team-scale credit pool with generous bonus credits.',
+    isActive: true,
+  },
+  {
+    id: 'pack-enterprise',
+    name: 'Enterprise Top-Up',
+    credits: 26_000_000,
+    priceUsd: 100.0,
+    badge: 'Max Bonus',
+    description: 'Maximum value $100 credit reserve for agencies & power users.',
+    isActive: true,
+  },
+];
+
+export function normalizeCreditPacks(raw: unknown): CreditPackRecord[] {
+  if (!Array.isArray(raw)) return DEFAULT_CREDIT_PACKS;
+  const cleaned = raw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item, idx) => ({
+      id: typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 60) : `pack-${idx + 1}`,
+      name: typeof item.name === 'string' && item.name.trim() ? item.name.trim().slice(0, 60) : `Credit Pack ${idx + 1}`,
+      credits: Math.max(1000, Math.min(50_000_000, Math.round(Number(item.credits) || 50_000))),
+      priceUsd: Math.max(0.25, Math.min(5000, Math.round((Number(item.priceUsd) || 1) * 100) / 100)),
+      badge: typeof item.badge === 'string' && item.badge.trim() ? item.badge.trim().slice(0, 32) : undefined,
+      description: typeof item.description === 'string' && item.description.trim() ? item.description.trim().slice(0, 180) : undefined,
+      isActive: item.isActive !== false,
+    }));
+  return cleaned.length > 0 ? cleaned : DEFAULT_CREDIT_PACKS;
+}
+
+export function getCreditPacks(): CreditPackRecord[] {
+  const raw = getSystemSettings();
+  if (!raw.creditPacksJson) return DEFAULT_CREDIT_PACKS;
+  try {
+    return normalizeCreditPacks(JSON.parse(raw.creditPacksJson));
+  } catch {
+    return DEFAULT_CREDIT_PACKS;
+  }
+}
+
+export function saveCreditPacks(packs: CreditPackRecord[]): CreditPackRecord[] {
+  const normalized = normalizeCreditPacks(packs);
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+  ).run('creditPacksJson', JSON.stringify(normalized), nowIso);
+  markLocalAdminModified();
+  return normalized;
 }
 
 export function getTrioAgentConfig(): TrioAgentConfig {

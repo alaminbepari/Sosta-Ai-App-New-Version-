@@ -208,9 +208,44 @@ export async function mixMotionAudioTracksToWavUrl(params: {
   const safeDuration = Math.max(2, params.durationSec);
   const ctx = new OfflineAudioContext(2, Math.ceil(safeDuration * sampleRate), sampleRate);
 
+  let decodedVoice: AudioBuffer | null = null;
+  if (params.voiceoverAudioUrl) {
+    try {
+      const resp = await fetch(params.voiceoverAudioUrl);
+      const arr = await resp.arrayBuffer();
+      decodedVoice = await ctx.decodeAudioData(arr);
+    } catch {
+      decodedVoice = null;
+    }
+  }
+
   const bgmGain = ctx.createGain();
-  // Auto-duck BGM when voiceover is present
-  bgmGain.gain.value = params.voiceoverAudioUrl ? 0.22 : 0.65;
+  if (decodedVoice) {
+    // Dynamic envelope-aware BGM auto-ducking based on voiceover RMS energy
+    const windowSec = 0.25;
+    const voiceData = decodedVoice.getChannelData(0);
+    const samplesPerWin = Math.max(1, Math.floor(decodedVoice.sampleRate * windowSec));
+    const totalWins = Math.ceil(decodedVoice.length / samplesPerWin);
+    bgmGain.gain.setValueAtTime(0.42, 0);
+    for (let w = 0; w < totalWins; w++) {
+      const startSample = w * samplesPerWin;
+      const endSample = Math.min(voiceData.length, startSample + samplesPerWin);
+      let sumSq = 0;
+      for (let i = startSample; i < endSample; i++) {
+        sumSq += voiceData[i] * voiceData[i];
+      }
+      const rms = Math.sqrt(sumSq / Math.max(1, endSample - startSample));
+      const targetGain = rms > 0.018 ? 0.15 : 0.45;
+      const t = Math.min(safeDuration, w * windowSec);
+      bgmGain.gain.linearRampToValueAtTime(targetGain, t + 0.08);
+    }
+    const voiceEndSec = Math.min(safeDuration, decodedVoice.duration);
+    if (voiceEndSec < safeDuration - 0.2) {
+      bgmGain.gain.linearRampToValueAtTime(0.55, Math.min(safeDuration, voiceEndSec + 0.35));
+    }
+  } else {
+    bgmGain.gain.value = 0.65;
+  }
   bgmGain.connect(ctx.destination);
   scheduleAmbientBgm(ctx, bgmGain, params.bgmMood, safeDuration);
 
@@ -220,20 +255,20 @@ export async function mixMotionAudioTracksToWavUrl(params: {
     }
   }
 
-  if (params.voiceoverAudioUrl) {
-    try {
-      const resp = await fetch(params.voiceoverAudioUrl);
-      const arr = await resp.arrayBuffer();
-      const decoded = await ctx.decodeAudioData(arr);
-      const voiceSrc = ctx.createBufferSource();
-      voiceSrc.buffer = decoded;
-      const voiceGain = ctx.createGain();
-      voiceGain.gain.value = 1.0;
-      voiceSrc.connect(voiceGain).connect(ctx.destination);
-      voiceSrc.start(0);
-    } catch {
-      // Proceed with BGM + SFX if voiceover decode fails
-    }
+  if (decodedVoice) {
+    const voiceSrc = ctx.createBufferSource();
+    voiceSrc.buffer = decodedVoice;
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.setValueAtTime(-16, 0);
+    compressor.knee.setValueAtTime(12, 0);
+    compressor.ratio.setValueAtTime(3, 0);
+    compressor.attack.setValueAtTime(0.005, 0);
+    compressor.release.setValueAtTime(0.15, 0);
+
+    const voiceGain = ctx.createGain();
+    voiceGain.gain.value = 1.08;
+    voiceSrc.connect(compressor).connect(voiceGain).connect(ctx.destination);
+    voiceSrc.start(0);
   }
 
   const rendered = await ctx.startRendering();

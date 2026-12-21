@@ -1,4 +1,15 @@
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ClipboardEvent,
+  type DragEvent,
+  type KeyboardEvent,
+} from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   canvasSplitVariants,
@@ -13,6 +24,7 @@ import {
   ArrowDown,
   ArrowUp,
   AudioLines,
+  BookOpen,
   Bookmark,
   Bot,
   Brain,
@@ -38,8 +50,6 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Paperclip,
-  Share2,
-  PenTool,
   Pencil,
   Plus,
   Sparkles,
@@ -114,7 +124,11 @@ import { InlineDictationBar } from './InlineDictationBar';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { ModelSelectorDropdown } from './ModelSelectorDropdown';
 import { McpToolsPopover } from './McpToolsPopover';
-import { NotificationBell, notifyUser } from './NotificationCenter';
+import {
+  notifyTaskCompletedWhenAway,
+  notifyUser,
+  requestNotificationPermission,
+} from './NotificationCenter';
 import { SkillsManagerModal } from './SkillsManagerModal';
 import { CodingAgentModeDropdown } from './CodingAgentModeDropdown';
 import { ProviderBrandLogo } from './ProviderBrandLogo';
@@ -138,6 +152,12 @@ const CodingArtifactCanvas = lazyWithRetry(() =>
 );
 const WritingDocumentCanvas = lazyWithRetry(() =>
   import('./WritingDocumentCanvas').then((m) => ({ default: m.WritingDocumentCanvas }))
+);
+const PromptLibraryModal = lazyWithRetry(() =>
+  import('./PromptLibraryModal').then((m) => ({ default: m.PromptLibraryModal }))
+);
+const MyAssistantsModal = lazyWithRetry(() =>
+  import('./MyAssistantsModal').then((m) => ({ default: m.MyAssistantsModal }))
 );
 const VoiceChatOverlay = lazyWithRetry(() =>
   import('./VoiceChatOverlay').then((m) => ({ default: m.VoiceChatOverlay }))
@@ -231,18 +251,21 @@ const MODE_HEADINGS: Record<WorkspaceMode, { heading: string; placeholder: strin
 const QUICK_STARTERS: Record<WorkspaceMode, Array<{ label: string; prompt: string }>> = {
   chat: [
     {
-      label: 'Build an app',
-      prompt: 'Build a sleek interactive expense tracker app with add/delete and category filter.',
+      label: 'Landing Page বানাও',
+      prompt: 'Build a modern, responsive SaaS landing page in React + Tailwind with a hero section, features grid, pricing cards, and dark mode.',
     },
     {
-      label: 'Create an image',
-      prompt: 'Generate a modern minimalist tech logo and futuristic workspace illustration in 16:9.',
+      label: 'Motion Reel বানাও',
+      prompt: 'Create a 10s high-contrast vertical motion reel explaining how AI saves 10 hours a week for students and freelancers.',
     },
     {
-      label: 'Create a video',
-      prompt: 'Generate a 5s 16:9 cinematic video of golden sunset waves crashing on a calm beach.',
+      label: 'CV / Cover Letter লেখো',
+      prompt: 'Write a clean, ATS-friendly software developer CV and tailored cover letter with measurable impact bullet points.',
     },
-    { label: 'Research & summarize', prompt: 'Explain how modern AI agents work in 5 crisp bullet points.' },
+    {
+      label: 'Facebook Ad Copy',
+      prompt: 'একটি ই-কমার্স প্রোডাক্টের জন্য হাই-কনভার্টিং Facebook Ad কপি লিখে দাও (হুক, বেনিফিট, ও কল-টু-অ্যাকশন সহ)।',
+    },
   ],
   writing: [
     { label: 'Product launch post', prompt: 'Write an engaging LinkedIn announcement for launching a new AI workspace.' },
@@ -691,6 +714,54 @@ export function ChatInterface({
   } | null>(null);
   const [writingCanvas, setWritingCanvas] = useState<{ title: string; content: string } | null>(null);
   const [shareCopied, setShareCopied] = useState(false);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [promptLibraryOpen, setPromptLibraryOpen] = useState(false);
+  const [assistantsModalOpen, setAssistantsModalOpen] = useState(false);
+  const [activeAssistant, setActiveAssistant] = useState<{
+    id: string;
+    name: string;
+    description: string;
+    systemPrompt: string;
+    icon: string;
+    modelId: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  const handleReadAloud = useCallback(
+    (msg: ChatMessage) => {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+      const synth = window.speechSynthesis;
+      if (speakingMsgId === msg.id) {
+        synth.cancel();
+        setSpeakingMsgId(null);
+        return;
+      }
+      synth.cancel();
+      const plain = msg.content
+        .replace(/```[\s\S]*?```/g, ' Code block. ')
+        .replace(/`([^`]+)`/g, '$1')
+        .replace(/[#*_~>\[\]()]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!plain) return;
+      const utter = new SpeechSynthesisUtterance(plain.slice(0, 3500));
+      utter.lang = /[\u0980-\u09FF]/.test(plain) ? 'bn-BD' : 'en-US';
+      utter.rate = 1.0;
+      utter.onend = () => setSpeakingMsgId(null);
+      utter.onerror = () => setSpeakingMsgId(null);
+      setSpeakingMsgId(msg.id);
+      synth.speak(utter);
+    },
+    [speakingMsgId]
+  );
 
   const handleShareConversation = useCallback(async () => {
     if (!conversation?.id) return;
@@ -733,23 +804,6 @@ export function ChatInterface({
     const q = trimmed.toLowerCase();
     return slashCommands.filter((c) => c.cmd.startsWith(q));
   }, [input, slashCommands]);
-
-  const handleExportMarkdown = useCallback(() => {
-    if (messages.length === 0) return;
-    const title = conversation?.title || 'SostaAI Chat';
-    const md = [
-      `# ${title}`,
-      '',
-      ...messages.map((m) => `### ${m.role === 'user' ? 'User' : 'Assistant'}\n\n${m.content}\n`),
-    ].join('\n');
-    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48) || 'chat'}.md`;
-    a.click();
-    URL.revokeObjectURL(url);
-  }, [messages, conversation?.title]);
 
   const cancelStreamTextFlush = useCallback(() => {
     if (streamRafRef.current !== null) {
@@ -1310,9 +1364,7 @@ export function ChatInterface({
       reader.readAsDataURL(file);
     });
 
-  const handleFileSelect = async (e: ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files ?? []);
-    e.target.value = '';
+  const processSelectedFiles = async (files: File[]) => {
     if (files.length === 0) return;
     setError(null);
     setExtractingFiles(true);
@@ -1439,6 +1491,51 @@ export function ChatInterface({
     }
   };
 
+  const handleFileSelect = async (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    await processSelectedFiles(files);
+  };
+
+  const handleComposerPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(e.clipboardData?.items ?? []);
+    const pastedFiles: File[] = [];
+    for (const item of items) {
+      if (item.kind === 'file') {
+        const f = item.getAsFile();
+        if (f) pastedFiles.push(f);
+      }
+    }
+    if (pastedFiles.length > 0 && !isStreaming) {
+      e.preventDefault();
+      void processSelectedFiles(pastedFiles);
+    }
+  };
+
+  const handleComposerDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (isStreaming) return;
+    if (e.dataTransfer?.types?.includes('Files')) {
+      e.preventDefault();
+      if (!isDraggingFiles) setIsDraggingFiles(true);
+    }
+  };
+
+  const handleComposerDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setIsDraggingFiles(false);
+    }
+  };
+
+  const handleComposerDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDraggingFiles(false);
+    if (isStreaming) return;
+    const dropped = Array.from(e.dataTransfer?.files ?? []);
+    if (dropped.length > 0) {
+      void processSelectedFiles(dropped);
+    }
+  };
+
   const executeGuestStream = async (opts: {
     content: string;
     regenerate?: boolean;
@@ -1523,7 +1620,10 @@ export function ChatInterface({
           id: 'guest-user-' + Date.now(),
           conversationId: 'guest',
           role: 'user',
-          content: opts.content,
+          content:
+            activeAssistant && !opts.regenerate
+              ? `[Custom Assistant: ${activeAssistant.name} — ${activeAssistant.systemPrompt}]\n\n${opts.content}`
+              : opts.content,
           modelId: activeModel?.id || 'mdl-or-gpt6-luna',
           attachments: [],
           inputTokens: 0,
@@ -1542,7 +1642,10 @@ export function ChatInterface({
     try {
       await streamGuestChatRequest(
         {
-          content: opts.content,
+          content:
+            activeAssistant && !opts.regenerate
+              ? `[Custom Assistant: ${activeAssistant.name} — ${activeAssistant.systemPrompt}]\n\n${opts.content}`
+              : opts.content,
           modelId: activeModel?.id,
           autoMode: isAutoModelMode,
           mode: mode === 'writing' || mode === 'coding' ? mode : 'chat',
@@ -1630,6 +1733,12 @@ export function ChatInterface({
             setStreamingGrounding([]);
             setIsStreaming(false);
             notifyVoiceReply(accumulated);
+            const preview = accumulated.trim().replace(/\s+/g, ' ').slice(0, 140);
+            void notifyTaskCompletedWhenAway({
+              title: `${siteName} — Task completed`,
+              body: preview || 'Your response is ready.',
+              tag: 'sosta-task-guest',
+            });
           },
           onLimitReached: (msg, quota) => {
             cancelStreamTextFlush();
@@ -1656,6 +1765,11 @@ export function ChatInterface({
             setStreamingText('');
             setStreamingReasoning('');
             setStreamingGrounding([]);
+            void notifyTaskCompletedWhenAway({
+              title: `${siteName} — Task failed`,
+              body: msg || 'Something went wrong while completing your task.',
+              tag: 'sosta-task-error',
+            });
           },
         },
         controller.signal
@@ -1737,7 +1851,10 @@ export function ChatInterface({
             id: optimisticUserId,
             conversationId: conversation?.id || 'pending',
             role: 'user',
-            content: opts.content,
+            content:
+            activeAssistant && !opts.regenerate
+              ? `[Custom Assistant: ${activeAssistant.name} — ${activeAssistant.systemPrompt}]\n\n${opts.content}`
+              : opts.content,
             modelId: activeModel.id,
             attachments: opts.attachmentsToSend ?? [],
             inputTokens: 0,
@@ -1762,7 +1879,10 @@ export function ChatInterface({
           id: optimisticUserId,
           conversationId: conversation?.id || 'pending',
           role: 'user',
-          content: opts.content,
+          content:
+            activeAssistant && !opts.regenerate
+              ? `[Custom Assistant: ${activeAssistant.name} — ${activeAssistant.systemPrompt}]\n\n${opts.content}`
+              : opts.content,
           modelId: activeModel.id,
           attachments: opts.attachmentsToSend ?? [],
           inputTokens: 0,
@@ -1810,7 +1930,10 @@ export function ChatInterface({
               ? selectedMcpIds
               : undefined,
           skillIds: !isGuest && selectedSkillIds.length > 0 ? selectedSkillIds : undefined,
-          content: opts.content,
+          content:
+            activeAssistant && !opts.regenerate
+              ? `[Custom Assistant: ${activeAssistant.name} — ${activeAssistant.systemPrompt}]\n\n${opts.content}`
+              : opts.content,
           modeOptions: getModeOptions(),
           attachments: opts.attachmentsToSend,
           idempotencyKey: 'chat-' + crypto.randomUUID(),
@@ -1929,6 +2052,12 @@ export function ChatInterface({
               }
             );
             notifyVoiceReply(accumulated);
+            const preview = accumulated.trim().replace(/\s+/g, ' ').slice(0, 140);
+            void notifyTaskCompletedWhenAway({
+              title: `${siteName} — Task completed`,
+              body: preview || 'Your response is ready.',
+              tag: `sosta-task-${summary.conversationId || 'auth'}`,
+            });
           },
           onError: (msg) => {
             cancelStreamTextFlush();
@@ -1938,6 +2067,11 @@ export function ChatInterface({
             setStreamingText('');
             setStreamingReasoning('');
             setStreamingGrounding([]);
+            void notifyTaskCompletedWhenAway({
+              title: `${siteName} — Task failed`,
+              body: msg || 'Something went wrong while completing your task.',
+              tag: 'sosta-task-error',
+            });
           },
         },
         controller.signal
@@ -2002,6 +2136,7 @@ export function ChatInterface({
     if (isDictating) {
       setIsDictating(false);
     }
+    void requestNotificationPermission();
 
     if (isGuest) {
       if (!guestChatEnabled) {
@@ -2225,7 +2360,20 @@ export function ChatInterface({
         </div>
       )}
 
-      <div className="@container relative z-20 rounded-[24px] border border-[#E6E6E8] dark:border-[#3D3D3D] bg-white dark:bg-[#2B2B2B] shadow-[0_2px_16px_rgba(0,0,0,0.06)] dark:shadow-[0_4px_18px_rgba(0,0,0,0.28)] hover:border-[#D4D4D8] dark:hover:border-[#4F4F4F] px-2.5 sm:px-3 pt-2 pb-2 transition-all duration-200 focus-within:border-[#C7C7CC] dark:focus-within:border-[#606060] focus-within:shadow-[0_6px_24px_rgba(0,0,0,0.09)] dark:focus-within:shadow-[0_6px_24px_rgba(0,0,0,0.34)]">
+      <div
+        onDragOver={handleComposerDragOver}
+        onDragLeave={handleComposerDragLeave}
+        onDrop={handleComposerDrop}
+        className={`@container relative z-20 rounded-[24px] border bg-white dark:bg-[#2B2B2B] shadow-[0_2px_16px_rgba(0,0,0,0.06)] dark:shadow-[0_4px_18px_rgba(0,0,0,0.28)] px-2.5 sm:px-3 pt-2 pb-2 transition-all duration-200 focus-within:shadow-[0_6px_24px_rgba(0,0,0,0.09)] dark:focus-within:shadow-[0_6px_24px_rgba(0,0,0,0.34)] ${
+          isDraggingFiles
+            ? 'border-amber-500 ring-2 ring-amber-500/25'
+            : selectedProviderFamily === 'claude'
+              ? 'border-[#D97757]/30 hover:border-[#D97757]/50 focus-within:border-[#D97757]/70'
+              : selectedProviderFamily === 'gemini'
+                ? 'border-blue-500/25 hover:border-blue-500/45 focus-within:border-blue-500/65'
+                : 'border-[#E6E6E8] dark:border-[#3D3D3D] hover:border-[#D4D4D8] dark:hover:border-[#4F4F4F] focus-within:border-[#C7C7CC] dark:focus-within:border-[#606060]'
+        }`}
+      >
         <input
           ref={fileInputRef}
           type="file"
@@ -2282,6 +2430,7 @@ export function ChatInterface({
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
+              onPaste={handleComposerPaste}
               disabled={isStreaming}
               placeholder={activePlaceholder}
               className={`w-full min-w-0 max-h-40 resize-none bg-transparent pt-1 pb-0.5 px-1.5 text-[16px] sm:text-[14.5px] leading-6 text-[#0D0D0D] dark:text-[#ECECEC] placeholder:text-[#8E8E93] dark:placeholder:text-[#9A9A9A] placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis focus:outline-none ${
@@ -2364,46 +2513,6 @@ export function ChatInterface({
                             <span>Create image</span>
                           </button>
                         )}
-                        {videoStudioEnabled && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setAttachMenuOpen(false);
-                              onNavigateSection?.('videos');
-                            }}
-                            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] text-[#0D0D0D] dark:text-[#ECECEC] hover:bg-[#F3F3F3] dark:hover:bg-[#333333] transition-colors text-left"
-                          >
-                            <Clapperboard className="w-4 h-4 text-[#5C5C5C] dark:text-[#A1A1AA] shrink-0" />
-                            <span>Create video</span>
-                          </button>
-                        )}
-                        {motionVideoEnabled && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setAttachMenuOpen(false);
-                              onNavigateSection?.('motion-video');
-                            }}
-                            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] text-[#0D0D0D] dark:text-[#ECECEC] hover:bg-[#F3F3F3] dark:hover:bg-[#333333] transition-colors text-left"
-                          >
-                            <Film className="w-4 h-4 text-[#5C5C5C] dark:text-[#A1A1AA] shrink-0" />
-                            <span>AI Motion Studio</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setAttachMenuOpen(false);
-                            onNavigateSection?.('writing');
-                          }}
-                          className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] text-[#0D0D0D] dark:text-[#ECECEC] hover:bg-[#F3F3F3] dark:hover:bg-[#333333] transition-colors text-left"
-                        >
-                          <PenTool className="w-4 h-4 text-[#5C5C5C] dark:text-[#A1A1AA] shrink-0" />
-                          <span>AI Writing</span>
-                        </button>
                         <button
                           type="button"
                           role="menuitem"
@@ -2416,6 +2525,38 @@ export function ChatInterface({
                           <Code2 className="w-4 h-4 text-[#5C5C5C] dark:text-[#A1A1AA] shrink-0" />
                           <span>Code Studio</span>
                         </button>
+
+                        <div className="my-1.5 border-t border-[#EBEBEB] dark:border-[#383838]" />
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setAttachMenuOpen(false);
+                            setPromptLibraryOpen(true);
+                          }}
+                          className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] text-[#0D0D0D] dark:text-[#ECECEC] hover:bg-[#F3F3F3] dark:hover:bg-[#333333] transition-colors text-left"
+                        >
+                          <BookOpen className="w-4 h-4 text-amber-500 shrink-0" />
+                          <span>Prompt Library</span>
+                        </button>
+
+                        {!isGuest && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setAttachMenuOpen(false);
+                              setAssistantsModalOpen(true);
+                            }}
+                            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] text-[#0D0D0D] dark:text-[#ECECEC] hover:bg-[#F3F3F3] dark:hover:bg-[#333333] transition-colors text-left"
+                          >
+                            <Bot className="w-4 h-4 text-[#4F6BFF] shrink-0" />
+                            <span>
+                              {activeAssistant ? `Assistant: ${activeAssistant.name}` : 'My Assistants'}
+                            </span>
+                          </button>
+                        )}
                       </motion.div>
                     )}
                   </AnimatePresence>
@@ -2863,35 +3004,6 @@ export function ChatInterface({
             </>
           ) : (
             <>
-              {messages.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleExportMarkdown}
-                  title="Export chat as Markdown"
-                  aria-label="Export chat as Markdown"
-                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full border border-[#E5E5E5] dark:border-[#3A3A3A] text-xs font-medium text-[#5C5C5C] dark:text-[#D4D4D8] hover:bg-[#F5F5F5] dark:hover:bg-[#2F2F2F] transition-colors whitespace-nowrap shrink-0"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Export</span>
-                </button>
-              )}
-              {conversation && !isGuest && messages.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => void handleShareConversation()}
-                  title="Copy public share link"
-                  aria-label="Copy public share link"
-                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full border border-[#E5E5E5] dark:border-[#3A3A3A] text-xs font-medium text-[#5C5C5C] dark:text-[#D4D4D8] hover:bg-[#F5F5F5] dark:hover:bg-[#2F2F2F] transition-colors whitespace-nowrap shrink-0"
-                >
-                  {shareCopied ? (
-                    <Check className="w-3.5 h-3.5 text-emerald-500" />
-                  ) : (
-                    <Share2 className="w-3.5 h-3.5" />
-                  )}
-                  <span className="hidden sm:inline">{shareCopied ? 'Copied!' : 'Share'}</span>
-                </button>
-              )}
-              {!isGuest && <NotificationBell />}
               {conversation && (
                 <button
                   type="button"
@@ -3171,7 +3283,40 @@ export function ChatInterface({
                       onCopy={handleCopyMessage}
                       onRegenerate={stableRegenerate}
                       onFeedback={handleMessageFeedback}
+                      onShare={!isGuest && conversation?.id ? handleShareConversation : undefined}
+                      isShared={shareCopied}
+                      onReadAloud={handleReadAloud}
+                      isSpeaking={speakingMsgId === msg.id}
+                      providerFamily={selectedProviderFamily}
                     />
+                    {isLastAssistant &&
+                      !isStreaming &&
+                      (msg.content.trim().length >= 220 ||
+                        /\n[-*#]|\n\d+\.|```/.test(msg.content)) && (
+                      <div className="flex flex-wrap items-center gap-1.5 pl-1 pt-0.5">
+                        {(/[\u0980-\u09FF]/.test(msg.content)
+                          ? [
+                              { label: 'আরও বিস্তারিত বলো', prompt: 'এটি আরও বিস্তারিতভাবে বুঝিয়ে বলো।' },
+                              { label: 'সহজ উদাহরণ দাও', prompt: 'এটির একটি সহজ বাস্তব উদাহরণ দাও।' },
+                              { label: 'পয়েন্ট আকারে দাও', prompt: 'সংক্ষেপে মূল পয়েন্টগুলো বুলেট আকারে সাজিয়ে দাও।' },
+                            ]
+                          : [
+                              { label: 'Explain in detail', prompt: 'Explain this in more detail.' },
+                              { label: 'Give an example', prompt: 'Give a practical real-world example of this.' },
+                              { label: 'Summarize bullets', prompt: 'Summarize the key takeaways in bullet points.' },
+                            ]
+                        ).map((chip) => (
+                          <button
+                            key={chip.label}
+                            type="button"
+                            onClick={() => handleCanvasQuickAction(chip.prompt)}
+                            className="px-2.5 py-1 rounded-full border border-[#E5E5E5] dark:border-[#343434] bg-[#FAFAFA] dark:bg-[#222224] hover:bg-[#F0F0F2] dark:hover:bg-[#2D2D32] text-[11.5px] font-medium text-[#52525B] dark:text-[#D4D4D8] transition-colors"
+                          >
+                            {chip.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     {msg.role === 'assistant' && !isStreaming && msg.content.length > 180 && (
                       <div className="pl-1">
                         <button
@@ -3386,7 +3531,7 @@ export function ChatInterface({
                             initial={{ opacity: 0, y: 4 }}
                             animate={{ opacity: 1, y: 0 }}
                             transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                            className="w-full min-w-0 max-w-full text-[14.5px] sm:text-[15px] leading-[1.65] text-[#0D0D0D] dark:text-[#ECECEC]"
+                            className="w-full min-w-0 max-w-full text-[16px] leading-[1.7] text-[#0D0D0D] dark:text-[#ECECEC]"
                           >
                             <MarkdownRenderer content={liveProse} />
                           </motion.div>
@@ -3444,7 +3589,7 @@ export function ChatInterface({
                           transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
                           className="w-full min-w-0 max-w-full"
                         >
-                          <div className="w-full min-w-0 max-w-full text-[14.5px] sm:text-[15px] leading-[1.65] text-[#0D0D0D] dark:text-[#ECECEC]">
+                          <div className="w-full min-w-0 max-w-full text-[16px] leading-[1.7] text-[#0D0D0D] dark:text-[#ECECEC]">
                             <MarkdownRenderer
                               content={streamingText}
                               collapseCodeBlocks={showArtifactCanvas}
@@ -3694,6 +3839,30 @@ export function ChatInterface({
           }}
           onSkillSaved={handleSkillSaved}
         />
+      )}
+
+      {promptLibraryOpen && (
+        <Suspense fallback={null}>
+          <PromptLibraryModal
+            open={promptLibraryOpen}
+            onClose={() => setPromptLibraryOpen(false)}
+            onSelectPrompt={(template) => {
+              setInput(template);
+              setTimeout(() => textareaRef.current?.focus(), 40);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {assistantsModalOpen && !isGuest && (
+        <Suspense fallback={null}>
+          <MyAssistantsModal
+            open={assistantsModalOpen}
+            activeAssistantId={activeAssistant?.id ?? null}
+            onClose={() => setAssistantsModalOpen(false)}
+            onSelectAssistant={(a) => setActiveAssistant(a)}
+          />
+        </Suspense>
       )}
     </div>
   );

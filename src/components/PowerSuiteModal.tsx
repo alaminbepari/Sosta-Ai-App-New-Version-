@@ -55,6 +55,9 @@ export const PowerSuiteModal: React.FC<PowerSuiteModalProps> = ({
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<PowerSuiteTab>(initialTab);
+  useEffect(() => {
+    if (open) setActiveTab(initialTab);
+  }, [open, initialTab]);
   const [error, setError] = useState<string | null>(null);
 
   // Memory & Custom Instructions

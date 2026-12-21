@@ -1842,7 +1842,7 @@ async function synthesizeClipWithCartesiaTts(params: {
     // If the default voice ID was rejected or incompatible with the detected language, discover a matching voice from the account
     if (
       (res.status === 400 || res.status === 404 || res.status === 422) &&
-      !configuredVoiceId &&
+      (!configuredVoiceId || /language/i.test(errSnippet)) &&
       /voice|not found|invalid|language/i.test(errSnippet)
     ) {
       const discovered = await resolveFallbackCartesiaVoiceId(
@@ -3001,7 +3001,7 @@ Runtime contract (already provided in scope):
 
 CRITICAL QUALITY & SAFETY RULES:
 1. Render EVERY frame deterministically from \`state\` (no timers, no requestAnimationFrame, no global mutation, no network calls, no DOM access).
-2. Always render the EXACT \`state.scene.title\`, \`state.scene.subtitle\`, and \`state.scene.metricHighlight\` (when present) cleanly wrapped inside safe margins so text NEVER clips off-canvas on ${width}x${height} (${params.storyboard.aspectRatio}).
+2. Always render the EXACT \`state.scene.title\`, \`state.scene.subtitle\`, and \`state.scene.metricHighlight\` (when present) cleanly wrapped inside safe margins so text NEVER clips off-canvas on ${width}x${height} (${params.storyboard.aspectRatio}). NEVER draw artificial timecodes/timers (like "00:00"), fake studio labels (like "MODEL / STUDIO", "MOTION SERIES"), or unnecessary chrome bars inside the frame.
 ${
   hasFootage
     ? `3. CRITICAL LIVE VIDEO FOOTAGE OVERLAY MODE:

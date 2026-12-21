@@ -12,8 +12,11 @@ import {
   Image as ImageIcon,
   Pencil,
   RefreshCw,
+  Share2,
+  Square,
   ThumbsDown,
   ThumbsUp,
+  Volume2,
 } from 'lucide-react';
 import { formatPostOutputUsageLabel, isSafeHttpUrl } from '../../shared/billingLogic';
 import type { ChatMessage } from '../../shared/types';
@@ -21,6 +24,8 @@ import { messageItemVariants } from '../lib/motionConfig';
 import { stripCodeBlocksForCodingChat } from '../lib/artifactParser';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { ChatFileArtifactCard } from './ChatFileArtifactCard';
+import { ProviderBrandLogo } from './ProviderBrandLogo';
+import type { AIProviderFamilyId } from '../lib/providerFamilyUtils';
 
 interface ChatMessageRowProps {
   msg: ChatMessage;
@@ -40,6 +45,11 @@ interface ChatMessageRowProps {
   onCopy: (msg: ChatMessage) => void;
   onRegenerate: () => void;
   onFeedback?: (msg: ChatMessage, rating: 'like' | 'dislike') => void;
+  onShare?: () => void;
+  isShared?: boolean;
+  onReadAloud?: (msg: ChatMessage) => void;
+  isSpeaking?: boolean;
+  providerFamily?: AIProviderFamilyId;
 }
 
 export const ChatMessageRow = memo(function ChatMessageRow({
@@ -60,9 +70,42 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   onCopy,
   onRegenerate,
   onFeedback,
+  onShare,
+  isShared = false,
+  onReadAloud,
+  isSpeaking = false,
+  providerFamily = 'chatgpt',
 }: ChatMessageRowProps) {
   const [reasoningExpanded, setReasoningExpanded] = useState(false);
   const isUser = msg.role === 'user';
+  const normalizedFamily = (providerFamily || 'chatgpt').toLowerCase();
+  const isClaudeStyle = normalizedFamily === 'claude';
+  const isGeminiStyle = normalizedFamily === 'gemini';
+  const isGrokStyle = normalizedFamily === 'grok';
+
+  const userBubbleStyleClass = isClaudeStyle
+    ? 'bg-[#F0EEE6] dark:bg-[#2B2825] border border-[#D97757]/20'
+    : isGeminiStyle
+      ? 'bg-[#E9EEF6] dark:bg-[#222838] border border-blue-500/20'
+      : isGrokStyle
+        ? 'bg-[#F2F2F4] dark:bg-[#242428] border border-black/10 dark:border-white/15'
+        : 'bg-[#F4F4F4] dark:bg-[#2F2F2F]';
+
+  const assistantContainerStyleClass = isClaudeStyle
+    ? 'font-serif pl-3 border-l-2 border-[#D97757]/45'
+    : isGeminiStyle
+      ? 'pl-3 border-l-2 border-blue-500/40'
+      : isGrokStyle
+        ? 'pl-3 border-l-2 border-zinc-400/40 dark:border-zinc-500/40'
+        : '';
+
+  const providerBadgeLabel = isClaudeStyle
+    ? 'Claude'
+    : isGeminiStyle
+      ? 'Gemini'
+      : isGrokStyle
+        ? 'Grok'
+        : 'ChatGPT';
   const safeGroundingSources = (msg.groundingSources ?? []).filter(
     (s) => s && typeof s.url === 'string' && isSafeHttpUrl(s.url)
   );
@@ -142,7 +185,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
             </div>
           ) : (
             <>
-              <div className="max-w-[88%] sm:max-w-[80%] min-w-0 rounded-3xl bg-[#EFF4FF] dark:bg-[#2F2F2F] px-4 sm:px-4.5 py-2.5 text-[14.5px] sm:text-[15px] leading-[1.6] text-[#0D0D0D] dark:text-[#ECECEC] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+              <div className={`max-w-[88%] sm:max-w-[80%] min-w-0 rounded-3xl ${userBubbleStyleClass} px-4 sm:px-4.5 py-2.5 text-[16px] leading-[1.65] text-[#0D0D0D] dark:text-[#ECECEC] whitespace-pre-wrap break-words [overflow-wrap:anywhere]`}>
                 {msg.content}
               </div>
               <div className="mt-1 flex items-center gap-1 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
@@ -208,7 +251,31 @@ export const ChatMessageRow = memo(function ChatMessageRow({
             </div>
           )}
 
-          <div className="w-full min-w-0 max-w-full text-[14.5px] sm:text-[15px] leading-[1.65] text-[#0D0D0D] dark:text-[#ECECEC]">
+          <div className="mb-1.5 flex items-center gap-1.5 select-none">
+            <ProviderBrandLogo family={providerFamily} size="sm" />
+            <span
+              className={`text-[11.5px] font-semibold tracking-[-0.01em] ${
+                isClaudeStyle
+                  ? 'text-[#D97757]'
+                  : isGeminiStyle
+                    ? 'text-blue-600 dark:text-blue-400'
+                    : isGrokStyle
+                      ? 'text-zinc-700 dark:text-zinc-300'
+                      : 'text-[#52525B] dark:text-[#A1A1AA]'
+              }`}
+            >
+              {providerBadgeLabel}
+            </span>
+          </div>
+
+          <div
+            style={
+              isClaudeStyle
+                ? { fontFamily: '"Noto Serif Bengali", Georgia, "Times New Roman", serif' }
+                : undefined
+            }
+            className={`w-full min-w-0 max-w-full text-[16px] leading-[1.7] text-[#0D0D0D] dark:text-[#ECECEC] ${assistantContainerStyleClass}`}
+          >
             <MarkdownRenderer
               content={
                 hideCodeBlocks
@@ -306,6 +373,39 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                 className="p-1.5 rounded-lg hover:text-[#0D0D0D] dark:hover:text-white hover:bg-[#F2F2F2] dark:hover:bg-[#2F2F2F] active:scale-95 transition-all duration-150"
               >
                 <RefreshCw className="w-4 h-4" />
+              </button>
+            )}
+
+            {!isStreaming && onShare && (
+              <button
+                type="button"
+                data-testid="msg-share-btn"
+                onClick={onShare}
+                aria-label={isShared ? 'Share link copied' : 'Share'}
+                title={isShared ? 'Share link copied' : 'Share'}
+                className="p-1.5 rounded-lg hover:text-[#0D0D0D] dark:hover:text-white hover:bg-[#F2F2F2] dark:hover:bg-[#2F2F2F] active:scale-95 transition-all duration-150"
+              >
+                {isShared ? (
+                  <Check className="w-4 h-4 text-emerald-600" />
+                ) : (
+                  <Share2 className="w-4 h-4" />
+                )}
+              </button>
+            )}
+
+            {!isStreaming && onReadAloud && msg.content.trim().length > 0 && (
+              <button
+                type="button"
+                onClick={() => onReadAloud(msg)}
+                aria-label={isSpeaking ? 'Stop reading aloud' : 'Read aloud'}
+                title={isSpeaking ? 'Stop reading' : 'Read aloud'}
+                className={`p-1.5 rounded-lg active:scale-95 transition-all duration-150 ${
+                  isSpeaking
+                    ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10'
+                    : 'hover:text-[#0D0D0D] dark:hover:text-white hover:bg-[#F2F2F2] dark:hover:bg-[#2F2F2F]'
+                }`}
+              >
+                {isSpeaking ? <Square className="w-3.5 h-3.5 fill-current" /> : <Volume2 className="w-4 h-4" />}
               </button>
             )}
 

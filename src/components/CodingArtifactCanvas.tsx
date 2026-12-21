@@ -16,6 +16,7 @@ import {
   FileText,
   FolderArchive,
   FolderOpen,
+  GitCompare,
   Globe,
   Info,
   Loader2,
@@ -25,6 +26,8 @@ import {
   PanelLeft,
   Plus,
   RotateCw,
+  Search,
+  Share2,
   Smartphone,
   Sparkles,
   Tablet,
@@ -164,10 +167,17 @@ export function CodingArtifactCanvas({
   const [activeTabId, setActiveTabId] = useState<string>('');
   const [viewport, setViewport] = useState<ViewportPreset>('desktop');
   const [copied, setCopied] = useState(false);
+  const [previewLinkCopied, setPreviewLinkCopied] = useState(false);
   const [refreshSeed, setRefreshSeed] = useState(0);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  const [autoFixEnabled, setAutoFixEnabled] = useState(false);
   const [consoleEntries, setConsoleEntries] = useState<ConsoleEntry[]>([]);
   const [consoleOpen, setConsoleOpen] = useState(false);
+  const [codeSearchOpen, setCodeSearchOpen] = useState(false);
+  const [codeSearchQuery, setCodeSearchQuery] = useState('');
+  const [codeSearchMatchIdx, setCodeSearchMatchIdx] = useState(0);
+  const [showDiffView, setShowDiffView] = useState(false);
+  const [previousFileContents, setPreviousFileContents] = useState<Record<string, string>>({});
 
   // Dropdown menus
   const [copyMenuOpen, setCopyMenuOpen] = useState(false);
@@ -192,6 +202,9 @@ export function CodingArtifactCanvas({
   const codeEditorRef = useRef<HTMLTextAreaElement | null>(null);
   const codeHighlightRef = useRef<HTMLPreElement | null>(null);
   const codeGutterRef = useRef<HTMLDivElement | null>(null);
+  const codeSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const lastSeenFilesRef = useRef<Record<string, string>>({});
+  const lastAutoFixedErrorRef = useRef<string | null>(null);
   const consoleIdRef = useRef(0);
   const tabCounterRef = useRef(1);
   const wasStreamingRef = useRef(isStreaming);
@@ -492,6 +505,86 @@ export function CodingArtifactCanvas({
     [projectFiles]
   );
 
+  // Track previous file contents for Diff View whenever AI updates files
+  useEffect(() => {
+    if (!tabArtifact) return;
+    const prevUpdates: Record<string, string> = {};
+    for (const f of tabArtifact.files) {
+      const key = `${tabArtifact.id}::${f.path}`;
+      const prior = lastSeenFilesRef.current[key];
+      if (typeof prior === 'string' && prior !== f.content) {
+        prevUpdates[key] = prior;
+      }
+      lastSeenFilesRef.current[key] = f.content;
+    }
+    if (Object.keys(prevUpdates).length > 0) {
+      setPreviousFileContents((prev) => ({ ...prev, ...prevUpdates }));
+    }
+  }, [tabArtifact, filesFingerprint]);
+
+  // Auto-Fix runtime/compile error once per unique error when Auto-Fix is enabled
+  useEffect(() => {
+    if (!autoFixEnabled || !runtimeError || isStreaming) return;
+    if (lastAutoFixedErrorRef.current === runtimeError) return;
+    lastAutoFixedErrorRef.current = runtimeError;
+    onQuickAction(`Fix this runtime/compile error in my Next.js project: ${runtimeError}`);
+  }, [autoFixEnabled, runtimeError, isStreaming, onQuickAction]);
+
+  const activeCodeText = activeFile?.content ?? tabArtifact?.code ?? '';
+  const activeFileKey = tabArtifact && activeFile ? `${tabArtifact.id}::${activeFile.path}` : '';
+  const previousActiveContent = activeFileKey ? previousFileContents[activeFileKey] : undefined;
+  const hasActiveDiff =
+    typeof previousActiveContent === 'string' && previousActiveContent !== activeCodeText;
+
+  const diffLines = useMemo(() => {
+    if (!showDiffView || typeof previousActiveContent !== 'string') return [];
+    const oldLines = previousActiveContent.split('\n');
+    const newLines = activeCodeText.split('\n');
+    const out: Array<{ type: 'same' | 'del' | 'add'; text: string }> = [];
+    const maxLen = Math.max(oldLines.length, newLines.length);
+    for (let i = 0; i < maxLen; i++) {
+      const o = oldLines[i];
+      const n = newLines[i];
+      if (o === n && typeof o === 'string') {
+        out.push({ type: 'same', text: o });
+      } else {
+        if (typeof o === 'string') out.push({ type: 'del', text: o });
+        if (typeof n === 'string') out.push({ type: 'add', text: n });
+      }
+    }
+    return out;
+  }, [showDiffView, previousActiveContent, activeCodeText]);
+
+  const searchMatches = useMemo(() => {
+    const q = codeSearchQuery.trim().toLowerCase();
+    if (!q) return [] as number[];
+    const lower = activeCodeText.toLowerCase();
+    const indices: number[] = [];
+    let pos = 0;
+    while (pos < lower.length) {
+      const found = lower.indexOf(q, pos);
+      if (found === -1) break;
+      indices.push(found);
+      pos = found + q.length;
+    }
+    return indices;
+  }, [codeSearchQuery, activeCodeText]);
+
+  const jumpToSearchMatch = (idx: number) => {
+    if (searchMatches.length === 0 || !codeEditorRef.current) return;
+    const safeIdx = ((idx % searchMatches.length) + searchMatches.length) % searchMatches.length;
+    setCodeSearchMatchIdx(safeIdx);
+    const start = searchMatches[safeIdx];
+    const end = start + codeSearchQuery.trim().length;
+    const ta = codeEditorRef.current;
+    ta.focus();
+    ta.setSelectionRange(start, end);
+    const lineNum = activeCodeText.slice(0, start).split('\n').length - 1;
+    ta.scrollTop = Math.max(0, lineNum * 22 - 80);
+    if (codeHighlightRef.current) codeHighlightRef.current.scrollTop = ta.scrollTop;
+    if (codeGutterRef.current) codeGutterRef.current.scrollTop = ta.scrollTop;
+  };
+
   // Compile/serve active artifact project onto dedicated localhost runtime
   useEffect(() => {
     if (!tabArtifact || !tabArtifact.isPreviewable || activeTab?.customUrl || activeTab?.viewMode === 'newtab') {
@@ -573,7 +666,6 @@ export function CodingArtifactCanvas({
     return null;
   }
 
-  const activeCodeText = activeFile?.content ?? tabArtifact.code;
   const lineCount = activeCodeText.split('\n').length;
   const sizeLabel = formatByteSize(activeCodeText);
   const isNextProject = tabArtifact.framework === 'nextjs' || projectFiles.length > 1;
@@ -1221,6 +1313,35 @@ export function CodingArtifactCanvas({
             </div>
           )}
 
+          {/* Shareable Live Preview Link */}
+          {activeTab.viewMode === 'preview' && !activeTab.customUrl && currentPreviewSession?.url && (
+            <button
+              type="button"
+              onClick={() => {
+                const suffix = currentRoute === '/' ? '' : currentRoute;
+                const fullPreviewUrl = `${currentPreviewSession.url.replace(/\/$/, '')}${suffix}`;
+                void navigator.clipboard.writeText(fullPreviewUrl).catch(() => {});
+                setPreviewLinkCopied(true);
+                setTimeout(() => setPreviewLinkCopied(false), 2000);
+              }}
+              title="Copy shareable live preview link"
+              aria-label="Copy shareable live preview link"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#E2E4E8] dark:border-[#32343A] bg-white dark:bg-[#26282C] hover:bg-[#F1F3F4] dark:hover:bg-[#313338] text-[11.5px] font-medium text-[#202124] dark:text-[#E8EAED] transition-colors shrink-0"
+            >
+              {previewLinkCopied ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                  <span className="hidden sm:inline">Shared</span>
+                </>
+              ) : (
+                <>
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Share</span>
+                </>
+              )}
+            </button>
+          )}
+
           {/* Split [ Copy | ▾ ] with Download ZIP & File Export inside dropdown */}
           {activeTab.viewMode !== 'newtab' && !activeTab.customUrl && (
             <div className="relative inline-flex items-stretch rounded-lg border border-[#E2E4E8] dark:border-[#32343A] bg-white dark:bg-[#26282C]">
@@ -1497,18 +1618,32 @@ export function CodingArtifactCanvas({
                   <AlertTriangle className="w-4 h-4 shrink-0" />
                   <span className="truncate font-mono">{runtimeError}</span>
                 </div>
-                <button
-                  type="button"
-                  disabled={isStreaming}
-                  onClick={() =>
-                    onQuickAction(
-                      `Fix this runtime/compile error in my Next.js project: ${runtimeError}`
-                    )
-                  }
-                  className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold whitespace-nowrap shrink-0"
-                >
-                  Fix with AI
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setAutoFixEnabled((v) => !v)}
+                    className={`px-2 py-1 rounded-lg border text-[11px] font-medium whitespace-nowrap transition-colors ${
+                      autoFixEnabled
+                        ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'border-amber-400/40 bg-transparent text-amber-800 dark:text-amber-200'
+                    }`}
+                    title="Automatically ask AI to fix runtime errors"
+                  >
+                    Auto-Fix {autoFixEnabled ? 'On' : 'Off'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isStreaming}
+                    onClick={() =>
+                      onQuickAction(
+                        `Fix this runtime/compile error in my Next.js project: ${runtimeError}`
+                      )
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold whitespace-nowrap shrink-0"
+                  >
+                    Fix with AI
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -1565,65 +1700,207 @@ export function CodingArtifactCanvas({
               </aside>
             )}
 
-            {/* VS Code Dark+ Source Code Editor with Line Numbers & Syntax Highlighting */}
-            <div className="flex-1 min-w-0 min-h-0 flex bg-[#1E1E1E] relative overflow-hidden">
-              {/* Line Numbers Gutter */}
-              <div
-                ref={codeGutterRef}
-                aria-hidden="true"
-                className="shrink-0 w-12 py-3.5 pr-3 pl-2 text-right text-[12px] leading-[22px] text-[#858585] bg-[#1E1E1E] border-r border-[#2B2B2B] select-none overflow-hidden"
-                style={{ fontFamily: "'Inter', 'Noto Serif Bengali', system-ui, sans-serif" }}
-              >
-                {activeCodeText.split('\n').map((_, idx) => (
-                  <div key={idx}>{idx + 1}</div>
-                ))}
+            {/* VS Code Dark+ Source Code Editor with Line Numbers, Search, Diff & Syntax Highlighting */}
+            <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#1E1E1E] relative overflow-hidden">
+              {/* Compact Editor Mini-Bar (Search & Diff toggles) */}
+              <div className="h-8 px-2.5 border-b border-[#2B2B2B] bg-[#252526] flex items-center justify-between gap-2 shrink-0 text-[11px]">
+                <span className="text-[#9CDCFE] font-mono truncate">
+                  {activeFile?.path || tabArtifact.fileName}
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {hasActiveDiff && (
+                    <button
+                      type="button"
+                      onClick={() => setShowDiffView((v) => !v)}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border transition-colors ${
+                        showDiffView
+                          ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-300'
+                          : 'border-[#3C3C3C] text-[#CCCCCC] hover:bg-[#323233]'
+                      }`}
+                      title="Compare with previous AI version"
+                    >
+                      <GitCompare className="w-3 h-3" />
+                      <span>Diff</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDiffView(false);
+                      setCodeSearchOpen((v) => {
+                        const next = !v;
+                        if (next) {
+                          setTimeout(() => codeSearchInputRef.current?.focus(), 30);
+                        }
+                        return next;
+                      });
+                    }}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border transition-colors ${
+                      codeSearchOpen
+                        ? 'border-[#4F6BFF]/50 bg-[#4F6BFF]/20 text-[#9CDCFE]'
+                        : 'border-[#3C3C3C] text-[#CCCCCC] hover:bg-[#323233]'
+                    }`}
+                    title="Find in file (Ctrl+F)"
+                  >
+                    <Search className="w-3 h-3" />
+                    <span className="hidden sm:inline">Find</span>
+                  </button>
+                </div>
               </div>
 
-              {/* Synchronized Highlight Layer + Transparent Editable Textarea */}
-              <div className="flex-1 min-w-0 relative overflow-hidden">
-                <pre
-                  ref={codeHighlightRef}
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 m-0 p-3.5 text-[13.5px] leading-[22px] tracking-normal text-[#D4D4D4] whitespace-pre overflow-hidden"
-                  style={{
-                    fontFamily: "'Inter', 'Noto Serif Bengali', system-ui, sans-serif",
-                    tabSize: 2,
-                  }}
-                >
-                  {renderVsCodeHighlightedCode(activeCodeText)}
-                  {'\n'}
-                </pre>
-                <textarea
-                  ref={codeEditorRef}
-                  aria-label="Artifact source code editor"
-                  spellCheck={false}
-                  wrap="off"
-                  value={activeCodeText}
-                  onScroll={(e) => {
-                    const target = e.currentTarget;
-                    if (codeHighlightRef.current) {
-                      codeHighlightRef.current.scrollTop = target.scrollTop;
-                      codeHighlightRef.current.scrollLeft = target.scrollLeft;
-                    }
-                    if (codeGutterRef.current) {
-                      codeGutterRef.current.scrollTop = target.scrollTop;
-                    }
-                  }}
-                  onChange={(e) => {
-                    const targetPath =
-                      activeFile?.path || tabArtifact.entryFilePath || tabArtifact.fileName;
-                    setEditedFilesMap((prev) => ({
-                      ...prev,
-                      [`${tabArtifact.id}::${targetPath}`]: e.target.value,
-                    }));
-                  }}
-                  className="relative z-10 w-full h-full resize-none bg-transparent p-3.5 text-[13.5px] leading-[22px] tracking-normal text-transparent caret-[#AEAFAD] selection:bg-[#264F78]/60 focus:outline-none overflow-auto whitespace-pre"
-                  style={{
-                    fontFamily: "'Inter', 'Noto Serif Bengali', system-ui, sans-serif",
-                    tabSize: 2,
-                  }}
-                />
-              </div>
+              {codeSearchOpen && !showDiffView && (
+                <div className="px-2.5 py-1.5 border-b border-[#2B2B2B] bg-[#252526] flex items-center gap-1.5 shrink-0">
+                  <Search className="w-3.5 h-3.5 text-[#858585] shrink-0" />
+                  <input
+                    ref={codeSearchInputRef}
+                    type="text"
+                    value={codeSearchQuery}
+                    onChange={(e) => {
+                      setCodeSearchQuery(e.target.value);
+                      setCodeSearchMatchIdx(0);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        jumpToSearchMatch(e.shiftKey ? codeSearchMatchIdx - 1 : codeSearchMatchIdx + 1);
+                      } else if (e.key === 'Escape') {
+                        setCodeSearchOpen(false);
+                      }
+                    }}
+                    placeholder="Find in file..."
+                    className="flex-1 min-w-0 bg-[#1E1E1E] border border-[#3C3C3C] rounded px-2 py-0.5 text-xs text-[#D4D4D4] focus:outline-none focus:border-[#4F6BFF]"
+                  />
+                  <span className="text-[10.5px] text-[#9E9E9E] tabular-nums shrink-0">
+                    {codeSearchQuery
+                      ? searchMatches.length > 0
+                        ? `${(codeSearchMatchIdx % searchMatches.length) + 1}/${searchMatches.length}`
+                        : '0 results'
+                      : ''}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => jumpToSearchMatch(codeSearchMatchIdx + 1)}
+                    className="px-1.5 py-0.5 rounded bg-[#323233] hover:bg-[#3E3E40] text-[10.5px] text-[#D4D4D4]"
+                  >
+                    Next
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCodeSearchOpen(false)}
+                    aria-label="Close find bar"
+                    className="p-0.5 text-[#9E9E9E] hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {showDiffView && hasActiveDiff ? (
+                <div className="flex-1 overflow-auto p-3 font-mono text-[12.5px] leading-[20px]">
+                  {diffLines.map((line, i) => (
+                    <div
+                      key={i}
+                      className={`px-2 whitespace-pre ${
+                        line.type === 'add'
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : line.type === 'del'
+                            ? 'bg-rose-500/15 text-rose-300 line-through opacity-80'
+                            : 'text-[#9E9E9E]'
+                      }`}
+                    >
+                      <span className="inline-block w-4 select-none opacity-70">
+                        {line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}
+                      </span>
+                      {line.text || ' '}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="flex-1 min-w-0 min-h-0 flex relative overflow-hidden">
+                  {/* Line Numbers Gutter */}
+                  <div
+                    ref={codeGutterRef}
+                    aria-hidden="true"
+                    className="shrink-0 w-12 py-3.5 pr-3 pl-2 text-right text-[12px] leading-[22px] text-[#858585] bg-[#1E1E1E] border-r border-[#2B2B2B] select-none overflow-hidden"
+                    style={{ fontFamily: "'Inter', 'Noto Serif Bengali', system-ui, sans-serif" }}
+                  >
+                    {activeCodeText.split('\n').map((_, idx) => (
+                      <div key={idx}>{idx + 1}</div>
+                    ))}
+                  </div>
+
+                  {/* Synchronized Highlight Layer + Transparent Editable Textarea */}
+                  <div className="flex-1 min-w-0 relative overflow-hidden">
+                    <pre
+                      ref={codeHighlightRef}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 m-0 p-3.5 text-[13.5px] leading-[22px] tracking-normal text-[#D4D4D4] whitespace-pre overflow-hidden"
+                      style={{
+                        fontFamily: "'Inter', 'Noto Serif Bengali', system-ui, sans-serif",
+                        tabSize: 2,
+                      }}
+                    >
+                      {renderVsCodeHighlightedCode(activeCodeText)}
+                      {'\n'}
+                    </pre>
+                    <textarea
+                      ref={codeEditorRef}
+                      aria-label="Artifact source code editor"
+                      spellCheck={false}
+                      wrap="off"
+                      value={activeCodeText}
+                      onKeyDown={(e) => {
+                        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+                          e.preventDefault();
+                          setCodeSearchOpen(true);
+                          setTimeout(() => codeSearchInputRef.current?.focus(), 30);
+                          return;
+                        }
+                        if (e.key === 'Tab') {
+                          e.preventDefault();
+                          const ta = e.currentTarget;
+                          const start = ta.selectionStart;
+                          const end = ta.selectionEnd;
+                          const nextVal =
+                            activeCodeText.slice(0, start) + '  ' + activeCodeText.slice(end);
+                          const targetPath =
+                            activeFile?.path || tabArtifact.entryFilePath || tabArtifact.fileName;
+                          setEditedFilesMap((prev) => ({
+                            ...prev,
+                            [`${tabArtifact.id}::${targetPath}`]: nextVal,
+                          }));
+                          requestAnimationFrame(() => {
+                            ta.selectionStart = ta.selectionEnd = start + 2;
+                          });
+                        }
+                      }}
+                      onScroll={(e) => {
+                        const target = e.currentTarget;
+                        if (codeHighlightRef.current) {
+                          codeHighlightRef.current.scrollTop = target.scrollTop;
+                          codeHighlightRef.current.scrollLeft = target.scrollLeft;
+                        }
+                        if (codeGutterRef.current) {
+                          codeGutterRef.current.scrollTop = target.scrollTop;
+                        }
+                      }}
+                      onChange={(e) => {
+                        const targetPath =
+                          activeFile?.path || tabArtifact.entryFilePath || tabArtifact.fileName;
+                        setEditedFilesMap((prev) => ({
+                          ...prev,
+                          [`${tabArtifact.id}::${targetPath}`]: e.target.value,
+                        }));
+                      }}
+                      className="relative z-10 w-full h-full resize-none bg-transparent p-3.5 text-[13.5px] leading-[22px] tracking-normal text-transparent caret-[#AEAFAD] selection:bg-[#264F78]/60 focus:outline-none overflow-auto whitespace-pre"
+                      style={{
+                        fontFamily: "'Inter', 'Noto Serif Bengali', system-ui, sans-serif",
+                        tabSize: 2,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1701,6 +1978,35 @@ export function CodingArtifactCanvas({
               {consoleEntries.length > 0 ? consoleEntries.length : 'Console'}
             </span>
           </button>
+
+          {!activeTab.customUrl && activeTab.viewMode !== 'newtab' && (
+            <div className="hidden md:flex items-center gap-1 shrink-0">
+              {[
+                {
+                  label: 'Add Animations',
+                  prompt: 'Add smooth micro-interactions and subtle animations to the current project.',
+                },
+                {
+                  label: 'Mobile UI',
+                  prompt: 'Improve mobile responsiveness and touch spacing across the current project.',
+                },
+                {
+                  label: 'Validation',
+                  prompt: 'Add clean input validation and helpful error states to forms in the project.',
+                },
+              ].map((chip) => (
+                <button
+                  key={chip.label}
+                  type="button"
+                  disabled={isStreaming}
+                  onClick={() => onQuickAction(chip.prompt)}
+                  className="px-2 py-0.5 rounded-full border border-[#E5E5E5] dark:border-[#343434] hover:bg-[#F5F5F5] dark:hover:bg-[#2A2A2A] font-sans text-[10.5px] text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-white disabled:opacity-50 transition-colors whitespace-nowrap"
+                >
+                  + {chip.label}
+                </button>
+              ))}
+            </div>
+          )}
 
           {!activeTab.customUrl && activeTab.viewMode !== 'newtab' && (
             <div className="relative shrink-0">

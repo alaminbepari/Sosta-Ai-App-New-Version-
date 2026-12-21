@@ -404,6 +404,9 @@ export function ModelSelectorDropdown({
                         >
                           {meta.title}
                         </span>
+                        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 shrink-0">
+                          {meta.speedCostBadge}
+                        </span>
                         {meta.requiresUpgrade && (
                           <span className="text-[11px] font-medium text-[#2563EB] dark:text-[#7AB3FF] shrink-0">
                             {isGuest ? 'Sign in' : 'Upgrade'}

@@ -3865,6 +3865,91 @@ function buildXmlToolFallbackPrompt(tools: AgentToolDefinition[]): string {
   return `\n\nTOOL CALLING PROTOCOL (Fallback): When you need to execute a tool, emit one or more blocks in this exact format:\n<tool_call>{"name":"tool_name","arguments":{"param":"value"}}</tool_call>\nAvailable tools:\n${specs}`;
 }
 
+async function parseOpenAiJsonResponse<T = Record<string, unknown>>(response: Response): Promise<T> {
+  const rawText = await response.text();
+  // Strip leading SSE keepalive comment lines (e.g. ": .\n\n: .\n\n") sent by upstream proxies
+  const stripped = rawText
+    .replace(/^(?:\s*:[^\r\n]*(?:\r?\n|$))+/g, '')
+    .trim();
+
+  if (stripped.startsWith('{') || stripped.startsWith('[')) {
+    return JSON.parse(stripped) as T;
+  }
+
+  // Handle unexpected SSE data: stream when JSON was requested
+  const dataLines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('data:'));
+  if (dataLines.length > 0) {
+    let content = '';
+    let usage: Record<string, unknown> | undefined;
+    const toolCallsByIdx = new Map<number, { id?: string; type?: string; function: { name: string; arguments: string } }>();
+
+    for (const line of dataLines) {
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') continue;
+      try {
+        const chunk = JSON.parse(payload) as {
+          choices?: Array<{
+            delta?: {
+              content?: string;
+              tool_calls?: Array<{
+                index?: number;
+                id?: string;
+                type?: string;
+                function?: { name?: string; arguments?: string };
+              }>;
+            };
+            message?: Record<string, unknown>;
+          }>;
+          usage?: Record<string, unknown>;
+        };
+        if (chunk.usage) usage = chunk.usage;
+        const choice = chunk.choices?.[0];
+        if (typeof choice?.delta?.content === 'string') {
+          content += choice.delta.content;
+        }
+        if (Array.isArray(choice?.delta?.tool_calls)) {
+          for (const tc of choice.delta.tool_calls) {
+            const idx = typeof tc.index === 'number' ? tc.index : 0;
+            const existing = toolCallsByIdx.get(idx) || {
+              id: tc.id,
+              type: tc.type || 'function',
+              function: { name: '', arguments: '' },
+            };
+            if (tc.id) existing.id = tc.id;
+            if (tc.function?.name) existing.function.name += tc.function.name;
+            if (tc.function?.arguments) existing.function.arguments += tc.function.arguments;
+            toolCallsByIdx.set(idx, existing);
+          }
+        }
+        if (choice?.message && !content && toolCallsByIdx.size === 0) {
+          return chunk as unknown as T;
+        }
+      } catch {
+        // Ignore malformed SSE chunk
+      }
+    }
+
+    return {
+      choices: [
+        {
+          message: {
+            content,
+            ...(toolCallsByIdx.size > 0
+              ? { tool_calls: Array.from(toolCallsByIdx.values()) }
+              : {}),
+          },
+        },
+      ],
+      ...(usage ? { usage } : {}),
+    } as T;
+  }
+
+  return JSON.parse(stripped || rawText) as T;
+}
+
 function safeParseToolArgs(raw: unknown): { args: Record<string, unknown>; truncated: boolean } {
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     return { args: raw as Record<string, unknown>, truncated: false };
@@ -4179,7 +4264,7 @@ async function completeOpenAiWithTools(
     );
   }
 
-  const data = (await response.json()) as {
+  const data = await parseOpenAiJsonResponse<{
     choices?: Array<{
       message?: {
         content?: string | null;
@@ -4190,7 +4275,7 @@ async function completeOpenAiWithTools(
       };
     }>;
     usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number };
-  };
+  }>(response);
 
   const msg = data.choices?.[0]?.message;
   const rawContent = extractTextFromChoiceContent(msg?.content).replace(

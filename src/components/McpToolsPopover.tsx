@@ -103,7 +103,8 @@ export function McpToolsPopover({
       const vw = window.innerWidth;
       const vh = window.innerHeight;
       const margin = 12;
-      const width = Math.min(384, vw - margin * 2);
+      const maxWidth = vw < 640 ? 286 : 356;
+      const width = Math.min(maxWidth, vw - margin * 2);
       const rawLeft = rect.left;
       const left = Math.max(margin, Math.min(rawLeft, vw - width - margin));
       const bottom = Math.max(margin, vh - rect.top + 10);
@@ -236,15 +237,15 @@ export function McpToolsPopover({
     return (
       <div
         key={srv.id}
-        className={`rounded-[15px] border transition-all duration-150 ${
+        className={`rounded-2xl border transition-all duration-150 ${
           isActive
-            ? 'border-[#2563EB]/30 bg-[#F4F8FF] dark:bg-[#1B263B]/75'
-            : 'border-black/[0.06] dark:border-white/[0.08] bg-white dark:bg-[#28282B] hover:border-black/[0.11] dark:hover:border-white/[0.14]'
+            ? 'border-[#2563EB]/35 bg-[#F2F7FF] dark:bg-[#192438]/85 shadow-[0_2px_10px_rgba(37,99,235,0.08)]'
+            : 'border-black/[0.06] dark:border-white/[0.07] bg-white/90 dark:bg-[#222226] hover:border-black/[0.12] dark:hover:border-white/[0.13] hover:bg-white dark:hover:bg-[#26262B]'
         }`}
       >
-        <div className="flex items-center gap-3 px-3 py-2.5">
-          <div className="w-9 h-9 rounded-[11px] border border-black/[0.06] dark:border-white/[0.08] bg-white dark:bg-[#1F1F22] flex items-center justify-center shrink-0 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-            <BrandConnectorLogo iconKey={iconKey} size="sm" />
+        <div className="flex items-center gap-2 px-2.5 py-1.5">
+          <div className="w-7 h-7 rounded-lg border border-black/[0.06] dark:border-white/[0.08] bg-[#F5F5F7] dark:bg-[#18181B] flex items-center justify-center shrink-0 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+            <BrandConnectorLogo iconKey={iconKey} size="xs" />
           </div>
 
           <button
@@ -252,13 +253,13 @@ export function McpToolsPopover({
             onClick={() => setExpandedId(isExpanded ? null : srv.id)}
             className="flex-1 min-w-0 text-left"
           >
-            <div className="flex items-center gap-1.5">
-              <span className="text-[13.5px] font-semibold text-[#0D0D0D] dark:text-[#F4F4F6] truncate">
+            <div className="flex items-center gap-1">
+              <span className="text-[12.5px] font-semibold text-[#0D0D0D] dark:text-[#F4F4F6] truncate">
                 {srv.name}
               </span>
-              {!isCustom && <VerifiedSealIcon className="w-3.5 h-3.5" />}
+              {!isCustom && <VerifiedSealIcon className="w-3 h-3" />}
             </div>
-            <div className="flex items-center gap-1.5 text-[11.5px] text-[#6E6E73] dark:text-[#A1A1AA] mt-0.5">
+            <div className="flex items-center gap-1 text-[10.5px] text-[#6E6E73] dark:text-[#A1A1AA]">
               <span className="tabular-nums">{srv.discoveredTools.length} tools</span>
               <span aria-hidden="true">·</span>
               <span className="truncate">
@@ -472,23 +473,28 @@ export function McpToolsPopover({
               bottom: `${panelPos.bottom}px`,
               left: `${panelPos.left}px`,
               width: `${panelPos.width}px`,
-              maxHeight: 'min(76vh, 560px)',
+              maxHeight: 'min(54vh, 360px)',
             }}
-            className="z-50 flex flex-col rounded-[22px] border border-black/[0.08] dark:border-white/[0.1] bg-[#F9F9FB] dark:bg-[#1E1E20] shadow-[0_20px_54px_rgba(0,0,0,0.24)] overflow-hidden"
+            className="z-50 flex flex-col rounded-[20px] border border-black/[0.08] dark:border-white/[0.1] bg-[#FBFBFD]/95 dark:bg-[#18181B]/95 backdrop-blur-2xl shadow-[0_24px_64px_rgba(0,0,0,0.34)] overflow-hidden"
           >
             {/* Header */}
-            <div className="flex items-center justify-between px-4 py-3.5 bg-white dark:bg-[#242427] border-b border-black/[0.06] dark:border-white/[0.08] shrink-0">
-              <div className="min-w-0">
-                <h3 className="text-[14.5px] font-semibold tracking-[-0.01em] text-[#0D0D0D] dark:text-white truncate">
-                  Connectors
-                </h3>
-                <p className="text-[11.5px] text-[#6E6E73] dark:text-[#9A9AA2] tabular-nums">
-                  {activeCount > 0
-                    ? status
-                      ? `${activeCount} active · ${activeToolCount} live tools`
-                      : `${activeCount} active`
-                    : 'Turn on tools for live search & app actions'}
-                </p>
+            <div className="flex items-center justify-between px-3.5 py-2.5 bg-gradient-to-r from-[#2563EB]/[0.07] via-emerald-500/[0.04] to-transparent dark:from-[#2563EB]/[0.14] dark:via-emerald-500/[0.06] dark:to-transparent border-b border-black/[0.06] dark:border-white/[0.08] shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-[#2563EB]/15 to-emerald-500/15 border border-[#2563EB]/25 flex items-center justify-center shrink-0">
+                  <Plug className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#7AB3FF]" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-[13.5px] font-semibold tracking-[-0.01em] text-[#0D0D0D] dark:text-white truncate">
+                    Connectors
+                  </h3>
+                  <p className="text-[11px] text-[#6E6E73] dark:text-[#9A9AA2] tabular-nums truncate">
+                    {activeCount > 0
+                      ? status
+                        ? `${activeCount} active · ${activeToolCount} live tools`
+                        : `${activeCount} active`
+                      : 'Turn on tools for live search & app actions'}
+                  </p>
+                </div>
               </div>
               <div className="flex items-center gap-1 shrink-0">
                 <button
@@ -511,7 +517,7 @@ export function McpToolsPopover({
             </div>
 
             {/* Body */}
-            <div className="flex-1 overflow-y-auto p-3 space-y-3">
+            <div className="flex-1 overflow-y-auto p-2 space-y-2">
               {feedback && (
                 <div
                   className={`flex items-start gap-2 rounded-xl px-3 py-2 text-[11.5px] ${
@@ -570,7 +576,7 @@ export function McpToolsPopover({
                 <>
                   {officialServers.length > 0 && (
                     <div className="space-y-1.5">
-                      <p className="px-1 text-[11.5px] font-medium text-[#6E6E73] dark:text-[#9A9AA2]">
+                      <p className="px-1 text-[10px] uppercase tracking-[0.06em] font-semibold text-[#6E6E73] dark:text-[#8E8E98]">
                         Ready to use
                       </p>
                       <div className="space-y-1.5">{officialServers.map(renderServerRow)}</div>
@@ -578,9 +584,9 @@ export function McpToolsPopover({
                   )}
 
                   {(customServers.length > 0 || status.allowCustomUserServers) && (
-                    <div className="space-y-1.5">
+                    <div className="space-y-2 pt-0.5">
                       <div className="flex items-center justify-between px-1">
-                        <p className="text-[11.5px] font-medium text-[#6E6E73] dark:text-[#9A9AA2] tabular-nums">
+                        <p className="text-[10.5px] uppercase tracking-[0.06em] font-semibold text-[#6E6E73] dark:text-[#8E8E98] tabular-nums">
                           Connected Apps ({customServers.length}/{status.maxCustomServersPerUser})
                         </p>
                         {status.allowCustomUserServers && !showAddForm && (
@@ -694,14 +700,14 @@ export function McpToolsPopover({
 
             {/* Visual Popular Connectors Footer Directory Link */}
             {onBrowseAll && (
-              <div className="p-2.5 border-t border-black/[0.06] dark:border-white/[0.08] shrink-0 bg-white dark:bg-[#242427]">
+              <div className="p-2 border-t border-black/[0.06] dark:border-white/[0.07] shrink-0 bg-white/70 dark:bg-white/[0.02]">
                 <button
                   type="button"
                   onClick={() => {
                     setOpen(false);
                     onBrowseAll();
                   }}
-                  className="w-full px-3 py-2.5 rounded-[14px] bg-[#F5F5F7] hover:bg-[#ECECF0] dark:bg-[#2D2D31] dark:hover:bg-[#35353A] transition-colors flex items-center justify-between gap-2.5 text-left"
+                  className="w-full px-2.5 py-2 rounded-xl border border-[#2563EB]/20 bg-gradient-to-r from-[#2563EB]/[0.07] to-indigo-500/[0.07] hover:from-[#2563EB]/[0.14] hover:to-indigo-500/[0.14] dark:from-[#2563EB]/[0.14] dark:to-indigo-500/[0.12] dark:hover:from-[#2563EB]/[0.22] dark:hover:to-indigo-500/[0.2] transition-all flex items-center justify-between gap-2 text-left"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div className="flex items-center -space-x-1.5 shrink-0">

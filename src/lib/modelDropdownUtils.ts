@@ -5,6 +5,7 @@ export interface ModelDropdownOptionMeta {
   title: string;
   subtitle: string;
   creditLabel: string;
+  speedCostBadge: string;
   requiresUpgrade: boolean;
 }
 
@@ -67,11 +68,41 @@ export function buildModelOptionMeta(
     ? model.description.trim()
     : model.providerName?.trim() || 'AI assistant model';
 
+  const caps = model.capabilities || [];
+  const lowerName = `${model.displayName} ${model.modelKey}`.toLowerCase();
+  let speedCostBadge = '⚡ Fast';
+  if (caps.includes('video') && !caps.includes('chat')) {
+    speedCostBadge = '🎬 Video';
+  } else if (caps.includes('image') && !caps.includes('chat')) {
+    speedCostBadge = '🎨 Image';
+  } else if (
+    lowerName.includes('opus') ||
+    lowerName.includes('astra') ||
+    lowerName.includes('mythos') ||
+    lowerName.includes('fable') ||
+    lowerName.includes('carbon') ||
+    model.minPlanTier >= 3
+  ) {
+    speedCostBadge = '✨ Flagship';
+  } else if (
+    lowerName.includes('sonnet') ||
+    lowerName.includes('sol') ||
+    lowerName.includes('neon') ||
+    lowerName.includes('o3')
+  ) {
+    speedCostBadge = '💻 Coding & Pro';
+  } else if (lowerName.includes('flash') || lowerName.includes('luna') || lowerName.includes('haiku') || model.minPlanTier === 0) {
+    speedCostBadge = '⚡ Ultra Fast · Low Cost';
+  } else if (caps.includes('reasoning')) {
+    speedCostBadge = '🧠 Reasoning';
+  }
+
   return {
     id: model.id,
     title: model.displayName.trim(),
     subtitle,
     creditLabel,
+    speedCostBadge,
     requiresUpgrade,
   };
 }

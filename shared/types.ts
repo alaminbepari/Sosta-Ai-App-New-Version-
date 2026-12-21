@@ -3,6 +3,8 @@ import type { PlanQuotaLimits, UserQuotaStatus } from './quotaPolicy';
 
 export type { PlanQuotaLimits, UserQuotaStatus };
 
+import type { AppColorThemeId } from './appThemes';
+
 export type UserRole = 'user' | 'admin';
 export type UserStatus = 'active' | 'suspended';
 export type WorkspaceMode = 'chat' | 'writing' | 'coding' | 'file';
@@ -29,6 +31,11 @@ export interface UserProfile {
   role: UserRole;
   status: UserStatus;
   creditsBalance: number;
+  topupCredits?: number;
+  dailyCreditsUsed?: number;
+  dailyCreditLimit?: number;
+  weeklyCreditsUsed?: number;
+  weeklyCreditLimit?: number;
   planId: string;
   planName: string;
   planSlug: string;
@@ -276,6 +283,16 @@ export interface PaymentRecord {
   createdAt: string;
 }
 
+export interface CreditPackRecord {
+  id: string;
+  name: string;
+  credits: number;
+  priceUsd: number;
+  badge?: string;
+  description?: string;
+  isActive: boolean;
+}
+
 export interface PromoCampaignConfig {
   enabled: boolean;
   title: string;
@@ -299,6 +316,7 @@ export interface RuntimeConfigMap {
   fileUploadEnabled: boolean;
   defaultNewUserModelId: string;
   backgroundModelId?: string;
+  appColorTheme?: AppColorThemeId;
   voiceServerAvailable?: boolean;
   openrouterProfitMarginPercent?: number;
   providerFamilyVisibility?: Record<string, boolean>;
@@ -314,6 +332,8 @@ export interface RuntimeConfigMap {
     }
   >;
   promoCampaign?: PromoCampaignConfig;
+  creditPacks?: CreditPackRecord[];
+  yearlyDiscountBadgePercent?: number;
 }
 
 export interface SystemSettingsMap extends RuntimeConfigMap {

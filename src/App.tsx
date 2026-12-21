@@ -8,6 +8,7 @@ import { onAuthStateChanged, onIdTokenChanged, signOut } from 'firebase/auth';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { AlertCircle, RefreshCw, Wrench, X } from 'lucide-react';
 import type { RuntimeConfigMap, UserProfile } from '../shared/types';
+import { DEFAULT_APP_COLOR_THEME, normalizeAppColorTheme } from '../shared/appThemes';
 import {
   GUEST_FREE_CHAT_LIMIT,
   isAdminPortalPath,
@@ -124,7 +125,29 @@ export default function App() {
     videoStudioEnabled: true,
     fileUploadEnabled: true,
     defaultNewUserModelId: 'mdl-or-gpt6-luna',
+    appColorTheme: DEFAULT_APP_COLOR_THEME,
   });
+
+  useEffect(() => {
+    let initialTheme = DEFAULT_APP_COLOR_THEME;
+    try {
+      const cached = window.localStorage.getItem('sosta_app_color_theme');
+      if (cached) initialTheme = normalizeAppColorTheme(cached);
+    } catch {
+      // Ignore storage restrictions
+    }
+    document.documentElement.dataset.colorTheme = initialTheme;
+  }, []);
+
+  useEffect(() => {
+    const activeColorTheme = normalizeAppColorTheme(runtimeConfig.appColorTheme);
+    document.documentElement.dataset.colorTheme = activeColorTheme;
+    try {
+      window.localStorage.setItem('sosta_app_color_theme', activeColorTheme);
+    } catch {
+      // Ignore storage restrictions
+    }
+  }, [runtimeConfig.appColorTheme]);
 
   const themeRef = useRef(theme);
   useEffect(() => {

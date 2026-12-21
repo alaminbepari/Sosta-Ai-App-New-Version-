@@ -291,6 +291,14 @@ export async function exportMotionVideoToFile(
   const fps = Math.max(12, Math.min(60, options.fps || 60));
   const duration = Math.max(2, options.durationInSeconds);
 
+  // Ensure web fonts (Bangla + Display) are ready before rasterizing frames
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await Promise.race([
+      document.fonts.ready.catch(() => {}),
+      new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+    ]);
+  }
+
   const canvas = document.createElement('canvas');
   canvas.width = options.width;
   canvas.height = options.height;
@@ -331,7 +339,7 @@ export async function exportMotionVideoToFile(
   }
   const combinedStream = new MediaStream(tracks);
 
-  const recorder = createSafeMediaRecorder(combinedStream, mimeType, 8_000_000);
+  const recorder = createSafeMediaRecorder(combinedStream, mimeType, 12_000_000);
 
   const chunks: Blob[] = [];
   recorder.ondataavailable = (e) => {

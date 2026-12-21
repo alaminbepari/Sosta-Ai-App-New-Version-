@@ -18,13 +18,14 @@ import {
 
 initDatabase();
 
-test('initDatabase is idempotent and seeds Groq provider safely for DB merges', () => {
+test('initDatabase is idempotent and keeps OpenRouter provider active', () => {
   initDatabase();
-  const groqProvider = db
-    .prepare("SELECT id, slug, env_key_name FROM ai_providers WHERE slug = 'groq'")
-    .get() as { id: string; slug: string; env_key_name: string } | undefined;
-  assert.ok(groqProvider);
-  assert.equal(groqProvider.env_key_name, 'GROQ_API_KEY');
+  const openrouterProvider = db
+    .prepare("SELECT id, slug, env_key_name, is_active FROM ai_providers WHERE slug = 'openrouter'")
+    .get() as { id: string; slug: string; env_key_name: string; is_active: number } | undefined;
+  assert.ok(openrouterProvider);
+  assert.equal(openrouterProvider.env_key_name, 'OPENROUTER_API_KEY');
+  assert.equal(openrouterProvider.is_active, 1);
 });
 
 test('User custom instructions, persistent memories, and Project RAG work end-to-end', () => {

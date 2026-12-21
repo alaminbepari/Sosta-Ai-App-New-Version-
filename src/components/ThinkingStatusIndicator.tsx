@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Code2, FileSearch, PenLine, Search, Sparkles, Wrench } from 'lucide-react';
+import { Code2, FileSearch, PenLine, Search, Sparkles } from 'lucide-react';
 import type { WorkspaceMode } from '../../shared/types';
 import {
   getThinkingStageAtStep,
@@ -21,12 +21,12 @@ interface ThinkingStatusIndicatorProps {
 const STAGE_INTERVAL_MS = 2200;
 
 function renderStageIcon(icon: ThinkingStage['icon']) {
-  const cls = 'w-3.5 h-3.5 shrink-0 text-[#5C5C5C] dark:text-[#A1A1AA]';
+  const cls = 'w-3.5 h-3.5 shrink-0 text-amber-500';
   switch (icon) {
     case 'searching':
       return <Search className={cls} aria-hidden="true" />;
     case 'working':
-      return <Wrench className={cls} aria-hidden="true" />;
+      return <Sparkles className={`${cls} animate-pulse`} aria-hidden="true" />;
     case 'reading':
       return <FileSearch className={cls} aria-hidden="true" />;
     case 'coding':
@@ -34,7 +34,7 @@ function renderStageIcon(icon: ThinkingStage['icon']) {
     case 'writing':
       return <PenLine className={cls} aria-hidden="true" />;
     default:
-      return <Sparkles className={cls} aria-hidden="true" />;
+      return <Sparkles className={`${cls} animate-pulse`} aria-hidden="true" />;
   }
 }
 
@@ -97,7 +97,7 @@ export const ThinkingStatusIndicator = memo(function ThinkingStatusIndicator({
       className="py-1.5 flex items-center gap-2.5 select-none"
     >
       <span
-        className="relative inline-flex items-center justify-center w-6 h-6 rounded-full bg-[#F3F4F6] dark:bg-[#2C2C2E] border border-black/[0.05] dark:border-white/[0.08] shrink-0"
+        className="relative inline-flex items-center justify-center w-6 h-6 rounded-full bg-amber-500/10 border border-amber-500/30 shrink-0"
         aria-hidden="true"
       >
         <span className="zelora-spinner-ring absolute inset-0 rounded-full" />

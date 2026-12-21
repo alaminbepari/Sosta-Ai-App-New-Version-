@@ -8,6 +8,7 @@ import {
 } from './claudeMotionArtifactService';
 import { synthesizeMotionTtsClip } from './motionVideoService';
 import { scheduleBackgroundAdminCloudSync } from './cloudPersistence';
+import { deductCreditsAtomic, getUserCreditQuotaSnapshot } from './creditService';
 
 export type MotionJobStatus =
   | 'queued'
@@ -173,13 +174,38 @@ function logAutonomousUsage(params: {
   latencyMs: number;
 }) {
   try {
+    const totalTokens = Math.max(0, params.inputTokens + params.outputTokens);
+    const creditsToCharge =
+      totalTokens > 0
+        ? Math.max(5000, Math.min(45000, Math.round(params.inputTokens * 1.5 + params.outputTokens * 6)))
+        : 0;
+    const snap = getUserCreditQuotaSnapshot(params.userId);
+    const preferTopup = Boolean(
+      snap && (snap.dailyCreditsUsed >= snap.dailyCreditLimit || snap.weeklyCreditsUsed >= snap.weeklyCreditLimit)
+    );
+    const idempKey = 'motion-job-' + crypto.randomUUID();
+    let actualCreditsUsed = 0;
+    if (creditsToCharge > 0) {
+      const deductRes = deductCreditsAtomic({
+        userId: params.userId,
+        amount: creditsToCharge,
+        description: `Autonomous Motion Video (${params.modelId})`,
+        idempotencyKey: idempKey,
+        preferTopup,
+      });
+      if (deductRes.ok) {
+        actualCreditsUsed = creditsToCharge;
+      }
+    }
+    const estimatedUsd = Number((actualCreditsUsed / 500_000).toFixed(6));
+
     db.prepare(`
       INSERT OR IGNORE INTO usage_logs (
         id, user_id, conversation_id, model_id, provider_slug, mode,
         input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
         status, error_message, idempotency_key,
         quota_weight, is_trio, created_at
-      ) VALUES (?, ?, NULL, ?, ?, 'motion-video', ?, ?, 0, 0, ?, 'success', NULL, ?, 1, 0, ?)
+      ) VALUES (?, ?, NULL, ?, ?, 'motion-video', ?, ?, ?, ?, ?, 'success', NULL, ?, 1, 0, ?)
     `).run(
       'usg-' + crypto.randomUUID(),
       params.userId,
@@ -187,8 +213,10 @@ function logAutonomousUsage(params: {
       params.providerSlug,
       params.inputTokens,
       params.outputTokens,
+      actualCreditsUsed,
+      estimatedUsd,
       params.latencyMs,
-      'motion-job-' + crypto.randomUUID(),
+      idempKey,
       new Date().toISOString()
     );
     scheduleBackgroundAdminCloudSync(2500);

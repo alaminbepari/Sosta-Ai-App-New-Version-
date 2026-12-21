@@ -64,6 +64,7 @@ import type {
 import {
   GUEST_FREE_CHAT_LIMIT,
   calculatePlanEffectivePricing,
+  formatCompactTokenCount,
   formatUsdPrice,
   isChatCapableModel,
   isGuestEligibleModel,
@@ -75,8 +76,6 @@ import {
   calculateManualBdtAmount,
 } from '../../shared/manualPaymentLogic';
 import {
-  getPlanTotalDailyChat,
-  getPlanTotalWeeklyChat,
   parsePlanQuotaLimits,
   type UserQuotaStatus,
 } from '../../shared/quotaPolicy';
@@ -435,7 +434,31 @@ export function UserWorkspace({
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const [libraryFilter, setLibraryFilter] = useState<'all' | 'saved'>('all');
+
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const handleOutside = (event: MouseEvent | TouchEvent) => {
+      const target = event.target as Node | null;
+      if (accountMenuRef.current && target && !accountMenuRef.current.contains(target)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    const handleKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setAccountMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [accountMenuOpen]);
   const workspaceRootRef = useRef<HTMLDivElement | null>(null);
   const serverConversationsRef = useRef<Conversation[]>([]);
   const cloudConversationsRef = useRef<Conversation[]>([]);
@@ -1391,6 +1414,19 @@ export function UserWorkspace({
         )}
       </AnimatePresence>
 
+      {/* Sticky New Chat Action */}
+      <div className="shrink-0 px-2.5 pt-0.5 pb-1 bg-white lg:bg-[#F9F9F9] dark:bg-[#171717]">
+        {sidebarNavButton(
+          'new-chat',
+          'New Chat',
+          SquarePen,
+          () => handleNewChat('chat'),
+          false,
+          false,
+          scope
+        )}
+      </div>
+
       {/* Scrollable Navigation + Projects + Pinned + Chats */}
       <div
         data-testid="sidebar-scroll-container"
@@ -1763,7 +1799,9 @@ export function UserWorkspace({
                             ) : (
                               <Clapperboard className="w-4 h-4 text-[#F59E0B] shrink-0" />
                             )}
-                            <span className="truncate flex-1">{ms.title}</span>
+                            <span className="truncate flex-1">
+                              {ms.title.replace(/^(?:🎬|🎥|🎞️|\uFE0F|\s)+/g, '').trim() || ms.title}
+                            </span>
                           </button>
                           <div
                             className={`flex items-center gap-0.5 shrink-0 transition-opacity ${
@@ -1812,7 +1850,7 @@ export function UserWorkspace({
 
       {/* Bottom Sticky Footer Bar: compact Royal-Blue Chat Pill & Circular Avatar without occluding scroll items */}
       <div className="relative shrink-0 px-4 pt-2.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] border-t border-[#EBEBEB]/80 dark:border-[#242424] bg-white lg:bg-[#F9F9F9] dark:bg-[#171717]">
-        <div className="relative flex items-center justify-between gap-2.5">
+        <div ref={accountMenuRef} className="relative flex items-center justify-between gap-2.5">
           {/* Upward Account Popover Menu */}
           <AnimatePresence>
             {accountMenuOpen && (
@@ -2616,7 +2654,9 @@ export function UserWorkspace({
                               : 'text-[#6B6B6B] dark:text-[#A1A1AA]'
                           }`}
                         >
-                          Yearly (2 Mo Free)
+                          {(runtimeConfig?.yearlyDiscountBadgePercent ?? 20) > 0
+                            ? `Yearly (${runtimeConfig?.yearlyDiscountBadgePercent ?? 20}% Off)`
+                            : 'Yearly'}
                         </button>
                       </div>
                     </div>
@@ -2747,12 +2787,25 @@ export function UserWorkspace({
                                   plan.slug,
                                   plan.tierLevel
                                 );
+                                const isNoDailyWeeklyCard =
+                                  plan.tierLevel <= 2 ||
+                                  plan.slug === 'free' ||
+                                  plan.slug === 'starter' ||
+                                  plan.slug === 'pro';
+                                const dailyCreditCap = isNoDailyWeeklyCard
+                                  ? 0
+                                  : Math.max(5_000, Math.round(plan.monthlyCredits / 20));
+                                const weeklyCreditCap = isNoDailyWeeklyCard
+                                  ? 0
+                                  : Math.max(25_000, Math.round(plan.monthlyCredits / 4));
+                                const hasVideo = q.monthlyVideos > 0 || plan.tierLevel >= 2;
                                 return (
                                   <p className="mt-2.5 text-xs font-mono tabular-nums text-[#5C5C5C] dark:text-[#B4B4B4]">
-                                    {getPlanTotalDailyChat(q).toLocaleString()} chats/day ·{' '}
-                                    {getPlanTotalWeeklyChat(q).toLocaleString()}/wk reset ·{' '}
-                                    {q.monthlyImages.toLocaleString()} images/mo
-                                    {q.monthlyVideos > 0 ? ` · ${q.monthlyVideos.toLocaleString()} videos/mo` : ''}
+                                    {isNoDailyWeeklyCard
+                                      ? 'No daily/weekly limit'
+                                      : `${formatCompactTokenCount(dailyCreditCap)}/day · ${formatCompactTokenCount(weeklyCreditCap)}/wk`}{' '}
+                                    · {formatCompactTokenCount(plan.monthlyCredits)}/mo credits ·{' '}
+                                    {hasVideo ? 'Chat, Code, Image & Video' : 'Chat, Code & Image'}
                                   </p>
                                 );
                               })()}

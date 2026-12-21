@@ -175,7 +175,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
     : MARKDOWN_COMPONENTS;
 
   return (
-    <div className="zelora-prose w-full max-w-full min-w-0 overflow-x-hidden text-[14.5px] sm:text-[15px] text-slate-800 dark:text-slate-200 break-words [overflow-wrap:anywhere]">
+    <div className="zelora-prose w-full max-w-full min-w-0 overflow-x-hidden text-[16px] leading-[1.7] text-slate-800 dark:text-slate-200 break-words [overflow-wrap:anywhere]">
       <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
         {content}
       </ReactMarkdown>

@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type {
   BillingCycle,
+  CreditPackRecord,
   ManualPaymentConfig,
   ManualPaymentMethod,
   PromoCampaignConfig,
@@ -40,7 +41,9 @@ import { BkashBrandIcon, NagadBrandIcon } from './PaymentBrandIcons';
 interface ManualPaymentModalProps {
   open: boolean;
   plan: SubscriptionPlanRecord | null;
+  creditPack?: CreditPackRecord | null;
   billingCycle: BillingCycle;
+  yearlyDiscountBadgePercent?: number;
   config: ManualPaymentConfig | null;
   promoCampaign?: PromoCampaignConfig | null;
   initialMethod?: ManualPaymentMethod;
@@ -51,7 +54,9 @@ interface ManualPaymentModalProps {
 export function ManualPaymentModal({
   open,
   plan,
+  creditPack = null,
   billingCycle,
+  yearlyDiscountBadgePercent = 20,
   config,
   promoCampaign = null,
   initialMethod = 'bkash',
@@ -120,21 +125,27 @@ export function ManualPaymentModal({
   if (typeof document === 'undefined') return null;
 
   const pricing = plan ? calculatePlanEffectivePricing(plan, promoCampaign) : null;
-  const originalUsd = pricing
-    ? billingCycle === 'yearly'
-      ? pricing.yearlyOriginalUsd
-      : pricing.monthlyOriginalUsd
-    : 0;
-  const amountUsd = pricing
-    ? billingCycle === 'yearly'
-      ? pricing.yearlyEffectiveUsd
-      : pricing.monthlyEffectiveUsd
-    : 0;
-  const appliedDiscountPercent = pricing
-    ? billingCycle === 'yearly'
-      ? pricing.yearlyDiscountPercent
-      : pricing.monthlyDiscountPercent
-    : 0;
+  const originalUsd = creditPack
+    ? creditPack.priceUsd
+    : pricing
+      ? billingCycle === 'yearly'
+        ? pricing.yearlyOriginalUsd
+        : pricing.monthlyOriginalUsd
+      : 0;
+  const amountUsd = creditPack
+    ? creditPack.priceUsd
+    : pricing
+      ? billingCycle === 'yearly'
+        ? pricing.yearlyEffectiveUsd
+        : pricing.monthlyEffectiveUsd
+      : 0;
+  const appliedDiscountPercent = creditPack
+    ? 0
+    : pricing
+      ? billingCycle === 'yearly'
+        ? pricing.yearlyDiscountPercent
+        : pricing.monthlyDiscountPercent
+      : 0;
   const bdtRate = config?.bdtRate ?? 120;
   const originalBdtAmount = originalUsd > 0 ? calculateManualBdtAmount(originalUsd, bdtRate) : 0;
   const bdtAmount = calculateManualBdtAmount(amountUsd, bdtRate);
@@ -168,7 +179,7 @@ export function ManualPaymentModal({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!plan || submitting) return;
+    if ((!plan && !creditPack) || submitting) return;
     setError(null);
 
     if (!methodReady) {
@@ -191,7 +202,8 @@ export function ManualPaymentModal({
     setSubmitting(true);
     try {
       const res = await api.submitManualPayment({
-        planId: plan.id,
+        planId: plan?.id || creditPack?.id || 'plan-free',
+        ...(creditPack ? { creditPackId: creditPack.id } : {}),
         billingCycle,
         method: manualMethod,
         senderNumber: senderCheck.normalized,
@@ -205,7 +217,7 @@ export function ManualPaymentModal({
         bdtAmount,
         trxId: trxCheck.normalized,
         senderNumber: senderCheck.normalized,
-        planName: plan.name,
+        planName: creditPack ? creditPack.name : plan?.name || 'Plan',
       });
       setSenderNumber('');
       setTrxId('');
@@ -220,7 +232,7 @@ export function ManualPaymentModal({
 
   return createPortal(
     <AnimatePresence>
-      {open && plan && (
+      {open && (plan || creditPack) && (
         <motion.div
           key="manual-payment-backdrop"
           variants={modalBackdropVariants}
@@ -273,7 +285,15 @@ export function ManualPaymentModal({
                     <Lock className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                    {plan.name} · {billingCycle === 'yearly' ? 'Annual Plan (2 Mo Free)' : 'Monthly Plan'}
+                    {creditPack
+                      ? `${creditPack.name} · +${creditPack.credits.toLocaleString()} Credits (Never Expires)`
+                      : `${plan?.name} · ${
+                          billingCycle === 'yearly'
+                            ? yearlyDiscountBadgePercent > 0
+                              ? `Annual Plan (${yearlyDiscountBadgePercent}% Off)`
+                              : 'Annual Plan'
+                            : 'Monthly Plan'
+                        }`}
                   </p>
                 </div>
               </div>
@@ -370,7 +390,7 @@ export function ManualPaymentModal({
                         Order Summary
                       </p>
                       <p className="mt-0.5 font-display text-base font-bold text-slate-950 dark:text-white">
-                        {plan.name}{' '}
+                        {creditPack ? creditPack.name : plan?.name}{' '}
                         <span className="text-xs font-normal text-slate-500 dark:text-slate-400">
                           · {billingCycle === 'yearly' ? '12 Months' : '30 Days'}
                         </span>

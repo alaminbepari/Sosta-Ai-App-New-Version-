@@ -16,18 +16,60 @@ export function activateVerifiedSubscriptionPayment(paymentId: string): boolean 
           billing_cycle: BillingCycle;
           gateway: PaymentGateway;
           gateway_session_id: string | null;
+          metadata_json?: string | null;
           status: string;
         }
       | undefined;
 
     if (!payment || payment.status === 'verified') return false;
 
+    let meta: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(payment.metadata_json || '{}');
+      if (parsed && typeof parsed === 'object') meta = parsed as Record<string, unknown>;
+    } catch {
+      meta = {};
+    }
+
+    const nowIso = new Date().toISOString();
+
+    // One-time Credit Pack top-up: add to topup_credits (never expires, no daily limit)
+    if (meta.purchaseType === 'credit_pack' && Number(meta.creditPackCredits) > 0) {
+      const packCredits = Math.round(Number(meta.creditPackCredits));
+      const packName = typeof meta.creditPackName === 'string' ? meta.creditPackName : 'Credit Pack';
+      db.prepare('UPDATE payments SET status = ?, updated_at = ? WHERE id = ?').run(
+        'verified',
+        nowIso,
+        payment.id
+      );
+      db.prepare(
+        'UPDATE users SET topup_credits = COALESCE(topup_credits, 0) + ?, updated_at = ? WHERE id = ?'
+      ).run(packCredits, nowIso, payment.user_id);
+
+      const userAfter = db
+        .prepare('SELECT credits_balance, COALESCE(topup_credits, 0) as topup_credits FROM users WHERE id = ?')
+        .get(payment.user_id) as { credits_balance: number; topup_credits: number } | undefined;
+
+      db.prepare(`
+        INSERT INTO credit_transactions (id, user_id, amount, balance_after, type, description, idempotency_key, created_at)
+        VALUES (?, ?, ?, ?, 'plan_upgrade', ?, ?, ?)
+      `).run(
+        'ctx-' + crypto.randomUUID(),
+        payment.user_id,
+        packCredits,
+        (userAfter?.credits_balance ?? 0) + (userAfter?.topup_credits ?? 0),
+        `Top-up: ${packName} (+${packCredits.toLocaleString()} credits via ${payment.gateway}, No Daily Limit)`,
+        `credit-pack:${payment.id}`,
+        nowIso
+      );
+      return true;
+    }
+
     const plan = db
       .prepare('SELECT id, name, monthly_credits FROM subscription_plans WHERE id = ?')
       .get(payment.plan_id) as { id: string; name: string; monthly_credits: number } | undefined;
     if (!plan) return false;
 
-    const nowIso = new Date().toISOString();
     const nextRenewal = getNextCycleDate(payment.billing_cycle);
 
     db.prepare('UPDATE payments SET status = ?, updated_at = ? WHERE id = ?').run(

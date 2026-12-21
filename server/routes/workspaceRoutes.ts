@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import express, { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
+import { deductCreditsAtomic, getUserCreditQuotaSnapshot } from '../creditService';
 import {
   DEFAULT_OPENROUTER_PROFIT_MARGIN_PERCENT,
   GUEST_FREE_CHAT_LIMIT,
@@ -74,7 +75,9 @@ import {
   db,
   formatActiveSkillsSystemBlock,
   getFileStudioConfig,
+  getCreditPacks,
   getManualPaymentConfig,
+  getYearlyDiscountBadgePercent,
   getMcpGlobalConfig,
   getMotionVideoConfig,
   getPromoCampaignConfig,
@@ -4236,6 +4239,8 @@ workspaceRouter.get('/billing', requireAuth, (req, res) => {
   res.json({
     user,
     plans: planRows.map(mapPlanRow),
+    creditPacks: getCreditPacks().filter((p) => p.isActive),
+    yearlyDiscountBadgePercent: getYearlyDiscountBadgePercent(),
     manualPayment: getManualPaymentConfig(),
     promoCampaign: getPromoCampaignConfig(),
     subscription: activeSub
@@ -4253,25 +4258,30 @@ workspaceRouter.get('/billing', requireAuth, (req, res) => {
           createdAt: String(activeSub.created_at),
         }
       : null,
-    payments: paymentRows.map((p) => ({
-      id: String(p.id),
-      userId: String(p.user_id),
-      planId: String(p.plan_id),
-      planName: String(p.plan_name ?? p.plan_id),
-      billingCycle: String(p.billing_cycle),
-      amountUsd: Number(p.amount_usd),
-      currency: String(p.currency),
-      gateway: String(p.gateway),
-      gatewaySessionId: p.gateway_session_id ? String(p.gateway_session_id) : null,
-      status: String(p.status),
-      manualMeta: parseManualPaymentMetadata(p.metadata_json),
-      createdAt: String(p.created_at),
-    })),
+    payments: paymentRows.map((p) => {
+      const meta = parseManualPaymentMetadata(p.metadata_json) as Record<string, unknown> | null;
+      const packName = typeof meta?.creditPackName === 'string' ? meta.creditPackName : null;
+      return {
+        id: String(p.id),
+        userId: String(p.user_id),
+        planId: String(p.plan_id),
+        planName: packName || String(p.plan_name ?? p.plan_id),
+        billingCycle: String(p.billing_cycle),
+        amountUsd: Number(p.amount_usd),
+        currency: String(p.currency),
+        gateway: String(p.gateway),
+        gatewaySessionId: p.gateway_session_id ? String(p.gateway_session_id) : null,
+        status: String(p.status),
+        manualMeta: meta,
+        createdAt: String(p.created_at),
+      };
+    }),
   });
 });
 
 const manualPaymentSubmitSchema = z.object({
   planId: z.string().min(1).max(80),
+  creditPackId: z.string().min(1).max(80).optional(),
   billingCycle: z.enum(['monthly', 'yearly']),
   method: z.enum(['bkash', 'nagad']),
   senderNumber: z.string().min(1).max(30),
@@ -4302,7 +4312,7 @@ workspaceRouter.post(
       return;
     }
 
-    const { planId, billingCycle, method } = parsed.data;
+    const { planId, creditPackId, billingCycle, method } = parsed.data;
     const methodLabel = method === 'bkash' ? 'bKash' : 'Nagad';
     if (!isManualMethodReady(cfg, method)) {
       res.status(503).json({
@@ -4323,21 +4333,42 @@ workspaceRouter.post(
       return;
     }
 
-    const planRow = db
-      .prepare('SELECT * FROM subscription_plans WHERE id = ? AND is_active = 1')
-      .get(planId) as Record<string, unknown> | undefined;
+    const selectedPack = creditPackId
+      ? getCreditPacks().find((pk) => pk.id === creditPackId && pk.isActive)
+      : undefined;
+    if (creditPackId && !selectedPack) {
+      res.status(404).json({ error: 'Selected credit pack not found or inactive.' });
+      return;
+    }
+
+    const planRow = selectedPack
+      ? (db
+          .prepare('SELECT * FROM subscription_plans WHERE id = ? OR slug = ? LIMIT 1')
+          .get(req.authUser!.plan_id, 'free') as Record<string, unknown> | undefined)
+      : (db
+          .prepare('SELECT * FROM subscription_plans WHERE id = ? AND is_active = 1')
+          .get(planId) as Record<string, unknown> | undefined);
     if (!planRow) {
       res.status(404).json({ error: 'Selected plan not found or inactive.' });
       return;
     }
     const plan = mapPlanRow(planRow);
     const pricing = calculatePlanEffectivePricing(plan, getPromoCampaignConfig());
-    const amountUsd =
-      billingCycle === 'yearly' ? pricing.yearlyEffectiveUsd : pricing.monthlyEffectiveUsd;
-    const originalAmountUsd =
-      billingCycle === 'yearly' ? pricing.yearlyOriginalUsd : pricing.monthlyOriginalUsd;
-    const discountPercent =
-      billingCycle === 'yearly' ? pricing.yearlyDiscountPercent : pricing.monthlyDiscountPercent;
+    const amountUsd = selectedPack
+      ? selectedPack.priceUsd
+      : billingCycle === 'yearly'
+        ? pricing.yearlyEffectiveUsd
+        : pricing.monthlyEffectiveUsd;
+    const originalAmountUsd = selectedPack
+      ? selectedPack.priceUsd
+      : billingCycle === 'yearly'
+        ? pricing.yearlyOriginalUsd
+        : pricing.monthlyOriginalUsd;
+    const discountPercent = selectedPack
+      ? 0
+      : billingCycle === 'yearly'
+        ? pricing.yearlyDiscountPercent
+        : pricing.monthlyDiscountPercent;
     if (amountUsd <= 0) {
       res.status(400).json({ error: 'Free plans do not require manual payment.' });
       return;
@@ -4394,6 +4425,14 @@ workspaceRouter.post(
             ...(pricing.campaignTitle ? { promoTitle: pricing.campaignTitle } : {}),
           }
         : {}),
+      ...(selectedPack
+        ? {
+            purchaseType: 'credit_pack',
+            creditPackId: selectedPack.id,
+            creditPackName: selectedPack.name,
+            creditPackCredits: selectedPack.credits,
+          }
+        : {}),
       ...(cleanNote ? { note: cleanNote } : {}),
     };
 
@@ -4414,14 +4453,15 @@ workspaceRouter.post(
       nowIso
     );
 
+    const itemDisplayName = selectedPack ? selectedPack.name : plan.name;
     res.status(201).json({
       ok: true,
-      message: `${methodLabel} payment (TrxID: ${trxCheck.normalized}, ৳${bdtAmount.toLocaleString()}) submitted for admin verification. Your ${plan.name} plan will activate once approved.`,
+      message: `${methodLabel} payment (TrxID: ${trxCheck.normalized}, ৳${bdtAmount.toLocaleString()}) submitted for admin verification. ${selectedPack ? `${selectedPack.credits.toLocaleString()} credits will be added` : `Your ${plan.name} plan will activate`} once approved.`,
       payment: {
         id: paymentId,
         userId,
         planId: plan.id,
-        planName: plan.name,
+        planName: itemDisplayName,
         billingCycle,
         amountUsd,
         currency: 'BDT',
@@ -6268,13 +6308,38 @@ function logMotionStudioUsage(params: {
   status: 'success' | 'fallback';
 }) {
   try {
+    const totalTokens = Math.max(0, params.inputTokens + params.outputTokens);
+    const creditsToCharge =
+      params.status === 'success' && totalTokens > 0
+        ? Math.max(5000, Math.min(45000, Math.round(params.inputTokens * 1.5 + params.outputTokens * 6)))
+        : 0;
+    const snap = getUserCreditQuotaSnapshot(params.userId);
+    const preferTopup = Boolean(
+      snap && (snap.dailyCreditsUsed >= snap.dailyCreditLimit || snap.weeklyCreditsUsed >= snap.weeklyCreditLimit)
+    );
+    const idempKey = 'motion-' + crypto.randomUUID();
+    let actualCreditsUsed = 0;
+    if (creditsToCharge > 0) {
+      const deductRes = deductCreditsAtomic({
+        userId: params.userId,
+        amount: creditsToCharge,
+        description: `AI Motion Studio (${params.modelId})`,
+        idempotencyKey: idempKey,
+        preferTopup,
+      });
+      if (deductRes.ok) {
+        actualCreditsUsed = creditsToCharge;
+      }
+    }
+    const estimatedUsd = Number((actualCreditsUsed / 500_000).toFixed(6));
+
     db.prepare(`
       INSERT OR IGNORE INTO usage_logs (
         id, user_id, conversation_id, model_id, provider_slug, mode,
         input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
         status, error_message, idempotency_key,
         quota_weight, is_trio, created_at
-      ) VALUES (?, ?, NULL, ?, ?, 'motion-video', ?, ?, 0, 0, ?, ?, NULL, ?, 1, 0, ?)
+      ) VALUES (?, ?, NULL, ?, ?, 'motion-video', ?, ?, ?, ?, ?, ?, NULL, ?, 1, 0, ?)
     `).run(
       'usg-' + crypto.randomUUID(),
       params.userId,
@@ -6282,9 +6347,11 @@ function logMotionStudioUsage(params: {
       params.providerSlug,
       params.inputTokens,
       params.outputTokens,
+      actualCreditsUsed,
+      estimatedUsd,
       params.latencyMs,
-      params.status === 'success' ? 'success' : 'success',
-      'motion-' + crypto.randomUUID(),
+      'success',
+      idempKey,
       new Date().toISOString()
     );
     scheduleBackgroundAdminCloudSync(2500);
@@ -6467,6 +6534,14 @@ workspaceRouter.post('/motion-video/claude-director/plan', requireAuth, aiRateLi
 
 workspaceRouter.post('/motion-video/claude-artifact/generate', requireAuth, aiRateLimit, async (req, res) => {
   if (enforceMaintenanceGate(req, res)) return;
+  const videoQuotaCheck = checkUserQuotaBeforeAction({ userId: req.authUser!.id, action: 'video' });
+  if (!videoQuotaCheck.allowed) {
+    res.status(429).json({
+      code: videoQuotaCheck.code,
+      error: videoQuotaCheck.error || 'Daily credit limit reached. Purchase a Credit Pack to continue.',
+    });
+    return;
+  }
   const script = typeof req.body?.script === 'string' ? req.body.script.trim() : '';
   const durationInSeconds = Math.max(4, Math.min(600, Number(req.body?.durationInSeconds) || 10));
   const aspectRatio =
