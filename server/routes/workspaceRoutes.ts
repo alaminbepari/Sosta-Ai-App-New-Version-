@@ -283,23 +283,13 @@ function mapModelRow(
   const envKeyName = String(r.env_key_name);
   const capabilities = JSON.parse(String(r.capabilities_json || '["chat"]')) as string[];
   const modelKey = String(r.model_key);
-  const supportsFreeModelFallback =
-    providerSlug === 'openrouter' &&
-    isProviderEnvConfigured('FREEMODEL_API_KEY') &&
-    capabilities.includes('chat');
-  const supportsDirectGeminiFallback =
-    providerSlug === 'openrouter' &&
-    isProviderEnvConfigured('GEMINI_API_KEY') &&
-    (capabilities.includes('chat') || modelKey.toLowerCase().startsWith('google/gemini'));
   const model: AIModelRecord = {
     id: String(r.id),
     providerId: String(r.provider_id),
     providerSlug,
     providerName: String(r.provider_name),
     providerConfigured:
-      isProviderEnvConfigured(envKeyName) ||
-      supportsFreeModelFallback ||
-      supportsDirectGeminiFallback,
+      providerSlug === 'openrouter' && isProviderEnvConfigured(envKeyName),
     providerActive: Boolean(r.provider_active),
     modelKey,
     displayName: String(r.display_name),
@@ -361,10 +351,9 @@ workspaceRouter.get('/public/catalog', (_req, res) => {
     runtimeConfig: {
       ...publicRuntimeConfig,
       voiceServerAvailable:
-        (isProviderActiveBySlug('google') && isProviderEnvConfigured('GEMINI_API_KEY')) ||
         isProviderEnvConfigured('CARTESIA_API_KEY') ||
         isProviderEnvConfigured('ELEVENLABS_API_KEY') ||
-        isProviderEnvConfigured('OPENAI_API_KEY'),
+        isProviderEnvConfigured('OPENROUTER_API_KEY'),
     },
     bdtRate: getManualPaymentConfig().bdtRate,
   });
@@ -734,13 +723,7 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
   }
 
   const requestedModelId = parsed.data.modelId?.trim();
-  const hasOpenRouterKey = isProviderEnvConfigured('OPENROUTER_API_KEY');
-  const hasFreeModelKey = isProviderEnvConfigured('FREEMODEL_API_KEY');
-  const hasGeminiKey = isProviderEnvConfigured('GEMINI_API_KEY');
-  const fallbackModelId =
-    !hasOpenRouterKey && !hasFreeModelKey && hasGeminiKey
-      ? 'mdl-or-gemini-31-flash-lite'
-      : runtime.defaultNewUserModelId || 'mdl-or-gpt6-luna';
+  const fallbackModelId = runtime.defaultNewUserModelId || 'mdl-or-gpt6-luna';
 
   const loadModelForGuest = (id: string) =>
     db
@@ -3071,15 +3054,12 @@ workspaceRouter.post('/voice/transcribe', optionalAuth, voiceRateLimit, async (r
     return;
   }
 
-  const googleVoiceReady =
-    isProviderActiveBySlug('google') && Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
-  const openaiVoiceReady = Boolean(resolveProviderApiKey('OPENAI_API_KEY'));
   const openrouterVoiceReady =
     isProviderActiveBySlug('openrouter') && Boolean(resolveProviderApiKey('OPENROUTER_API_KEY'));
 
-  if (!googleVoiceReady && !openaiVoiceReady && !openrouterVoiceReady) {
+  if (!openrouterVoiceReady) {
     res.status(503).json({
-      error: 'Voice transcription is unavailable until an active voice provider is configured.',
+      error: 'Voice transcription requires OPENROUTER_API_KEY to be configured on the server.',
     });
     return;
   }
@@ -3087,36 +3067,12 @@ workspaceRouter.post('/voice/transcribe', optionalAuth, voiceRateLimit, async (r
   const normalizedMime = normalizeAudioMimeType(parsed.data.mimeType);
 
   try {
-    let result: { transcript: string };
-    if (googleVoiceReady) {
-      try {
-        result = await transcribeAudioWithGemini({
-          audioBase64: parsed.data.audioBase64,
-          mimeType: normalizedMime,
-        });
-      } catch (gemErr) {
-        if (openaiVoiceReady) {
-          result = await transcribeAudioWithOpenAI({
-            audioBase64: parsed.data.audioBase64,
-            mimeType: normalizedMime,
-          });
-        } else {
-          throw gemErr;
-        }
-      }
-    } else if (openaiVoiceReady) {
-      result = await transcribeAudioWithOpenAI({
-        audioBase64: parsed.data.audioBase64,
-        mimeType: normalizedMime,
-      });
-    } else {
-      result = await transcribeAudioViaOpenRouter({
-        audioBase64: parsed.data.audioBase64,
-        mimeType: normalizedMime,
-        prompt:
-          'Automatically detect the spoken language(s) and transcribe this audio verbatim in its exact original language without translating or adding commentary. Output only the spoken transcript. If there is only silence or background noise with no speech, output an empty string.',
-      });
-    }
+    const result = await transcribeAudioViaOpenRouter({
+      audioBase64: parsed.data.audioBase64,
+      mimeType: normalizedMime,
+      prompt:
+        'Automatically detect the spoken language(s) and transcribe this audio verbatim in its exact original language without translating or adding commentary. Output only the spoken transcript. If there is only silence or background noise with no speech, output an empty string.',
+    });
     if (!req.authUser) {
       incrementGuestChatCount(getGuestVoiceKeys(req));
     }

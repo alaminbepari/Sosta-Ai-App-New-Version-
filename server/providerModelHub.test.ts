@@ -8,13 +8,13 @@ import {
 } from './providerModelHub';
 import { classifyModelProviderFamily } from '../shared/providerFamilies';
 
-test('OFFICIAL_PROVIDER_PRESETS includes OpenRouter, FreeModel, Google Gemini, OpenAI, and Anthropic Claude', () => {
+test('OFFICIAL_PROVIDER_PRESETS keeps only OpenRouter as the active AI API provider', () => {
   const slugs = OFFICIAL_PROVIDER_PRESETS.map((p) => p.slug);
-  assert.deepEqual(slugs, ['openrouter', 'freemodel', 'google', 'openai', 'anthropic']);
+  assert.deepEqual(slugs, ['openrouter']);
 
-  const freemodel = OFFICIAL_PROVIDER_PRESETS.find((p) => p.slug === 'freemodel');
-  assert.equal(freemodel?.baseUrl, 'https://freemodel.in/v1');
-  assert.equal(freemodel?.envKeyName, 'FREEMODEL_API_KEY');
+  const openrouter = OFFICIAL_PROVIDER_PRESETS.find((p) => p.slug === 'openrouter');
+  assert.equal(openrouter?.baseUrl, 'https://openrouter.ai/api/v1');
+  assert.equal(openrouter?.envKeyName, 'OPENROUTER_API_KEY');
 });
 
 test('searchHubDiscoveredModels filters and ranks multi-route models accurately', () => {

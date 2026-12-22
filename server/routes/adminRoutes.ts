@@ -701,7 +701,7 @@ adminRouter.get('/users/:id/usage', (req, res) => {
 // 3. AI Providers (Environment-based server credentials only — no UI secret inputs)
 adminRouter.get('/providers', (_req, res) => {
   const rows = db
-    .prepare('SELECT * FROM ai_providers ORDER BY is_active DESC, name ASC')
+    .prepare("SELECT * FROM ai_providers WHERE slug = 'openrouter' ORDER BY is_active DESC, name ASC")
     .all() as Array<Record<string, unknown>>;
   const existingSlugs = new Set(rows.map((p) => String(p.slug).toLowerCase()));
   res.json({
@@ -771,6 +771,10 @@ adminRouter.post('/providers', async (req, res) => {
 
   if ('presetSlug' in parsed.data) {
     const presetSlug = parsed.data.presetSlug.trim().toLowerCase();
+    if (presetSlug !== 'openrouter') {
+      res.status(400).json({ error: 'Only the OpenRouter API provider is enabled in this app.' });
+      return;
+    }
     const preset = OFFICIAL_PROVIDER_PRESETS.find((p) => p.slug === presetSlug);
     if (!preset) {
       res.status(404).json({ error: `Unknown official provider preset "${presetSlug}".` });
@@ -785,12 +789,16 @@ adminRouter.post('/providers', async (req, res) => {
     rateLimitRpm = preset.defaultRateLimitRpm;
     runLiveTest = parsed.data.runLiveTest ?? true;
   } else {
+    slug = parsed.data.slug.trim().toLowerCase();
+    if (slug !== 'openrouter') {
+      res.status(400).json({ error: 'Only the OpenRouter API provider is enabled in this app.' });
+      return;
+    }
     const urlCheck = isAllowedProviderBaseUrl(parsed.data.baseUrl);
     if (!urlCheck.valid) {
       res.status(400).json({ error: urlCheck.error || 'Invalid provider HTTPS Base URL.' });
       return;
     }
-    slug = parsed.data.slug.trim().toLowerCase();
     providerId = `prov-${slug}`;
     name = parsed.data.name.trim();
     baseUrl = parsed.data.baseUrl.trim().replace(/\/$/, '');
@@ -974,9 +982,7 @@ adminRouter.get('/model-hub', async (req, res) => {
   const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
 
   const providerRows = db
-    .prepare(
-      "SELECT * FROM ai_providers ORDER BY CASE slug WHEN 'openrouter' THEN 0 WHEN 'freemodel' THEN 1 WHEN 'google' THEN 2 WHEN 'openai' THEN 3 WHEN 'anthropic' THEN 4 ELSE 10 END, name ASC"
-    )
+    .prepare("SELECT * FROM ai_providers WHERE slug = 'openrouter' ORDER BY name ASC")
     .all() as Array<Record<string, unknown>>;
 
   const providers: HubProviderRow[] = providerRows.map((p) => ({

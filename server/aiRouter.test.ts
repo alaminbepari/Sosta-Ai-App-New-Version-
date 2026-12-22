@@ -23,9 +23,10 @@ import {
   normalizeOpenAiAudioFormat,
   generateStructuredJson,
   transcribeAudioWithOpenAI,
+  isOpenRouterModelScopedError,
   setFirstByteTimeoutOverrideForTests,
 } from './aiRouter';
-import { formatApiProviderLabel } from '../shared/billingLogic';
+import { formatApiProviderLabel, parseFriendlyProviderError } from '../shared/billingLogic';
 
 test('resolveProviderApiKey resolves OPENAI_API_KEY from GPT_Api alias', () => {
   const key = resolveProviderApiKey('OPENAI_API_KEY', {
@@ -197,55 +198,37 @@ test('formatApiProviderLabel accurately labels FreeModel and multi-provider slug
   assert.equal(formatApiProviderLabel('custom-gateway', 'My Custom Gateway'), 'My Custom Gateway');
 });
 
-test('routeStreamingCompletion reports actualProviderSlug as freemodel when OpenRouter falls back to FreeModel', async () => {
+test('routeStreamingCompletion rejects fallback to FreeModel when OPENROUTER_API_KEY is missing', async () => {
   const prevOpenRouter = process.env.OPENROUTER_API_KEY;
   const prevFreeModel = process.env.FREEMODEL_API_KEY;
   const originalFetch = globalThis.fetch;
 
   process.env.OPENROUTER_API_KEY = '';
   process.env.FREEMODEL_API_KEY = 'fm_test_fallback_key_1234567890';
-
-  const encoder = new TextEncoder();
-  let requestedUrl = '';
-
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    requestedUrl = String(input);
-    const sseBody = [
-      'data: {"choices":[{"delta":{"content":"Hello from FreeModel"}}]}\n\n',
-      'data: {"usage":{"prompt_tokens":12,"completion_tokens":8}}\n\n',
-      'data: [DONE]\n\n',
-    ].join('');
-    return new Response(
-      new ReadableStream({
-        start(controller) {
-          controller.enqueue(encoder.encode(sseBody));
-          controller.close();
-        },
-      }),
-      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
-    );
+  let fetchCalled = false;
+  globalThis.fetch = (async () => {
+    fetchCalled = true;
+    throw new Error('Should not call any external provider');
   }) as typeof fetch;
 
   try {
-    const chunks: string[] = [];
-    const res = await routeStreamingCompletion({
-      providerSlug: 'openrouter',
-      baseUrl: 'https://openrouter.ai/api/v1',
-      envKeyName: 'OPENROUTER_API_KEY',
-      modelKey: 'openai/gpt-6.1-terra',
-      messages: [{ role: 'user', content: 'Hi' }],
-      systemInstruction: 'Be helpful.',
-      maxOutputTokens: 256,
-      maxRetries: 0,
-      signal: new AbortController().signal,
-      onChunk: (d) => chunks.push(d),
-    });
-
-    assert.ok(requestedUrl.startsWith('https://freemodel.in/v1/chat/completions'));
-    assert.equal(res.actualProviderSlug, 'freemodel');
-    assert.equal(res.actualModelKey, 'gpt-6.1-terra');
-    assert.equal(res.fullText, 'Hello from FreeModel');
-    assert.equal(chunks.join(''), 'Hello from FreeModel');
+    await assert.rejects(
+      () =>
+        routeStreamingCompletion({
+          providerSlug: 'openrouter',
+          baseUrl: 'https://openrouter.ai/api/v1',
+          envKeyName: 'OPENROUTER_API_KEY',
+          modelKey: 'openai/gpt-6.1-terra',
+          messages: [{ role: 'user', content: 'Hi' }],
+          systemInstruction: 'Be helpful.',
+          maxOutputTokens: 256,
+          maxRetries: 0,
+          signal: new AbortController().signal,
+          onChunk: () => {},
+        }),
+      /service interruption|OPENROUTER_API_KEY/i
+    );
+    assert.equal(fetchCalled, false);
   } finally {
     globalThis.fetch = originalFetch;
     if (prevOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
@@ -291,152 +274,40 @@ test('resolveProviderApiKey resolves ELEVENLABS_API_KEY and CARTESIA_API_KEY ali
   );
 });
 
-test('routeStreamingCompletion spends freemodel two first and fails over to primary freemodel when exhausted', async () => {
-  const prevPrimary = process.env.FREEMODEL_API_KEY;
-  const prevTwo = process.env.FREEMODEL_TWO_API_KEY;
-  const originalFetch = globalThis.fetch;
-
-  clearExhaustedFreeModelKeyCache();
-  process.env.FREEMODEL_TWO_API_KEY = 'fm_two_budget_key_0001';
-  process.env.FREEMODEL_API_KEY = 'fm_primary_backup_key_0002';
-
-  const authHeadersSeen: string[] = [];
-  const encoder = new TextEncoder();
-
-  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
-    const headers = (init?.headers || {}) as Record<string, string>;
-    const auth = headers.Authorization || headers.authorization || '';
-    authHeadersSeen.push(auth);
-
-    if (auth.includes('fm_two_budget_key_0001')) {
-      return new Response(
-        JSON.stringify({ error: { message: 'Insufficient credits on this key.' } }),
-        { status: 402, headers: { 'Content-Type': 'application/json' } }
-      );
-    }
-
-    const sseBody = [
-      'data: {"choices":[{"delta":{"content":"Fallback reply from primary FreeModel"}}]}\n\n',
-      'data: {"usage":{"prompt_tokens":10,"completion_tokens":6}}\n\n',
-      'data: [DONE]\n\n',
-    ].join('');
-    return new Response(
-      new ReadableStream({
-        start(controller) {
-          controller.enqueue(encoder.encode(sseBody));
-          controller.close();
-        },
-      }),
-      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+test('routeStreamingCompletion and completeTurnWithTools reject non-OpenRouter providers', async () => {
+  for (const slug of ['freemodel', 'google', 'openai', 'anthropic', 'groq'] as const) {
+    await assert.rejects(
+      () =>
+        routeStreamingCompletion({
+          providerSlug: slug,
+          baseUrl: 'https://example.com/v1',
+          envKeyName: 'OPENROUTER_API_KEY',
+          modelKey: 'test-model',
+          messages: [{ role: 'user', content: 'Hello' }],
+          systemInstruction: 'Be helpful.',
+          maxOutputTokens: 256,
+          maxRetries: 0,
+          signal: new AbortController().signal,
+          onChunk: () => {},
+        }),
+      /Only the OpenRouter API provider is enabled/i
     );
-  }) as typeof fetch;
-
-  try {
-    const chunks: string[] = [];
-    const res1 = await routeStreamingCompletion({
-      providerSlug: 'freemodel',
-      baseUrl: 'https://freemodel.in/v1',
-      envKeyName: 'FREEMODEL_API_KEY',
-      modelKey: 'gpt-6-luna',
-      messages: [{ role: 'user', content: 'Hello' }],
-      systemInstruction: 'Be helpful.',
-      maxOutputTokens: 256,
-      maxRetries: 0,
-      signal: new AbortController().signal,
-      onChunk: (d) => chunks.push(d),
-    });
-
-    assert.deepEqual(authHeadersSeen, [
-      'Bearer fm_two_budget_key_0001',
-      'Bearer fm_primary_backup_key_0002',
-    ]);
-    assert.equal(res1.fullText, 'Fallback reply from primary FreeModel');
-    assert.equal(chunks.join(''), 'Fallback reply from primary FreeModel');
-
-    // Second request while fm_two is in exhaustion cooldown should go straight to primary key
-    const res2 = await routeStreamingCompletion({
-      providerSlug: 'freemodel',
-      baseUrl: 'https://freemodel.in/v1',
-      envKeyName: 'FREEMODEL_API_KEY',
-      modelKey: 'gpt-6-luna',
-      messages: [{ role: 'user', content: 'Second turn' }],
-      systemInstruction: 'Be helpful.',
-      maxOutputTokens: 256,
-      maxRetries: 0,
-      signal: new AbortController().signal,
-      onChunk: () => {},
-    });
-    assert.equal(res2.fullText, 'Fallback reply from primary FreeModel');
-    assert.deepEqual(authHeadersSeen, [
-      'Bearer fm_two_budget_key_0001',
-      'Bearer fm_primary_backup_key_0002',
-      'Bearer fm_primary_backup_key_0002',
-    ]);
-  } finally {
-    clearExhaustedFreeModelKeyCache();
-    globalThis.fetch = originalFetch;
-    if (prevPrimary === undefined) delete process.env.FREEMODEL_API_KEY;
-    else process.env.FREEMODEL_API_KEY = prevPrimary;
-    if (prevTwo === undefined) delete process.env.FREEMODEL_TWO_API_KEY;
-    else process.env.FREEMODEL_TWO_API_KEY = prevTwo;
-  }
-});
-
-test('completeTurnWithTools tries freemodel two first and fails over to primary freemodel on 402', async () => {
-  const prevPrimary = process.env.FREEMODEL_API_KEY;
-  const prevTwo = process.env.FREEMODEL_TWO_API_KEY;
-  const originalFetch = globalThis.fetch;
-
-  clearExhaustedFreeModelKeyCache();
-  process.env.FREEMODEL_TWO_API_KEY = 'fm_two_tools_key_0001';
-  process.env.FREEMODEL_API_KEY = 'fm_primary_tools_key_0002';
-
-  const authHeadersSeen: string[] = [];
-  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
-    const headers = (init?.headers || {}) as Record<string, string>;
-    const auth = headers.Authorization || headers.authorization || '';
-    authHeadersSeen.push(auth);
-    if (auth.includes('fm_two_tools_key_0001')) {
-      return new Response(JSON.stringify({ error: { message: 'Credit balance is too low.' } }), {
-        status: 402,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
-    return new Response(
-      JSON.stringify({
-        choices: [{ message: { content: 'Tool turn succeeded on primary FreeModel' } }],
-        usage: { prompt_tokens: 15, completion_tokens: 7 },
-      }),
-      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    await assert.rejects(
+      () =>
+        completeTurnWithTools({
+          providerSlug: slug,
+          baseUrl: 'https://example.com/v1',
+          envKeyName: 'OPENROUTER_API_KEY',
+          modelKey: 'test-model',
+          messages: [{ role: 'user', content: 'Build page' }],
+          systemInstruction: 'Be helpful.',
+          tools: [],
+          maxOutputTokens: 256,
+          maxRetries: 0,
+          signal: new AbortController().signal,
+        }),
+      /Only the OpenRouter API provider is enabled/i
     );
-  }) as typeof fetch;
-
-  try {
-    const out = await completeTurnWithTools({
-      providerSlug: 'freemodel',
-      baseUrl: 'https://freemodel.in/v1',
-      envKeyName: 'FREEMODEL_API_KEY',
-      modelKey: 'gpt-6-luna',
-      messages: [{ role: 'user', content: 'Build page' }],
-      systemInstruction: 'Be helpful.',
-      tools: [],
-      maxOutputTokens: 256,
-      maxRetries: 0,
-      signal: new AbortController().signal,
-    });
-    assert.deepEqual(authHeadersSeen, [
-      'Bearer fm_two_tools_key_0001',
-      'Bearer fm_primary_tools_key_0002',
-    ]);
-    assert.equal(out.text, 'Tool turn succeeded on primary FreeModel');
-    assert.equal(out.actualProviderSlug, 'freemodel');
-  } finally {
-    clearExhaustedFreeModelKeyCache();
-    globalThis.fetch = originalFetch;
-    if (prevPrimary === undefined) delete process.env.FREEMODEL_API_KEY;
-    else process.env.FREEMODEL_API_KEY = prevPrimary;
-    if (prevTwo === undefined) delete process.env.FREEMODEL_TWO_API_KEY;
-    else process.env.FREEMODEL_TWO_API_KEY = prevTwo;
   }
 });
 
@@ -455,259 +326,10 @@ test('resolveProviderApiKey ignores __AIST synthetic AI Studio placeholder token
   );
 });
 
-test('routeStreamingCompletion caches OpenRouter 402 credit exhaustion and routes subsequent requests directly to FreeModel', async () => {
-  const prevOpenRouter = process.env.OPENROUTER_API_KEY;
-  const prevFreeModel = process.env.FREEMODEL_API_KEY;
-  const prevTwo = process.env.FREEMODEL_TWO_API_KEY;
-  const prevGemini = process.env.GEMINI_API_KEY;
-  const originalFetch = globalThis.fetch;
-
-  clearExhaustedFreeModelKeyCache();
-  clearExhaustedOpenRouterKeyCache();
-  clearRejectedGeminiKeyCache();
-  process.env.OPENROUTER_API_KEY = 'sk-or-v1-low-credit-test-key-12345';
-  process.env.FREEMODEL_TWO_API_KEY = 'fm_two_recovery_key_12345';
-  delete process.env.FREEMODEL_API_KEY;
-  process.env.GEMINI_API_KEY = '__AISTUDIO_PLACEHOLDER_TOKEN_DO_NOT_USE_123456';
-
-  const urlsCalled: string[] = [];
-  const encoder = new TextEncoder();
-
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const url = String(input);
-    urlsCalled.push(url);
-    if (url.includes('openrouter.ai')) {
-      return new Response(
-        JSON.stringify({
-          error: {
-            message:
-              'This request requires more credits, or fewer max_tokens. You requested up to 512 tokens, but can only afford 106.',
-            code: 402,
-          },
-        }),
-        { status: 402, headers: { 'Content-Type': 'application/json' } }
-      );
-    }
-    const sseBody = [
-      'data: {"choices":[{"delta":{"content":"Recovered via FreeModel"}}]}\n\n',
-      'data: {"usage":{"prompt_tokens":8,"completion_tokens":4}}\n\n',
-      'data: [DONE]\n\n',
-    ].join('');
-    return new Response(
-      new ReadableStream({
-        start(controller) {
-          controller.enqueue(encoder.encode(sseBody));
-          controller.close();
-        },
-      }),
-      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
-    );
-  }) as typeof fetch;
-
-  try {
-    const r1 = await routeStreamingCompletion({
-      providerSlug: 'openrouter',
-      baseUrl: 'https://openrouter.ai/api/v1',
-      envKeyName: 'OPENROUTER_API_KEY',
-      modelKey: 'openai/gpt-6-luna',
-      messages: [{ role: 'user', content: 'Hi' }],
-      systemInstruction: 'Be concise.',
-      maxOutputTokens: 512,
-      maxRetries: 0,
-      signal: new AbortController().signal,
-      onChunk: () => {},
-    });
-    assert.equal(r1.fullText, 'Recovered via FreeModel');
-    assert.equal(r1.actualProviderSlug, 'freemodel');
-    // Only 1 OpenRouter call (no wasted 384-token shrink retry) + 1 FreeModel call
-    assert.equal(urlsCalled.filter((u) => u.includes('openrouter.ai')).length, 1);
-
-    // Next turn skips OpenRouter completely because OpenRouter 402 is in cooldown
-    const r2 = await routeStreamingCompletion({
-      providerSlug: 'openrouter',
-      baseUrl: 'https://openrouter.ai/api/v1',
-      envKeyName: 'OPENROUTER_API_KEY',
-      modelKey: 'openai/gpt-6-luna',
-      messages: [{ role: 'user', content: 'Hi again' }],
-      systemInstruction: 'Be concise.',
-      maxOutputTokens: 512,
-      maxRetries: 0,
-      signal: new AbortController().signal,
-      onChunk: () => {},
-    });
-    assert.equal(r2.fullText, 'Recovered via FreeModel');
-    assert.equal(urlsCalled.filter((u) => u.includes('openrouter.ai')).length, 1);
-  } finally {
-    clearExhaustedFreeModelKeyCache();
-    clearExhaustedOpenRouterKeyCache();
-    clearRejectedGeminiKeyCache();
-    globalThis.fetch = originalFetch;
-    if (prevOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
-    else process.env.OPENROUTER_API_KEY = prevOpenRouter;
-    if (prevFreeModel === undefined) delete process.env.FREEMODEL_API_KEY;
-    else process.env.FREEMODEL_API_KEY = prevFreeModel;
-    if (prevTwo === undefined) delete process.env.FREEMODEL_TWO_API_KEY;
-    else process.env.FREEMODEL_TWO_API_KEY = prevTwo;
-    if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
-    else process.env.GEMINI_API_KEY = prevGemini;
-  }
-});
-
-test('routeStreamingCompletion preserves freemodel two budget on 403 paid-model errors and falls back to claude-haiku-5.5', async () => {
-  const prevPrimary = process.env.FREEMODEL_API_KEY;
-  const prevTwo = process.env.FREEMODEL_TWO_API_KEY;
-  const originalFetch = globalThis.fetch;
-
-  clearExhaustedFreeModelKeyCache();
-  process.env.FREEMODEL_TWO_API_KEY = 'fm_two_paid403_test_0001';
-  process.env.FREEMODEL_API_KEY = 'fm_primary_paid403_test_0002';
-
-  const requests: Array<{ auth: string; model: string }> = [];
-  const encoder = new TextEncoder();
-
-  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
-    const headers = (init?.headers || {}) as Record<string, string>;
-    const auth = headers.Authorization || headers.authorization || '';
-    const parsedBody = JSON.parse(String(init?.body || '{}')) as { model?: string };
-    const model = parsedBody.model || '';
-    requests.push({ auth, model });
-
-    if (model === 'claude-sonnet-5' || model === 'claude-sonnet-5-5') {
-      return new Response(
-        JSON.stringify({
-          error: {
-            message: `${model} is a paid model. Plans start at $1.49 for 30 days. Buy a plan to use it: https://freemodel.in/pricing`,
-            type: 'permission_error',
-          },
-        }),
-        { status: 403, headers: { 'Content-Type': 'application/json' } }
-      );
-    }
-
-    const sseBody = [
-      'data: {"choices":[{"delta":{"content":"Free tier ok via Haiku"}}]}\n\n',
-      'data: {"usage":{"prompt_tokens":10,"completion_tokens":5}}\n\n',
-      'data: [DONE]\n\n',
-    ].join('');
-    return new Response(
-      new ReadableStream({
-        start(controller) {
-          controller.enqueue(encoder.encode(sseBody));
-          controller.close();
-        },
-      }),
-      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
-    );
-  }) as typeof fetch;
-
-  try {
-    const res = await routeStreamingCompletion({
-      providerSlug: 'freemodel',
-      baseUrl: 'https://freemodel.in/v1',
-      envKeyName: 'FREEMODEL_API_KEY',
-      modelKey: 'claude-sonnet-5',
-      messages: [{ role: 'user', content: 'Hello' }],
-      systemInstruction: 'Be concise.',
-      maxOutputTokens: 256,
-      maxRetries: 0,
-      signal: new AbortController().signal,
-      onChunk: () => {},
-    });
-
-    assert.equal(res.fullText, 'Free tier ok via Haiku');
-    assert.equal(res.actualModelKey, 'claude-haiku-5.5');
-    // Both keys tried for paid model, then fallback to claude-haiku-5.5 still spent freemodel two first!
-    assert.deepEqual(requests, [
-      { auth: 'Bearer fm_two_paid403_test_0001', model: 'claude-sonnet-5' },
-      { auth: 'Bearer fm_primary_paid403_test_0002', model: 'claude-sonnet-5' },
-      { auth: 'Bearer fm_two_paid403_test_0001', model: 'claude-haiku-5.5' },
-    ]);
-  } finally {
-    clearExhaustedFreeModelKeyCache();
-    globalThis.fetch = originalFetch;
-    if (prevPrimary === undefined) delete process.env.FREEMODEL_API_KEY;
-    else process.env.FREEMODEL_API_KEY = prevPrimary;
-    if (prevTwo === undefined) delete process.env.FREEMODEL_TWO_API_KEY;
-    else process.env.FREEMODEL_TWO_API_KEY = prevTwo;
-  }
-});
-
-test('normalizeOpenRouterModelKey remaps retired Claude 3.x models and falls back cleanly on OpenRouter 404', async () => {
+test('normalizeOpenRouterModelKey remaps retired Claude 3.x models and keeps routing strictly on OpenRouter', () => {
   assert.equal(normalizeOpenRouterModelKey('anthropic/claude-3.7-sonnet'), 'anthropic/claude-haiku-5.5');
   assert.equal(normalizeOpenRouterModelKey('anthropic/claude-3.5-sonnet'), 'anthropic/claude-haiku-5.5');
   assert.equal(normalizeOpenRouterModelKey('anthropic/claude-haiku-5.5'), 'anthropic/claude-haiku-5.5');
-
-  const prevOpenRouter = process.env.OPENROUTER_API_KEY;
-  const prevFreeModel = process.env.FREEMODEL_API_KEY;
-  const prevTwo = process.env.FREEMODEL_TWO_API_KEY;
-  const originalFetch = globalThis.fetch;
-
-  clearExhaustedFreeModelKeyCache();
-  clearExhaustedOpenRouterKeyCache();
-  process.env.OPENROUTER_API_KEY = 'sk-or-test-404-key-12345';
-  process.env.FREEMODEL_TWO_API_KEY = '';
-  process.env.FREEMODEL_API_KEY = 'fm_backup_404_test_12345';
-
-  const seenModels: Array<{ url: string; model: string }> = [];
-  const encoder = new TextEncoder();
-
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
-    const body = JSON.parse(String(init?.body || '{}')) as { model?: string };
-    seenModels.push({ url, model: body.model || '' });
-
-    if (url.includes('openrouter.ai')) {
-      return new Response(
-        JSON.stringify({ error: { message: 'Model is no longer available on OpenRouter', code: 404 } }),
-        { status: 404, headers: { 'Content-Type': 'application/json' } }
-      );
-    }
-
-    const sseBody = [
-      'data: {"choices":[{"delta":{"content":"OpenRouter 404 recovered"}}]}\n\n',
-      'data: {"usage":{"prompt_tokens":8,"completion_tokens":4}}\n\n',
-      'data: [DONE]\n\n',
-    ].join('');
-    return new Response(
-      new ReadableStream({
-        start(controller) {
-          controller.enqueue(encoder.encode(sseBody));
-          controller.close();
-        },
-      }),
-      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
-    );
-  }) as typeof fetch;
-
-  try {
-    const res = await routeStreamingCompletion({
-      providerSlug: 'openrouter',
-      baseUrl: 'https://openrouter.ai/api/v1',
-      envKeyName: 'OPENROUTER_API_KEY',
-      modelKey: 'anthropic/claude-3.7-sonnet',
-      messages: [{ role: 'user', content: 'Hi' }],
-      systemInstruction: 'Be helpful.',
-      maxOutputTokens: 256,
-      maxRetries: 0,
-      signal: new AbortController().signal,
-      onChunk: () => {},
-    });
-
-    assert.equal(res.fullText, 'OpenRouter 404 recovered');
-    assert.equal(res.actualProviderSlug, 'freemodel');
-    assert.equal(seenModels[0].model, 'anthropic/claude-haiku-5.5');
-    assert.equal(seenModels[1].model, 'claude-haiku-5.5');
-  } finally {
-    clearExhaustedFreeModelKeyCache();
-    clearExhaustedOpenRouterKeyCache();
-    globalThis.fetch = originalFetch;
-    if (prevOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
-    else process.env.OPENROUTER_API_KEY = prevOpenRouter;
-    if (prevFreeModel === undefined) delete process.env.FREEMODEL_API_KEY;
-    else process.env.FREEMODEL_API_KEY = prevFreeModel;
-    if (prevTwo === undefined) delete process.env.FREEMODEL_TWO_API_KEY;
-    else process.env.FREEMODEL_TWO_API_KEY = prevTwo;
-  }
 });
 
 test('buildGeminiThinkingConfig selects thinkingLevel for Gemini 3/4 and thinkingBudget for Gemini 2.5', () => {
@@ -738,174 +360,7 @@ test('Anthropic thinking helpers and OpenAI audio format normalizer behave accur
   assert.equal(normalizeOpenAiAudioFormat('audio/webm'), null);
 });
 
-test('direct OpenAI streaming sends reasoning_effort, native PDF file block, json_schema, and emits reasoning deltas', async () => {
-  const prevOpenAi = process.env.OPENAI_API_KEY;
-  const originalFetch = globalThis.fetch;
-  process.env.OPENAI_API_KEY = 'sk-proj-direct-openai-test-123456';
 
-  let capturedBody: Record<string, unknown> = {};
-  const encoder = new TextEncoder();
-
-  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
-    capturedBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
-    const sseBody = [
-      'data: {"choices":[{"delta":{"reasoning_content":"Inspecting PDF totals..."}}]}\n\n',
-      'data: {"choices":[{"delta":{"content":"{\\"total\\":42}"}}]}\n\n',
-      'data: {"usage":{"prompt_tokens":20,"completion_tokens":8}}\n\n',
-      'data: [DONE]\n\n',
-    ].join('');
-    return new Response(
-      new ReadableStream({
-        start(controller) {
-          controller.enqueue(encoder.encode(sseBody));
-          controller.close();
-        },
-      }),
-      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
-    );
-  }) as typeof fetch;
-
-  try {
-    const reasoningChunks: string[] = [];
-    const textChunks: string[] = [];
-    const result = await routeStreamingCompletion({
-      providerSlug: 'openai',
-      baseUrl: 'https://api.openai.com/v1',
-      envKeyName: 'OPENAI_API_KEY',
-      modelKey: 'o3-mini',
-      messages: [
-        {
-          role: 'user',
-          content: 'Extract total',
-          attachments: [
-            {
-              id: 'pdf-1',
-              name: 'invoice.pdf',
-              mimeType: 'application/pdf',
-              sizeBytes: 1200,
-              kind: 'pdf',
-              dataBase64: 'JVBERi0xLjQK',
-            },
-          ],
-        },
-      ],
-      systemInstruction: 'Return strict JSON.',
-      maxOutputTokens: 512,
-      reasoningEffort: 'high',
-      structuredOutput: {
-        name: 'invoice_total',
-        schema: {
-          type: 'object',
-          properties: { total: { type: 'number' } },
-          required: ['total'],
-          additionalProperties: false,
-        },
-      },
-      maxRetries: 0,
-      signal: new AbortController().signal,
-      onChunk: (d) => textChunks.push(d),
-      onReasoningChunk: (r) => reasoningChunks.push(r),
-    });
-
-    assert.equal(capturedBody.reasoning_effort, 'high');
-    assert.ok(Number(capturedBody.max_completion_tokens) >= 512);
-    assert.equal('max_tokens' in capturedBody, false);
-    const rf = capturedBody.response_format as Record<string, unknown>;
-    assert.equal(rf.type, 'json_schema');
-    const msgs = capturedBody.messages as Array<{ role: string; content: unknown }>;
-    const userMsg = msgs.find((m) => m.role === 'user');
-    assert.ok(Array.isArray(userMsg?.content));
-    assert.ok(
-      (userMsg?.content as Array<Record<string, unknown>>).some((p) => p.type === 'file')
-    );
-    assert.equal(reasoningChunks.join(''), 'Inspecting PDF totals...');
-    assert.equal(textChunks.join(''), '{"total":42}');
-    assert.equal(result.reasoningText, 'Inspecting PDF totals...');
-  } finally {
-    globalThis.fetch = originalFetch;
-    if (prevOpenAi === undefined) delete process.env.OPENAI_API_KEY;
-    else process.env.OPENAI_API_KEY = prevOpenAi;
-  }
-});
-
-test('direct Anthropic streaming sends extended thinking, native PDF document block, web_search tool, and streams thinking_delta', async () => {
-  const prevAnthropic = process.env.ANTHROPIC_API_KEY;
-  const originalFetch = globalThis.fetch;
-  process.env.ANTHROPIC_API_KEY = 'sk-ant-api03-direct-test-123456';
-
-  let capturedBody: Record<string, unknown> = {};
-  const encoder = new TextEncoder();
-
-  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
-    capturedBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
-    const sseBody = [
-      'data: {"type":"message_start","message":{"usage":{"input_tokens":32}}}\n\n',
-      'data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"Analyzing document..."}}\n\n',
-      'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Verified summary."}}\n\n',
-      'data: {"type":"message_delta","usage":{"output_tokens":11}}\n\n',
-    ].join('');
-    return new Response(
-      new ReadableStream({
-        start(controller) {
-          controller.enqueue(encoder.encode(sseBody));
-          controller.close();
-        },
-      }),
-      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
-    );
-  }) as typeof fetch;
-
-  try {
-    const reasoningChunks: string[] = [];
-    const textChunks: string[] = [];
-    const result = await routeStreamingCompletion({
-      providerSlug: 'anthropic',
-      baseUrl: 'https://api.anthropic.com/v1',
-      envKeyName: 'ANTHROPIC_API_KEY',
-      modelKey: 'claude-sonnet-4-6',
-      messages: [
-        {
-          role: 'user',
-          content: 'Summarize this PDF',
-          attachments: [
-            {
-              id: 'pdf-2',
-              name: 'report.pdf',
-              mimeType: 'application/pdf',
-              sizeBytes: 2048,
-              kind: 'pdf',
-              dataBase64: 'JVBERi0xLjQK',
-            },
-          ],
-        },
-      ],
-      systemInstruction: 'Be precise.',
-      maxOutputTokens: 1024,
-      reasoningEffort: 'medium',
-      enableWebGrounding: true,
-      maxRetries: 0,
-      signal: new AbortController().signal,
-      onChunk: (d) => textChunks.push(d),
-      onReasoningChunk: (r) => reasoningChunks.push(r),
-    });
-
-    const thinking = capturedBody.thinking as { type: string; budget_tokens: number };
-    assert.equal(thinking.type, 'enabled');
-    assert.equal(thinking.budget_tokens, 4096);
-    assert.ok(Number(capturedBody.max_tokens) >= thinking.budget_tokens + 1024);
-    const tools = capturedBody.tools as Array<Record<string, unknown>>;
-    assert.ok(tools.some((t) => t.type === 'web_search_20250305'));
-    const msgs = capturedBody.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
-    assert.ok(msgs[0].content.some((b) => b.type === 'document'));
-    assert.equal(reasoningChunks.join(''), 'Analyzing document...');
-    assert.equal(textChunks.join(''), 'Verified summary.');
-    assert.equal(result.fullText, 'Verified summary.');
-  } finally {
-    globalThis.fetch = originalFetch;
-    if (prevAnthropic === undefined) delete process.env.ANTHROPIC_API_KEY;
-    else process.env.ANTHROPIC_API_KEY = prevAnthropic;
-  }
-});
 
 test('generateStructuredJson enforces forced tool schema on Anthropic and json_schema on OpenAI', async () => {
   const prevAnthropic = process.env.ANTHROPIC_API_KEY;
@@ -1026,17 +481,130 @@ test('thinking effort off disables Gemini/Anthropic hidden reasoning overhead', 
   assert.equal(resolveAnthropicThinkingBudget('off'), undefined);
 });
 
-test('OpenRouter 404 model unavailability and FreeModel 403 paid-pair rejections are cached across turns', async () => {
+test('routeStreamingCompletion fails with timeout error without switching away from OpenRouter', async () => {
   const prevOpenRouter = process.env.OPENROUTER_API_KEY;
   const prevFreeModel = process.env.FREEMODEL_API_KEY;
-  const prevTwo = process.env.FREEMODEL_TWO_API_KEY;
   const originalFetch = globalThis.fetch;
 
-  clearExhaustedFreeModelKeyCache();
   clearExhaustedOpenRouterKeyCache();
-  process.env.OPENROUTER_API_KEY = 'sk-or-test-model-cache-12345';
-  process.env.FREEMODEL_TWO_API_KEY = 'fm_two_cache_test_0001';
-  process.env.FREEMODEL_API_KEY = 'fm_primary_cache_test_0002';
+  setFirstByteTimeoutOverrideForTests(40);
+  process.env.OPENROUTER_API_KEY = 'sk-or-test-ttft-timeout-12345';
+  process.env.FREEMODEL_API_KEY = 'fm_backup_ttft_12345';
+
+  const urlsSeen: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    urlsSeen.push(String(input));
+    return await new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener(
+        'abort',
+        () => reject(new DOMException('The operation was aborted', 'AbortError')),
+        { once: true }
+      );
+    });
+  }) as typeof fetch;
+
+  try {
+    await assert.rejects(
+      () =>
+        routeStreamingCompletion({
+          providerSlug: 'openrouter',
+          baseUrl: 'https://openrouter.ai/api/v1',
+          envKeyName: 'OPENROUTER_API_KEY',
+          modelKey: 'openai/gpt-6-luna',
+          messages: [{ role: 'user', content: 'Hello' }],
+          systemInstruction: 'Be concise.',
+          maxOutputTokens: 256,
+          reasoningEffort: 'off',
+          maxRetries: 0,
+          signal: new AbortController().signal,
+          onChunk: () => {},
+        }),
+      /timed out/i
+    );
+    assert.ok(urlsSeen.every((u) => u.includes('openrouter.ai')));
+  } finally {
+    setFirstByteTimeoutOverrideForTests(null);
+    clearExhaustedOpenRouterKeyCache();
+    globalThis.fetch = originalFetch;
+    if (prevOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = prevOpenRouter;
+    if (prevFreeModel === undefined) delete process.env.FREEMODEL_API_KEY;
+    else process.env.FREEMODEL_API_KEY = prevFreeModel;
+  }
+});
+
+test('mapModelKeyToFreeModel routes Gemma free models to gpt-6-luna instead of Gemini', () => {
+  assert.equal(mapModelKeyToFreeModel('google/gemma-4-31b-it:free'), 'gpt-6-luna');
+  assert.equal(mapModelKeyToFreeModel('google/gemma-4-26b-a4b-it:free'), 'gpt-6-luna');
+  assert.equal(mapModelKeyToFreeModel('gemma-3-27b-it'), 'gpt-6-luna');
+  assert.equal(mapModelKeyToFreeModel('google/gemini-4-carbon'), 'gemini-4-carbon');
+});
+
+test('isOpenRouterModelScopedError separates per-model/:free restrictions from account-wide auth/credit errors', () => {
+  assert.equal(
+    isOpenRouterModelScopedError(
+      'No endpoints found matching your data policy (Free model publication).',
+      'google/gemma-4-31b-it:free'
+    ),
+    true
+  );
+  assert.equal(
+    isOpenRouterModelScopedError('Provider returned error', 'z-ai/glm-5.3:free'),
+    true
+  );
+  assert.equal(
+    isOpenRouterModelScopedError('No endpoints found for model', 'openai/gpt-6-luna'),
+    true
+  );
+  assert.equal(
+    isOpenRouterModelScopedError('No auth credentials found', 'google/gemma-4-31b-it:free'),
+    false
+  );
+  assert.equal(
+    isOpenRouterModelScopedError('Invalid API key', 'google/gemma-4-31b-it:free'),
+    false
+  );
+  assert.equal(
+    isOpenRouterModelScopedError(
+      'Insufficient credits. This request requires more credits.',
+      'openai/gpt-6-luna'
+    ),
+    false
+  );
+  assert.equal(
+    isOpenRouterModelScopedError('User not found', 'google/gemma-4-31b-it:free'),
+    false
+  );
+});
+
+test('parseFriendlyProviderError gives specific guidance for OpenRouter data policy and 429 rate limits', () => {
+  const privacyErr = parseFriendlyProviderError(
+    'OpenRouter API error (404): No endpoints found matching your data policy (Free model publication).'
+  );
+  assert.equal(
+    privacyErr,
+    'This free model is blocked by provider privacy settings. Enable free-model data policy in your OpenRouter privacy settings, or switch to another model.'
+  );
+
+  const rateLimitErr = parseFriendlyProviderError(
+    'OpenRouter API error (429): Provider is temporarily rate-limited upstream.'
+  );
+  assert.equal(
+    rateLimitErr,
+    'The AI system is currently experiencing high demand. Please wait a few seconds and try again.'
+  );
+});
+
+test('routeStreamingCompletion does not exhaust whole OpenRouter key on 403 data-policy error and never falls back off OpenRouter', async () => {
+  const prevOpenRouter = process.env.OPENROUTER_API_KEY;
+  const prevFreeModel = process.env.FREEMODEL_API_KEY;
+  const prevGemini = process.env.GEMINI_API_KEY;
+  const originalFetch = globalThis.fetch;
+
+  clearExhaustedOpenRouterKeyCache();
+  process.env.OPENROUTER_API_KEY = 'sk-or-v1-model-scoped-403-test-12345';
+  process.env.FREEMODEL_API_KEY = 'fm_should_never_be_called_12345';
+  process.env.GEMINI_API_KEY = 'AIzaShouldNeverBeCalled12345';
 
   const calls: Array<{ url: string; model: string }> = [];
   const encoder = new TextEncoder();
@@ -1047,30 +615,26 @@ test('OpenRouter 404 model unavailability and FreeModel 403 paid-pair rejections
     const model = body.model || '';
     calls.push({ url, model });
 
-    if (url.includes('openrouter.ai')) {
-      return new Response(JSON.stringify({ error: { message: 'Model not found', code: 404 } }), {
-        status: 404,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
-
-    if (model === 'claude-sonnet-5') {
+    if (model === 'google/gemma-4-31b-it:free') {
       return new Response(
         JSON.stringify({
-          error: { message: 'claude-sonnet-5 is a paid model. Buy a plan to use it.', type: 'permission_error' },
+          error: {
+            message: 'No endpoints found matching your data policy (Free model publication).',
+            code: 403,
+          },
         }),
         { status: 403, headers: { 'Content-Type': 'application/json' } }
       );
     }
 
-    const sseBody = [
-      'data: {"choices":[{"delta":{"content":"Cached fast ok"}}]}\n\n',
+    const orSse = [
+      'data: {"choices":[{"delta":{"content":"Other OpenRouter model still works"}}]}\n\n',
       'data: [DONE]\n\n',
     ].join('');
     return new Response(
       new ReadableStream({
         start(controller) {
-          controller.enqueue(encoder.encode(sseBody));
+          controller.enqueue(encoder.encode(orSse));
           controller.close();
         },
       }),
@@ -1079,93 +643,25 @@ test('OpenRouter 404 model unavailability and FreeModel 403 paid-pair rejections
   }) as typeof fetch;
 
   try {
-    const r1 = await routeStreamingCompletion({
-      providerSlug: 'openrouter',
-      baseUrl: 'https://openrouter.ai/api/v1',
-      envKeyName: 'OPENROUTER_API_KEY',
-      modelKey: 'anthropic/claude-sonnet-5',
-      messages: [{ role: 'user', content: 'Hi' }],
-      systemInstruction: 'Be concise.',
-      maxOutputTokens: 256,
-      reasoningEffort: 'off',
-      maxRetries: 0,
-      signal: new AbortController().signal,
-      onChunk: () => {},
-    });
-    assert.equal(r1.fullText, 'Cached fast ok');
-    assert.equal(calls.length, 4); // 1 OR (404) + 2 FM paid-check (403) + 1 FM claude-haiku-5.5
+    await assert.rejects(
+      () =>
+        routeStreamingCompletion({
+          providerSlug: 'openrouter',
+          baseUrl: 'https://openrouter.ai/api/v1',
+          envKeyName: 'OPENROUTER_API_KEY',
+          modelKey: 'google/gemma-4-31b-it:free',
+          messages: [{ role: 'user', content: 'Hi' }],
+          systemInstruction: 'Be concise.',
+          maxOutputTokens: 256,
+          reasoningEffort: 'off',
+          maxRetries: 0,
+          signal: new AbortController().signal,
+          onChunk: () => {},
+        }),
+      /privacy settings/i
+    );
 
-    // Turn 2 must skip BOTH OpenRouter (cached 404) AND FreeModel paid claude-sonnet-5 (cached 403) -> 1 call!
     const r2 = await routeStreamingCompletion({
-      providerSlug: 'openrouter',
-      baseUrl: 'https://openrouter.ai/api/v1',
-      envKeyName: 'OPENROUTER_API_KEY',
-      modelKey: 'anthropic/claude-sonnet-5',
-      messages: [{ role: 'user', content: 'Hi again' }],
-      systemInstruction: 'Be concise.',
-      maxOutputTokens: 256,
-      reasoningEffort: 'off',
-      maxRetries: 0,
-      signal: new AbortController().signal,
-      onChunk: () => {},
-    });
-    assert.equal(r2.fullText, 'Cached fast ok');
-    assert.equal(calls.length, 5);
-    assert.ok(calls[4].url.includes('freemodel.in'));
-    assert.equal(calls[4].model, 'claude-haiku-5.5');
-  } finally {
-    clearExhaustedFreeModelKeyCache();
-    clearExhaustedOpenRouterKeyCache();
-    globalThis.fetch = originalFetch;
-    if (prevOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
-    else process.env.OPENROUTER_API_KEY = prevOpenRouter;
-    if (prevFreeModel === undefined) delete process.env.FREEMODEL_API_KEY;
-    else process.env.FREEMODEL_API_KEY = prevFreeModel;
-    if (prevTwo === undefined) delete process.env.FREEMODEL_TWO_API_KEY;
-    else process.env.FREEMODEL_TWO_API_KEY = prevTwo;
-  }
-});
-
-test('routeStreamingCompletion fails over fast when primary provider stalls past first-byte timeout', async () => {
-  const prevOpenRouter = process.env.OPENROUTER_API_KEY;
-  const prevFreeModel = process.env.FREEMODEL_API_KEY;
-  const originalFetch = globalThis.fetch;
-
-  clearExhaustedFreeModelKeyCache();
-  clearExhaustedOpenRouterKeyCache();
-  setFirstByteTimeoutOverrideForTests(40);
-  process.env.OPENROUTER_API_KEY = 'sk-or-test-ttft-timeout-12345';
-  process.env.FREEMODEL_API_KEY = 'fm_backup_ttft_12345';
-
-  const encoder = new TextEncoder();
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
-    if (url.includes('openrouter.ai')) {
-      return await new Promise<Response>((_resolve, reject) => {
-        init?.signal?.addEventListener(
-          'abort',
-          () => reject(new DOMException('The operation was aborted', 'AbortError')),
-          { once: true }
-        );
-      });
-    }
-    const sseBody = [
-      'data: {"choices":[{"delta":{"content":"Recovered after TTFT timeout"}}]}\n\n',
-      'data: [DONE]\n\n',
-    ].join('');
-    return new Response(
-      new ReadableStream({
-        start(controller) {
-          controller.enqueue(encoder.encode(sseBody));
-          controller.close();
-        },
-      }),
-      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
-    );
-  }) as typeof fetch;
-
-  try {
-    const res = await routeStreamingCompletion({
       providerSlug: 'openrouter',
       baseUrl: 'https://openrouter.ai/api/v1',
       envKeyName: 'OPENROUTER_API_KEY',
@@ -1178,19 +674,21 @@ test('routeStreamingCompletion fails over fast when primary provider stalls past
       signal: new AbortController().signal,
       onChunk: () => {},
     });
-    assert.equal(res.fullText, 'Recovered after TTFT timeout');
-    assert.equal(res.actualProviderSlug, 'freemodel');
+    assert.equal(r2.fullText, 'Other OpenRouter model still works');
+    assert.equal(r2.actualProviderSlug, 'openrouter');
+    assert.ok(calls.every((c) => c.url.includes('openrouter.ai')));
   } finally {
-    setFirstByteTimeoutOverrideForTests(null);
-    clearExhaustedFreeModelKeyCache();
     clearExhaustedOpenRouterKeyCache();
     globalThis.fetch = originalFetch;
     if (prevOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
     else process.env.OPENROUTER_API_KEY = prevOpenRouter;
     if (prevFreeModel === undefined) delete process.env.FREEMODEL_API_KEY;
     else process.env.FREEMODEL_API_KEY = prevFreeModel;
+    if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGemini;
   }
 });
+
 
 
 

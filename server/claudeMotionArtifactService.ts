@@ -155,21 +155,7 @@ export function resolveGptMotionCandidates(preferredModelId?: string): ResolvedM
 
   const gpt = queryActiveModelsByPattern(/\b(gpt|openai|o1|o3|o4)\b/i, effectivePreferred);
 
-  // Append FreeModel's free GPT-6.2 Astra as reliable backup if not already in list
-  if (isProviderEnvConfigured('FREEMODEL_API_KEY')) {
-    const fmAstra: ResolvedMotionClaudeModel = {
-      id: 'fm-gpt-6.2-astra',
-      displayName: 'GPT-6.2 Astra (FreeModel)',
-      modelKey: 'gpt-6.2-astra',
-      providerSlug: 'freemodel',
-      baseUrl: FREEMODEL_BASE_URL,
-      envKeyName: 'FREEMODEL_API_KEY',
-      maxOutputTokens: 4096,
-    };
-    if (!gpt.some((c) => c.providerSlug === 'freemodel' && c.modelKey === 'gpt-6.2-astra')) {
-      gpt.push(fmAstra);
-    }
-  }
+
   try {
     for (const fb of resolveMotionModelCandidatesForStage('script')) {
       if (!isSkipped(skippedProviderUntil, fb.providerSlug) && !gpt.some((c) => c.id === fb.id)) {
@@ -195,25 +181,7 @@ export function resolveClaudeMotionCandidates(preferredModelId?: string): Resolv
 
   const claude = queryActiveModelsByPattern(/\b(claude|anthropic)\b/i, effectivePreferred);
 
-  // Append FreeModel's free Claude Haiku 5.5 as reliable backup if upgraded/paid models are unavailable
-  if (isProviderEnvConfigured('FREEMODEL_API_KEY')) {
-    const fmHaiku: ResolvedMotionClaudeModel = {
-      id: 'fm-claude-haiku-5.5',
-      displayName: 'Claude Haiku 5.5 (FreeModel)',
-      modelKey: 'claude-haiku-5.5',
-      providerSlug: 'freemodel',
-      baseUrl: FREEMODEL_BASE_URL,
-      envKeyName: 'FREEMODEL_API_KEY',
-      maxOutputTokens: 4096,
-    };
-    const skipKey = `${fmHaiku.providerSlug}:${fmHaiku.modelKey.toLowerCase()}`;
-    if (
-      !isSkipped(skippedModelUntil, skipKey) &&
-      !claude.some((c) => c.providerSlug === 'freemodel' && c.modelKey === fmHaiku.modelKey)
-    ) {
-      claude.push(fmHaiku);
-    }
-  }
+
   try {
     for (const fb of resolveMotionModelCandidatesForStage('renderCode')) {
       if (!isSkipped(skippedProviderUntil, fb.providerSlug) && !claude.some((c) => c.id === fb.id)) {

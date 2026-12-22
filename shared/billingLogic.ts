@@ -665,6 +665,32 @@ export function parseFriendlyProviderError(rawInput: unknown, context: 'chat' | 
 
   const lower = extracted.toLowerCase();
 
+  // OpenRouter / upstream free-model privacy or data-policy restriction
+  if (
+    lower.includes('data policy') ||
+    lower.includes('free model publication') ||
+    lower.includes('no endpoints found matching your data policy')
+  ) {
+    return 'This free model is blocked by provider privacy settings. Enable free-model data policy in your OpenRouter privacy settings, or switch to another model.';
+  }
+
+  // Upstream rate limits or high traffic (check BEFORE broad provider-name match so OpenRouter 429s report accurately)
+  const isRateLimitError =
+    errorCode === 429 ||
+    errorCode === 503 ||
+    lower.includes('429') ||
+    lower.includes('503') ||
+    lower.includes('rate limit') ||
+    lower.includes('rate-limit') ||
+    lower.includes('too many requests') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    lower.includes('temporarily rate-limited');
+  if (isRateLimitError && !(lower.includes('limit: 0') && lower.includes('quota'))) {
+    return 'The AI system is currently experiencing high demand. Please wait a few seconds and try again.';
+  }
+
   // Upstream provider auth, billing, credit exhaustion, spending limit, or missing server key
   if (
     errorCode === 401 ||
@@ -708,19 +734,7 @@ export function parseFriendlyProviderError(rawInput: unknown, context: 'chat' | 
     return 'The AI system is temporarily experiencing a service interruption. Please try again in a few moments or switch to another available model.';
   }
 
-  // Upstream rate limits or high traffic
-  if (
-    errorCode === 429 ||
-    errorCode === 503 ||
-    lower.includes('429') ||
-    lower.includes('503') ||
-    lower.includes('rate limit') ||
-    lower.includes('too many requests') ||
-    lower.includes('resource_exhausted') ||
-    lower.includes('high demand') ||
-    lower.includes('overloaded') ||
-    lower.includes('unavailable')
-  ) {
+  if (lower.includes('unavailable')) {
     return 'The AI system is currently experiencing high demand. Please wait a few seconds and try again.';
   }
 

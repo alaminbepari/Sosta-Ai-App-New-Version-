@@ -223,25 +223,13 @@ export function resolveFileStudioModel(preferredModelId?: string): ResolvedFileS
     return preferred;
   }
 
-  if (getActiveFreeModelApiKeyChain().length > 0) {
-    return {
-      id: 'auto-freemodel',
-      displayName: 'FreeModel Auto',
-      modelKey: 'gpt-6-luna',
-      providerSlug: 'freemodel',
-      baseUrl: FREEMODEL_BASE_URL,
-      envKeyName: 'FREEMODEL_API_KEY',
-      maxOutputTokens: 8192,
-    };
-  }
-
   return {
-    id: 'auto-gemini',
-    displayName: 'Gemini Auto',
-    modelKey: 'gemini-2.5-flash',
-    providerSlug: 'google',
-    baseUrl: '',
-    envKeyName: 'GEMINI_API_KEY',
+    id: 'auto-openrouter',
+    displayName: 'OpenRouter Auto',
+    modelKey: 'openai/gpt-6-luna',
+    providerSlug: 'openrouter',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    envKeyName: 'OPENROUTER_API_KEY',
     maxOutputTokens: 8192,
   };
 }
@@ -275,14 +263,7 @@ function findConfiguredPaidImageModel(preferredModel?: PreferredStudioModelConte
     }
   };
 
-  if (isProviderEnvConfigured('OPENAI_API_KEY')) {
-    pushUnique({
-      displayName: 'GPT Image 1',
-      modelKey: 'gpt-image-1',
-      providerSlug: 'openai',
-      baseUrl: 'https://api.openai.com/v1',
-    });
-  }
+
 
   const rows = db
     .prepare(
@@ -308,14 +289,7 @@ function findConfiguredPaidImageModel(preferredModel?: PreferredStudioModelConte
     });
   }
 
-  if (isProviderEnvConfigured('GEMINI_API_KEY')) {
-    pushUnique({
-      displayName: 'Gemini Flash Image',
-      modelKey: 'gemini-2.5-flash-image',
-      providerSlug: 'google',
-      baseUrl: '',
-    });
-  }
+
 
   if (isProviderEnvConfigured('OPENROUTER_API_KEY')) {
     pushUnique({

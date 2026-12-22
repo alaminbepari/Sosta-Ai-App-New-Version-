@@ -42,54 +42,6 @@ export const OFFICIAL_PROVIDER_PRESETS: readonly ProviderPreset[] = [
     defaultRateLimitRpm: 120,
     protocol: 'openrouter',
   },
-  {
-    id: 'prov-freemodel',
-    slug: 'freemodel',
-    name: 'FreeModel (freemodel.in)',
-    shortDescription: 'OpenAI-compatible unified API for GPT-6, Claude 5.5, Gemini 4, Grok 4, DeepSeek V4, Kimi & Qwen via freemodel.in',
-    baseUrl: 'https://freemodel.in/v1',
-    envKeyName: 'FREEMODEL_API_KEY',
-    defaultFamilyId: 'chatgpt',
-    defaultTimeoutMs: 90000,
-    defaultRateLimitRpm: 120,
-    protocol: 'openai_compatible',
-  },
-  {
-    id: 'prov-google',
-    slug: 'google',
-    name: 'Google Gemini',
-    shortDescription: 'Official Google Gemini API (Gemini 2.5/3/4, Flash, Pro, Imagen, Veo)',
-    baseUrl: 'https://generativelanguage.googleapis.com',
-    envKeyName: 'GEMINI_API_KEY',
-    defaultFamilyId: 'gemini',
-    defaultTimeoutMs: 60000,
-    defaultRateLimitRpm: 120,
-    protocol: 'google',
-  },
-  {
-    id: 'prov-openai',
-    slug: 'openai',
-    name: 'OpenAI (GPT)',
-    shortDescription: 'Official OpenAI API (GPT-5, GPT-4.1, GPT-4o, o3, o4-mini, GPT Image)',
-    baseUrl: 'https://api.openai.com/v1',
-    envKeyName: 'OPENAI_API_KEY',
-    defaultFamilyId: 'chatgpt',
-    defaultTimeoutMs: 60000,
-    defaultRateLimitRpm: 90,
-    protocol: 'openai',
-  },
-  {
-    id: 'prov-anthropic',
-    slug: 'anthropic',
-    name: 'Anthropic (Claude)',
-    shortDescription: 'Official Anthropic Claude API (Claude Opus 4, Sonnet 4, Haiku 3.5)',
-    baseUrl: 'https://api.anthropic.com/v1',
-    envKeyName: 'ANTHROPIC_API_KEY',
-    defaultFamilyId: 'claude',
-    defaultTimeoutMs: 90000,
-    defaultRateLimitRpm: 60,
-    protocol: 'anthropic',
-  },
 ];
 
 export interface HubProviderRow {
@@ -911,96 +863,15 @@ export async function fetchModelsForProviderRoute(
     };
   }
 
-  const now = Date.now();
-  const cached = routeCache.get(provider.id);
-  if (!forceRefresh && cached && now - cached.fetchedAt < ROUTE_CACHE_TTL_MS) {
+  if (slug !== 'openrouter') {
     return {
-      models: cached.models,
-      source: cached.source === 'live' ? 'cache' : 'catalog',
-      errorNote: cached.errorNote,
+      models: [],
+      source: 'catalog',
+      errorNote: 'Only the OpenRouter API provider is enabled in this app.',
     };
   }
 
-  const apiKey = resolveProviderApiKey(provider.envKeyName);
-
-  // FreeModel (freemodel.in) exposes a public /v1/models catalog with live pricing & capabilities
-  if (slug === 'freemodel') {
-    const keyNotice = apiKey
-      ? undefined
-      : `${provider.envKeyName} is not set in server Secrets yet. Showing live freemodel.in catalog; add ${provider.envKeyName} in Settings > Secrets to run requests.`;
-    try {
-      const liveModels = await fetchLiveFreeModelModels(provider, apiKey);
-      if (liveModels.length > 0) {
-        routeCache.set(provider.id, {
-          models: liveModels,
-          source: 'live',
-          fetchedAt: now,
-          errorNote: keyNotice,
-        });
-        return { models: liveModels, source: 'live', errorNote: keyNotice };
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Live FreeModel sync failed.';
-      const fallback = getCuratedCatalogForProvider(provider);
-      routeCache.set(provider.id, {
-        models: fallback,
-        source: 'catalog',
-        fetchedAt: now,
-        errorNote: msg,
-      });
-      return { models: fallback, source: 'catalog', errorNote: msg };
-    }
-    const fallback = getCuratedCatalogForProvider(provider);
-    return { models: fallback, source: 'catalog', errorNote: keyNotice };
-  }
-
-  if (!apiKey) {
-    const fallback = getCuratedCatalogForProvider(provider);
-    return {
-      models: fallback,
-      source: 'catalog',
-      errorNote: `${provider.envKeyName} is not set in server Secrets yet. Showing official catalog; set ${provider.envKeyName} to sync live API models.`,
-    };
-  }
-
-  try {
-    let liveModels: HubDiscoveredModel[] = [];
-    if (slug === 'google') {
-      liveModels = await fetchLiveGoogleGeminiModels(provider, apiKey);
-    } else if (slug === 'openai') {
-      liveModels = await fetchLiveOpenAIModels(provider, apiKey);
-    } else if (slug === 'anthropic') {
-      liveModels = await fetchLiveAnthropicModels(provider, apiKey);
-    } else {
-      liveModels = await fetchLiveOpenAICompatibleModels(provider, apiKey);
-    }
-
-    if (liveModels.length > 0) {
-      routeCache.set(provider.id, {
-        models: liveModels,
-        source: 'live',
-        fetchedAt: now,
-      });
-      return { models: liveModels, source: 'live' };
-    }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Live model sync failed.';
-    const fallback = getCuratedCatalogForProvider(provider);
-    routeCache.set(provider.id, {
-      models: fallback,
-      source: 'catalog',
-      fetchedAt: now,
-      errorNote: msg,
-    });
-    return {
-      models: fallback,
-      source: 'catalog',
-      errorNote: msg,
-    };
-  }
-
-  const fallback = getCuratedCatalogForProvider(provider);
-  return { models: fallback, source: 'catalog' };
+  return { models: [], source: 'catalog' };
 }
 
 export function searchHubDiscoveredModels(

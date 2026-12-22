@@ -3243,9 +3243,6 @@ function seedInitialCatalog(): void {
     .get() as { value: string } | undefined;
   if (!freemodelActiveMigrated) {
     db.prepare(
-      "UPDATE ai_providers SET is_active = 1, base_url = 'https://freemodel.in/v1', updated_at = ? WHERE slug = 'freemodel'"
-    ).run(now);
-    db.prepare(
       'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
     ).run('freemodelActiveDefaultV1', 'true', now);
   }

@@ -227,6 +227,11 @@ export function mapModelKeyToFreeModel(modelKey: string): string {
     return 'claude-sonnet-5-5';
   }
 
+  // Google Gemma models are not hosted on FreeModel — fall back to a reliable fast model
+  if (unprefixed.startsWith('gemma')) {
+    return 'gpt-6-luna';
+  }
+
   // Google / Gemini family
   if (lower.startsWith('google/') || unprefixed.startsWith('gemini-')) {
     if (unprefixed.includes('carbon')) return 'gemini-4-carbon';
@@ -505,6 +510,31 @@ export function isOpenRouterModelUnavailable(
     return false;
   }
   return true;
+}
+
+const OPENROUTER_MODEL_SCOPED_ERROR_REGEX =
+  /invalid model|not a valid model|model.*not found|does not exist|no endpoints found|data policy|free model publication|privacy|moderation|provider returned error|not available in your region|not supported/i;
+
+export function isOpenRouterModelScopedError(errText: string, modelKey: string): boolean {
+  if (OPENROUTER_MODEL_SCOPED_ERROR_REGEX.test(errText || '')) {
+    return true;
+  }
+  const lower = (errText || '').toLowerCase();
+  const isAccountWideAuthOrCredit =
+    lower.includes('no auth credentials') ||
+    lower.includes('user not found') ||
+    lower.includes('invalid api key') ||
+    lower.includes('incorrect api key') ||
+    lower.includes('invalid_api_key') ||
+    lower.includes('insufficient credits') ||
+    lower.includes('requires more credits') ||
+    lower.includes('exceed your available credits') ||
+    lower.includes("key's monthly limit") ||
+    lower.includes('monthly spending limit');
+  if (isAccountWideAuthOrCredit) {
+    return false;
+  }
+  return /:free$/i.test((modelKey || '').trim());
 }
 
 let firstByteTimeoutOverrideMs: number | null = null;
@@ -1262,7 +1292,8 @@ async function streamGoogleGemini(params: StreamCompletionParams): Promise<Strea
 
 async function streamOpenAICompatible(
   params: StreamCompletionParams,
-  apiKey: string
+  apiKey: string,
+  options?: { skipFreeModelBackup?: boolean }
 ): Promise<StreamCompletionResult> {
   const endpoint = `${normalizeProviderBaseUrl(params.baseUrl, params.providerSlug)}/chat/completions`;
   const useCacheControl =
@@ -1568,11 +1599,7 @@ async function streamOpenAICompatible(
     : 'none';
   let overrideModelKey: string | undefined;
 
-  const hasAnyBackupProvider =
-    (params.providerSlug === 'openrouter' &&
-      (getActiveFreeModelApiKeyChain().length > 0 || Boolean(resolveProviderApiKey('GEMINI_API_KEY')))) ||
-    (params.providerSlug === 'freemodel' &&
-      (getActiveFreeModelApiKeyChain().length > 1 || Boolean(resolveProviderApiKey('GEMINI_API_KEY'))));
+  const hasAnyBackupProvider = false;
 
   const firstByteTimeoutMs = resolveFirstByteTimeoutMs(hasAnyBackupProvider);
 
@@ -1894,7 +1921,9 @@ async function streamOpenAICompatible(
     const errText = await response.text().catch(() => '');
     const isInvalidModel400 =
       (params.providerSlug === 'openrouter' || params.providerSlug === 'freemodel') &&
-      /invalid model|not a valid model|model.*not found|does not exist|no endpoints found/i.test(errText);
+      /invalid model|not a valid model|model.*not found|does not exist|no endpoints found|data policy|free model publication/i.test(
+        errText
+      );
     if (isInvalidModel400) {
       if (params.providerSlug === 'openrouter') {
         markOpenRouterModelUnavailable(apiKey, params.modelKey);
@@ -1950,26 +1979,32 @@ async function streamOpenAICompatible(
       response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
     } else if (
       params.providerSlug === 'freemodel' &&
+      !options?.skipFreeModelBackup &&
       !FREEMODEL_BILLING_OR_AUTH_REGEX.test(errText)
     ) {
-      overrideModelKey = 'gpt-6-luna';
-      response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
-      if (
-        !response.ok &&
-        response.status !== 401 &&
-        response.status !== 402 &&
-        response.status !== 403 &&
-        response.status !== 429
-      ) {
-        overrideModelKey = 'claude-haiku-5.5';
-        omitMaxTokens = true;
+      const currentFmModel = overrideModelKey || mapModelKeyToFreeModel(params.modelKey);
+      const innerBackups = ['gpt-6-luna', 'claude-haiku-5.5', 'glm-5.3-flash'].filter(
+        (m) => m !== currentFmModel
+      );
+      for (const backupModel of innerBackups) {
+        overrideModelKey = backupModel;
+        if (backupModel === 'claude-haiku-5.5') {
+          omitMaxTokens = true;
+        }
         response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
+        if (
+          response.ok ||
+          response.status === 401 ||
+          response.status === 402 ||
+          response.status === 403 ||
+          response.status === 429
+        ) {
+          break;
+        }
       }
       break;
     } else {
-      const hasFallback =
-        params.providerSlug === 'openrouter' &&
-        (getActiveFreeModelApiKeyChain().length > 0 || Boolean(resolveProviderApiKey('GEMINI_API_KEY')));
+      const hasFallback = false;
       if (hasFallback && (response.status === 401 || response.status === 402 || response.status === 403 || response.status === 429)) {
         console.warn(`[AI Router] ${params.providerSlug} HTTP ${response.status}; switching to fallback provider.`);
       } else {
@@ -1980,12 +2015,11 @@ async function streamOpenAICompatible(
   }
 
   // If OpenRouter rejects with 402 due to max_tokens exceeding remaining credit budget,
-  // either retry within remaining budget or immediately cache exhaustion & fail over to FreeModel.
+  // either retry within remaining budget or immediately cache exhaustion.
   for (let creditRetry = 0; creditRetry < 3 && !response.ok && response.status === 402 && params.providerSlug === 'openrouter'; creditRetry++) {
     const errText = await response.text().catch(() => '');
     const affordableBudget = parseOpenRouterAffordableTokens(errText);
-    const hasOpenRouterBackup =
-      getActiveFreeModelApiKeyChain().length > 0 || Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
+    const hasOpenRouterBackup = false;
     if (affordableBudget === null && hasOpenRouterBackup) {
       markOpenRouterKeyExhausted(apiKey);
       console.warn('[AI Router] OpenRouter credits too low (HTTP 402); failing over to backup provider.');
@@ -2002,20 +2036,14 @@ async function streamOpenAICompatible(
       response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
     } else {
       markOpenRouterKeyExhausted(apiKey);
-      if (hasOpenRouterBackup) {
-        console.warn('[AI Router] OpenRouter credits exhausted (HTTP 402); failing over to backup provider.');
-      } else {
-        console.error(`[AI Router] ${params.providerSlug} HTTP 402:`, errText.slice(0, 400));
-      }
+      console.error(`[AI Router] ${params.providerSlug} HTTP 402:`, errText.slice(0, 400));
       throw new ProviderHttpError(parseFriendlyProviderError(errText || 'HTTP 402', 'chat'), 402, errText);
     }
   }
 
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
-    const hasOpenRouterBackup =
-      params.providerSlug === 'openrouter' &&
-      (getActiveFreeModelApiKeyChain().length > 0 || Boolean(resolveProviderApiKey('GEMINI_API_KEY')));
+    const hasOpenRouterBackup = false;
     const isFallbackableOpenRouterStatus =
       response.status === 400 ||
       response.status === 401 ||
@@ -2031,8 +2059,14 @@ async function streamOpenAICompatible(
         response.status === 403 ||
         response.status === 429);
     if (params.providerSlug === 'openrouter') {
-      if (response.status === 401 || response.status === 402 || response.status === 403) {
+      if (response.status === 401) {
         markOpenRouterKeyExhausted(apiKey);
+      } else if (response.status === 402 || response.status === 403) {
+        if (isOpenRouterModelScopedError(errText, params.modelKey)) {
+          markOpenRouterModelUnavailable(apiKey, params.modelKey);
+        } else {
+          markOpenRouterKeyExhausted(apiKey);
+        }
       } else if (response.status === 400 || response.status === 404) {
         markOpenRouterModelUnavailable(apiKey, params.modelKey);
       }
@@ -2497,7 +2531,8 @@ async function executeFreeModelKeyChain<T>(params: {
 }
 
 async function streamFreeModelWithFailover(
-  params: StreamCompletionParams
+  params: StreamCompletionParams,
+  options?: { skipFreeModelBackup?: boolean }
 ): Promise<StreamCompletionResult> {
   let emittedVisibleChunks = false;
   return executeFreeModelKeyChain({
@@ -2519,7 +2554,8 @@ async function streamFreeModelWithFailover(
             params.onChunk(delta);
           },
         },
-        candidateKey
+        candidateKey,
+        options
       );
     },
   });
@@ -2528,46 +2564,16 @@ async function streamFreeModelWithFailover(
 export async function routeStreamingCompletion(
   params: StreamCompletionParams
 ): Promise<StreamCompletionResult> {
-  const isOpenRouterProvider = params.providerSlug === 'openrouter';
-  const isFreeModelProvider = params.providerSlug === 'freemodel';
-  const freeModelChain = getActiveFreeModelApiKeyChain();
-  const hasFreeModelKey = freeModelChain.length > 0;
-  const hasDirectGeminiKey = Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
+  if (params.providerSlug !== 'openrouter') {
+    throw new Error('Only the OpenRouter API provider is enabled in this app.');
+  }
 
-  const apiKey = resolveProviderApiKey(params.envKeyName);
-  const openRouterInCooldown =
-    isOpenRouterProvider &&
-    Boolean(apiKey) &&
-    (isOpenRouterKeyExhausted(apiKey) || isOpenRouterModelUnavailable(apiKey, params.modelKey));
-  if (!apiKey || (openRouterInCooldown && (hasFreeModelKey || hasDirectGeminiKey))) {
-    if (isOpenRouterProvider && hasFreeModelKey) {
-      try {
-        return await streamFreeModelWithFailover({
-          ...params,
-          providerSlug: 'freemodel',
-          baseUrl: FREEMODEL_BASE_URL,
-          envKeyName: 'FREEMODEL_API_KEY',
-          modelKey: mapModelKeyToFreeModel(normalizeOpenRouterModelKey(params.modelKey)),
-        });
-      } catch (fmErr) {
-        if (!hasDirectGeminiKey || params.signal.aborted) {
-          throw fmErr;
-        }
-      }
-    }
-    if (isOpenRouterProvider && hasDirectGeminiKey) {
-      return await streamGoogleGemini({
-        ...params,
-        providerSlug: 'google',
-        modelKey: normalizeDirectGeminiTextModel(params.modelKey),
-      });
-    }
-    if (!apiKey) {
-      console.error(`[AI Router] Missing ${params.envKeyName} for ${params.providerSlug}`);
-      throw new Error(
-        parseFriendlyProviderError(`${params.envKeyName} is not configured on the server.`, 'chat')
-      );
-    }
+  const apiKey = resolveProviderApiKey('OPENROUTER_API_KEY');
+  if (!apiKey) {
+    console.error('[AI Router] Missing OPENROUTER_API_KEY for openrouter');
+    throw new Error(
+      parseFriendlyProviderError('OPENROUTER_API_KEY is not configured on the server.', 'chat')
+    );
   }
 
   let attempt = 0;
@@ -2578,21 +2584,15 @@ export async function routeStreamingCompletion(
     let emittedOnAttempt = false;
     const trackedParams: StreamCompletionParams = {
       ...params,
+      providerSlug: 'openrouter',
+      envKeyName: 'OPENROUTER_API_KEY',
+      baseUrl: params.baseUrl || 'https://openrouter.ai/api/v1',
       onChunk: (delta) => {
         if (delta) emittedOnAttempt = true;
         params.onChunk(delta);
       },
     };
     try {
-      if (params.providerSlug === 'google') {
-        return await streamGoogleGemini(trackedParams);
-      }
-      if (params.providerSlug === 'anthropic') {
-        return await streamAnthropic(trackedParams, apiKey);
-      }
-      if (isFreeModelProvider) {
-        return await streamFreeModelWithFailover(trackedParams);
-      }
       return await streamOpenAICompatible(trackedParams, apiKey);
     } catch (err) {
       lastError = err;
@@ -2600,83 +2600,9 @@ export async function routeStreamingCompletion(
         throw err;
       }
       const msg = err instanceof Error ? err.message : String(err);
-      if (
-        isOpenRouterProvider &&
-        (hasFreeModelKey || hasDirectGeminiKey) &&
-        shouldFallbackFromOpenRouter(err)
-      ) {
-        if (hasFreeModelKey) {
-          const freeModelKey = mapModelKeyToFreeModel(normalizeOpenRouterModelKey(params.modelKey));
-          try {
-            return await streamFreeModelWithFailover({
-              ...trackedParams,
-              providerSlug: 'freemodel',
-              baseUrl: FREEMODEL_BASE_URL,
-              envKeyName: 'FREEMODEL_API_KEY',
-              modelKey: freeModelKey,
-            });
-          } catch (fmErr) {
-            if (freeModelKey !== 'claude-haiku-5.5' && !params.signal.aborted) {
-              try {
-                return await streamFreeModelWithFailover({
-                  ...trackedParams,
-                  providerSlug: 'freemodel',
-                  baseUrl: FREEMODEL_BASE_URL,
-                  envKeyName: 'FREEMODEL_API_KEY',
-                  modelKey: 'claude-haiku-5.5',
-                });
-              } catch {
-                // Fall through to Gemini or throw original error
-              }
-            }
-            if (!hasDirectGeminiKey || params.signal.aborted) {
-              throw fmErr;
-            }
-          }
-        }
-        return await streamGoogleGemini({
-          ...trackedParams,
-          providerSlug: 'google',
-          modelKey: normalizeDirectGeminiTextModel(params.modelKey),
-        });
-      }
-      if (
-        isFreeModelProvider &&
-        hasDirectGeminiKey &&
-        shouldFailoverFreeModelKey(err)
-      ) {
-        console.warn('[AI Router] FreeModel failed; failing over to direct Google Gemini.');
-        return await streamGoogleGemini({
-          ...trackedParams,
-          providerSlug: 'google',
-          modelKey: normalizeDirectGeminiTextModel(params.modelKey),
-        });
-      }
       const isTransient = msg.includes('429') || msg.includes('503') || msg.includes('502') || msg.includes('504') || msg.toLowerCase().includes('timeout');
       attempt += 1;
       if (!isTransient || attempt >= maxAttempts) {
-        const hasGroqKey = Boolean(resolveProviderApiKey('GROQ_API_KEY'));
-        if (isTransient && !params.signal.aborted && params.providerSlug !== 'groq' && hasGroqKey) {
-          console.warn(`[AI Router] ${params.providerSlug} transient failure; failing over to Groq LPU.`);
-          return await streamOpenAICompatible(
-            {
-              ...trackedParams,
-              providerSlug: 'groq',
-              baseUrl: 'https://api.groq.com/openai/v1',
-              envKeyName: 'GROQ_API_KEY',
-              modelKey: 'llama-3.3-70b-versatile',
-            },
-            resolveProviderApiKey('GROQ_API_KEY')!
-          );
-        }
-        if (isTransient && !params.signal.aborted && params.providerSlug !== 'google' && hasDirectGeminiKey) {
-          console.warn(`[AI Router] ${params.providerSlug} transient failure; failing over to direct Google Gemini.`);
-          return await streamGoogleGemini({
-            ...trackedParams,
-            providerSlug: 'google',
-            modelKey: normalizeDirectGeminiTextModel(params.modelKey),
-          });
-        }
         throw err;
       }
       await sleep(500 * Math.pow(2, attempt - 1));
@@ -2773,145 +2699,7 @@ export async function routeImageGeneration(params: {
     };
   }
 
-  if (params.providerSlug === 'google') {
-    const ai = getGeminiClient();
-    const caps = getImageModelCapabilities(params.modelKey);
-    const normalized = normalizeImageGenerationParams(
-      params.modelKey,
-      params.aspectRatio,
-      params.imageSize
-    );
-
-    const parts: Array<{ text?: string; inlineData?: { data: string; mimeType: string } }> = [];
-    if (params.referenceImage) {
-      parts.push({
-        inlineData: {
-          data: params.referenceImage.dataBase64,
-          mimeType: params.referenceImage.mimeType,
-        },
-      });
-    }
-    parts.push({ text: params.prompt });
-
-    const imageConfig: Record<string, string> = {
-      aspectRatio: normalized.aspectRatio,
-    };
-    if (caps.supportsImageSize && normalized.imageSize) {
-      imageConfig.imageSize = normalized.imageSize;
-    }
-
-    const config: Record<string, unknown> = { imageConfig };
-    if (params.useGoogleSearch && caps.supportsGoogleSearch) {
-      if (caps.supportsImageSearch) {
-        config.tools = [
-          {
-            googleSearch: {
-              searchTypes: {
-                webSearch: {},
-                imageSearch: {},
-              },
-            },
-          },
-        ];
-      } else {
-        config.tools = [{ googleSearch: {} }];
-      }
-    }
-
-    try {
-      const response = await ai.models.generateContent({
-        model: params.modelKey,
-        contents: { parts },
-        config: config as Parameters<typeof ai.models.generateContent>[0]['config'],
-      });
-
-      let imageDataUrl = '';
-      let revisedPrompt = '';
-      for (const part of response.candidates?.[0]?.content?.parts ?? []) {
-        if (part.inlineData?.data) {
-          const mime = part.inlineData.mimeType ?? 'image/png';
-          imageDataUrl = `data:${mime};base64,${part.inlineData.data}`;
-        } else if (part.text) {
-          revisedPrompt += part.text;
-        }
-      }
-      if (!imageDataUrl) {
-        throw new Error(
-          'Image generation is temporarily unavailable right now. Please try again in a few moments or switch to another image model.'
-        );
-      }
-      return { imageDataUrl, revisedPrompt: revisedPrompt || undefined };
-    } catch (err) {
-      throw new Error(formatProviderError(err, 'image'));
-    }
-  }
-
-  if (params.providerSlug === 'openai') {
-    const apiKey = resolveProviderApiKey('OPENAI_API_KEY');
-    if (!apiKey) {
-      console.error('[AI Router] OPENAI_API_KEY is not configured on the server.');
-      throw new Error(parseFriendlyProviderError('OPENAI_API_KEY is not configured on the server.', 'image'));
-    }
-    const requestedModel = (params.modelKey || '').trim() || 'gpt-image-1';
-    const isGptImage = /^gpt-image/i.test(requestedModel);
-    const sizeMap: Record<string, string> = isGptImage
-      ? {
-          '1:1': '1024x1024',
-          '16:9': '1536x1024',
-          '9:16': '1024x1536',
-          '4:3': '1536x1024',
-          '3:4': '1024x1536',
-        }
-      : {
-          '1:1': '1024x1024',
-          '16:9': '1792x1024',
-          '9:16': '1024x1792',
-          '4:3': '1024x1024',
-          '3:4': '1024x1024',
-        };
-    const openaiBody: Record<string, unknown> = {
-      model: requestedModel,
-      prompt: params.prompt,
-      n: 1,
-      size: sizeMap[params.aspectRatio] || '1024x1024',
-    };
-    if (!isGptImage) {
-      openaiBody.response_format = 'b64_json';
-    } else {
-      const cleanPrompt = params.prompt.trim();
-      const needsMediumQuality =
-        cleanPrompt.length >= 120 ||
-        /[\u0980-\u09FF]/.test(cleanPrompt) ||
-        /\b(poster|thumbnail|banner|flyer|logo|card|infographic|invitation|certificate|menu|brochure|typography|headline|quote|text|4k|8k|hd|ultra|detailed|photorealistic|studio|product|portrait|cinematic|luxury|professional|পোস্টার|থাম্বনেইল|ব্যানার|লোগো|কার্ড|অফার|ডিসকাউন্ট|ডিজাইন|লিখ)\b/i.test(
-          cleanPrompt
-        );
-      openaiBody.quality = needsMediumQuality ? 'medium' : 'low';
-    }
-    const res = await fetch('https://api.openai.com/v1/images/generations', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify(openaiBody),
-    });
-    if (!res.ok) {
-      const txt = await res.text().catch(() => '');
-      console.error(`[AI Router] OpenAI Image HTTP ${res.status}:`, txt.slice(0, 400));
-      throw new Error(parseFriendlyProviderError(txt || `HTTP ${res.status}`, 'image'));
-    }
-    const json = (await res.json()) as {
-      data?: Array<{ b64_json?: string; revised_prompt?: string }>;
-    };
-    const b64 = json.data?.[0]?.b64_json;
-    if (!b64) throw new Error('Image generation did not return an image. Please try again.');
-    return {
-      imageDataUrl: `data:image/png;base64,${b64}`,
-      revisedPrompt: json.data?.[0]?.revised_prompt,
-    };
-  }
-
-  throw new Error(`Provider ${params.providerSlug} does not support image generation.`);
+  throw new Error('Only the OpenRouter API provider is enabled for image generation.');
 }
 
 export async function routeVideoGeneration(params: {
@@ -2933,8 +2721,8 @@ export async function routeVideoGeneration(params: {
   duration: '5s' | '8s' | '10s' | '15s';
   providerCostUsd?: number;
 }> {
-  if (params.providerSlug !== 'google' && params.providerSlug !== 'openrouter') {
-    throw new Error(`Provider ${params.providerSlug} does not support video generation.`);
+  if (params.providerSlug !== 'openrouter') {
+    throw new Error('Only the OpenRouter API provider is enabled for video generation.');
   }
 
   const hasStart = Boolean(params.referenceImage);
@@ -2945,7 +2733,7 @@ export async function routeVideoGeneration(params: {
 
   if (params.providerSlug === 'openrouter') {
     const openRouterKey = resolveProviderApiKey('OPENROUTER_API_KEY');
-    const geminiKey = resolveProviderApiKey('GEMINI_API_KEY');
+    const geminiKey: string | undefined = undefined;
     const baseUrl = (params.baseUrl || 'https://openrouter.ai/api/v1').replace(/\/$/, '');
 
     if (openRouterKey) {
@@ -3097,7 +2885,7 @@ export async function routeVideoGeneration(params: {
     if (!geminiKey) {
       throw new Error(
         openRouterKey
-          ? 'OpenRouter video model did not return video bytes. Verify your OpenRouter account credits or configure GEMINI_API_KEY as a fallback.'
+          ? 'OpenRouter video model did not return video bytes. Verify your OpenRouter account credits or switch to another OpenRouter video model.'
           : 'OPENROUTER_API_KEY is not configured on this server. Add your OpenRouter API key in Settings > Secrets.'
       );
     }
@@ -3276,16 +3064,12 @@ export async function enhanceVideoPromptWithOpenRouter(params: {
   motionIntensity?: 'subtle' | 'normal' | 'dynamic';
   aspectRatio?: '16:9' | '9:16';
 }): Promise<{ enhancedPrompt: string }> {
-  const openRouterKey = resolveProviderApiKey('OPENROUTER_API_KEY');
-  const freeModelKey = resolveProviderApiKey('FREEMODEL_API_KEY');
-  const apiKey = openRouterKey || freeModelKey;
+  const apiKey = resolveProviderApiKey('OPENROUTER_API_KEY');
   if (!apiKey) {
     throw new Error(
-      'OPENROUTER_API_KEY or FREEMODEL_API_KEY is not configured on this server. Add an API key in Settings > Secrets to enhance prompts.'
+      'OPENROUTER_API_KEY is not configured on this server. Add your OpenRouter API key in Settings > Secrets to enhance prompts.'
     );
   }
-  const useFreeModel =
-    (!openRouterKey || isOpenRouterKeyExhausted(openRouterKey)) && Boolean(freeModelKey);
 
   const hints = [
     params.style ? `Style preference: ${params.style}` : null,
@@ -3310,49 +3094,31 @@ export async function enhanceVideoPromptWithOpenRouter(params: {
     .filter(Boolean)
     .join('\n\n');
 
-  const candidateAttempts: Array<{ modelKey: string; timeoutMs: number }> = useFreeModel
-    ? [
-        { modelKey: 'gpt-6-luna', timeoutMs: 18_000 },
-        { modelKey: 'gemini-4-hydrogen', timeoutMs: 18_000 },
-      ]
-    : [
-        { modelKey: 'openai/gpt-6-luna', timeoutMs: 18_000 },
-        { modelKey: 'openrouter/free', timeoutMs: 18_000 },
-        { modelKey: 'google/gemini-3.1-flash-lite-preview', timeoutMs: 18_000 },
-      ];
+  const candidateAttempts: Array<{ modelKey: string; timeoutMs: number }> = [
+    { modelKey: 'openai/gpt-6-luna', timeoutMs: 18_000 },
+    { modelKey: 'openrouter/free', timeoutMs: 18_000 },
+    { modelKey: 'google/gemini-3.1-flash-lite-preview', timeoutMs: 18_000 },
+  ];
 
   let lastErrorMsg = 'Could not enhance prompt right now.';
 
   for (const candidate of candidateAttempts) {
     try {
-      const result = useFreeModel
-        ? await streamFreeModelWithFailover({
-            providerSlug: 'freemodel',
-            baseUrl: FREEMODEL_BASE_URL,
-            envKeyName: 'FREEMODEL_API_KEY',
-            modelKey: candidate.modelKey,
-            systemInstruction,
-            messages: [{ role: 'user', content: userPrompt }],
-            maxOutputTokens: 1200,
-            maxRetries: 0,
-            signal: AbortSignal.timeout(candidate.timeoutMs),
-            onChunk: () => {},
-          })
-        : await streamOpenAICompatible(
-            {
-              providerSlug: 'openrouter',
-              baseUrl: 'https://openrouter.ai/api/v1',
-              envKeyName: 'OPENROUTER_API_KEY',
-              modelKey: candidate.modelKey,
-              systemInstruction,
-              messages: [{ role: 'user', content: userPrompt }],
-              maxOutputTokens: 1200,
-              maxRetries: 0,
-              signal: AbortSignal.timeout(candidate.timeoutMs),
-              onChunk: () => {},
-            },
-            apiKey
-          );
+      const result = await streamOpenAICompatible(
+        {
+          providerSlug: 'openrouter',
+          baseUrl: 'https://openrouter.ai/api/v1',
+          envKeyName: 'OPENROUTER_API_KEY',
+          modelKey: candidate.modelKey,
+          systemInstruction,
+          messages: [{ role: 'user', content: userPrompt }],
+          maxOutputTokens: 1200,
+          maxRetries: 0,
+          signal: AbortSignal.timeout(candidate.timeoutMs),
+          onChunk: () => {},
+        },
+        apiKey
+      );
       const cleaned = result.fullText
         .trim()
         .replace(/^["'`]+|["'`]+$/g, '')
@@ -3623,55 +3389,24 @@ export async function transcribeAudioAuto(params: {
   fileName?: string;
   preferredProvider?: 'google' | 'openai' | 'openrouter' | 'groq';
 }): Promise<{ transcript: string; provider: 'google' | 'openai' | 'openrouter' | 'groq' }> {
-  const hasGroq = Boolean(resolveProviderApiKey('GROQ_API_KEY'));
-  const hasGemini = Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
-  const hasOpenAi = Boolean(resolveProviderApiKey('OPENAI_API_KEY'));
   const hasOpenRouter = Boolean(resolveProviderApiKey('OPENROUTER_API_KEY'));
-
-  const defaultOrder: Array<'groq' | 'google' | 'openai' | 'openrouter'> = ['groq', 'google', 'openai', 'openrouter'];
-  const order = params.preferredProvider
-    ? [params.preferredProvider, ...defaultOrder.filter((p) => p !== params.preferredProvider)]
-    : defaultOrder;
+  const order: Array<'openrouter'> = ['openrouter'];
 
   const transcribePrompt =
     'Automatically detect the spoken language(s) and transcribe this audio verbatim in its exact original language without translating or adding commentary. Output only the spoken transcript. If there is only silence or background noise with no speech, output an empty string.';
 
-  let lastErr: unknown = new Error('No audio transcription provider is configured on the server.');
+  let lastErr: unknown = new Error(
+    hasOpenRouter
+      ? 'OpenRouter audio transcription failed.'
+      : 'OPENROUTER_API_KEY is not configured on the server.'
+  );
+
+  if (!hasOpenRouter) {
+    throw lastErr instanceof Error ? lastErr : new Error('OPENROUTER_API_KEY is not configured on the server.');
+  }
 
   for (const prov of order) {
-    if (prov === 'groq' && hasGroq) {
-      try {
-        const res = await transcribeAudioWithGroq({
-          audioBase64: params.audioBase64,
-          mimeType: params.mimeType,
-          fileName: params.fileName,
-        });
-        return { transcript: res.transcript, provider: 'groq' };
-      } catch (err) {
-        lastErr = err;
-      }
-    } else if (prov === 'google' && hasGemini) {
-      try {
-        const res = await transcribeAudioWithGemini({
-          audioBase64: params.audioBase64,
-          mimeType: params.mimeType,
-        });
-        return { transcript: res.transcript, provider: 'google' };
-      } catch (err) {
-        lastErr = err;
-      }
-    } else if (prov === 'openai' && hasOpenAi) {
-      try {
-        const res = await transcribeAudioWithOpenAI({
-          audioBase64: params.audioBase64,
-          mimeType: params.mimeType,
-          fileName: params.fileName,
-        });
-        return { transcript: res.transcript, provider: 'openai' };
-      } catch (err) {
-        lastErr = err;
-      }
-    } else if (prov === 'openrouter' && hasOpenRouter) {
+    if (prov === 'openrouter' && hasOpenRouter) {
       try {
         const res = await transcribeAudioViaOpenRouter({
           audioBase64: params.audioBase64,
@@ -4181,9 +3916,7 @@ async function completeOpenAiWithTools(
         response = await sendReq(false, maxTokens, stripImagesFallback);
       }
     } else {
-      const hasFallback =
-        params.providerSlug === 'openrouter' &&
-        (getActiveFreeModelApiKeyChain().length > 0 || Boolean(resolveProviderApiKey('GEMINI_API_KEY')));
+      const hasFallback = false;
       if (hasFallback) {
         console.warn(`[AI Router] Agent ${params.providerSlug} HTTP ${response.status}; switching to fallback provider.`);
       } else {
@@ -4196,8 +3929,7 @@ async function completeOpenAiWithTools(
   for (let creditRetry = 0; creditRetry < 3 && !response.ok && response.status === 402 && params.providerSlug === 'openrouter'; creditRetry++) {
     const errText = await response.text().catch(() => '');
     const affordable = parseOpenRouterAffordableTokens(errText);
-    const hasOpenRouterBackup =
-      getActiveFreeModelApiKeyChain().length > 0 || Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
+    const hasOpenRouterBackup = false;
     if (affordable === null && hasOpenRouterBackup) {
       markOpenRouterKeyExhausted(apiKey);
       console.warn('[AI Router] Agent OpenRouter credits too low (HTTP 402); failing over to backup provider.');
@@ -4214,20 +3946,14 @@ async function completeOpenAiWithTools(
       response = await sendReq(useNativeTools, maxTokens);
     } else {
       markOpenRouterKeyExhausted(apiKey);
-      if (hasOpenRouterBackup) {
-        console.warn('[AI Router] Agent OpenRouter credits exhausted (HTTP 402); failing over to backup provider.');
-      } else {
-        console.error(`[AI Router] Agent ${params.providerSlug} HTTP 402:`, errText.slice(0, 400));
-      }
+      console.error(`[AI Router] Agent ${params.providerSlug} HTTP 402:`, errText.slice(0, 400));
       throw new ProviderHttpError(parseFriendlyProviderError(errText || 'HTTP 402', 'chat'), 402, errText);
     }
   }
 
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
-    const hasOpenRouterBackup =
-      params.providerSlug === 'openrouter' &&
-      (getActiveFreeModelApiKeyChain().length > 0 || Boolean(resolveProviderApiKey('GEMINI_API_KEY')));
+    const hasOpenRouterBackup = false;
     const isFallbackableOpenRouterStatus =
       response.status === 400 ||
       response.status === 401 ||
@@ -4688,101 +4414,25 @@ async function completeFreeModelToolsWithFailover(
  * Google Gemini, Anthropic, and compatible providers (with XML fallback for unsupported endpoints).
  */
 export async function completeTurnWithTools(params: ToolTurnParams): Promise<ToolTurnResult> {
-  const isOpenRouterProvider = params.providerSlug === 'openrouter';
-  const isFreeModelProvider = params.providerSlug === 'freemodel';
-  const freeModelChain = getActiveFreeModelApiKeyChain();
-  const hasFreeModelKey = freeModelChain.length > 0;
-  const hasDirectGeminiKey = Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
-  const apiKey = resolveProviderApiKey(params.envKeyName);
-  const openRouterInCooldown =
-    isOpenRouterProvider && Boolean(apiKey) && isOpenRouterKeyExhausted(apiKey);
-
-  if (!apiKey || (openRouterInCooldown && (hasFreeModelKey || hasDirectGeminiKey))) {
-    if (isOpenRouterProvider && hasFreeModelKey) {
-      try {
-        return await completeFreeModelToolsWithFailover({
-          ...params,
-          providerSlug: 'freemodel',
-          baseUrl: FREEMODEL_BASE_URL,
-          envKeyName: 'FREEMODEL_API_KEY',
-          modelKey: mapModelKeyToFreeModel(normalizeOpenRouterModelKey(params.modelKey)),
-        });
-      } catch (fmErr) {
-        if (!hasDirectGeminiKey || params.signal.aborted) {
-          throw fmErr;
-        }
-      }
-    }
-    if (isOpenRouterProvider && hasDirectGeminiKey) {
-      return completeGeminiWithTools({
-        ...params,
-        providerSlug: 'google',
-        modelKey: normalizeDirectGeminiTextModel(params.modelKey),
-      });
-    }
-    if (!apiKey) {
-      console.error(`[AI Router] Missing ${params.envKeyName} for ${params.providerSlug}`);
-      throw new Error(
-        parseFriendlyProviderError(`${params.envKeyName} is not configured on the server.`, 'chat')
-      );
-    }
+  if (params.providerSlug !== 'openrouter') {
+    throw new Error('Only the OpenRouter API provider is enabled in this app.');
   }
-
-  if (params.providerSlug === 'google') {
-    return completeGeminiWithTools(params);
+  const apiKey = resolveProviderApiKey('OPENROUTER_API_KEY');
+  if (!apiKey) {
+    console.error('[AI Router] Missing OPENROUTER_API_KEY for openrouter');
+    throw new Error(
+      parseFriendlyProviderError('OPENROUTER_API_KEY is not configured on the server.', 'chat')
+    );
   }
-  if (params.providerSlug === 'anthropic') {
-    return completeAnthropicWithTools(params, apiKey);
-  }
-  if (isFreeModelProvider) {
-    return completeFreeModelToolsWithFailover(params);
-  }
-  try {
-    return await completeOpenAiWithTools(params, apiKey);
-  } catch (err) {
-    if (params.signal.aborted) throw err;
-    if (
-      isOpenRouterProvider &&
-      (hasFreeModelKey || hasDirectGeminiKey) &&
-      shouldFallbackFromOpenRouter(err)
-    ) {
-      if (hasFreeModelKey) {
-        const freeModelKey = mapModelKeyToFreeModel(normalizeOpenRouterModelKey(params.modelKey));
-        try {
-          return await completeFreeModelToolsWithFailover({
-            ...params,
-            providerSlug: 'freemodel',
-            baseUrl: FREEMODEL_BASE_URL,
-            envKeyName: 'FREEMODEL_API_KEY',
-            modelKey: freeModelKey,
-          });
-        } catch (fmErr) {
-          if (freeModelKey !== 'claude-haiku-5.5' && !params.signal.aborted) {
-            try {
-              return await completeFreeModelToolsWithFailover({
-                ...params,
-                providerSlug: 'freemodel',
-                baseUrl: FREEMODEL_BASE_URL,
-                envKeyName: 'FREEMODEL_API_KEY',
-                modelKey: 'claude-haiku-5.5',
-              });
-            } catch {
-              // Fall through to Gemini or throw original error
-            }
-          }
-          if (!hasDirectGeminiKey || params.signal.aborted) {
-            throw fmErr;
-          }
-        }
-      }
-      return completeGeminiWithTools({
-        ...params,
-        providerSlug: 'google',
-        modelKey: normalizeDirectGeminiTextModel(params.modelKey),
-      });
-    }
-    throw err;
-  }
+  return await completeOpenAiWithTools(
+    {
+      ...params,
+      providerSlug: 'openrouter',
+      envKeyName: 'OPENROUTER_API_KEY',
+      baseUrl: params.baseUrl || 'https://openrouter.ai/api/v1',
+    },
+    apiKey
+  );
 }
 
 export interface StructuredJsonParams {

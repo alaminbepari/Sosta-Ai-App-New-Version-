@@ -214,48 +214,6 @@ const FREEMODEL_AUTO_SKIP_RE = /^(claude-sonnet-5|claude-sonnet-5-5|claude-opus-
 function buildDirectEnvMotionModels(stage: MotionPipelineStage): ResolvedMotionClaudeModel[] {
   const direct: ResolvedMotionClaudeModel[] = [];
 
-  if (isProviderEnvConfigured('FREEMODEL_API_KEY')) {
-    // Use FreeModel's verified free-tier fast models so free-tier API keys never hit 403 paid-model errors or slow timeouts.
-    direct.push(
-      {
-        id: 'direct-freemodel-claude-haiku-5-5',
-        displayName: 'Claude Haiku 5.5 (FreeModel)',
-        modelKey: 'claude-haiku-5.5',
-        providerSlug: 'freemodel',
-        baseUrl: FREEMODEL_BASE_URL,
-        envKeyName: 'FREEMODEL_API_KEY',
-        maxOutputTokens: 6144,
-      },
-      {
-        id: 'direct-freemodel-gpt6-2-astra',
-        displayName: 'GPT-6.2 Astra (FreeModel)',
-        modelKey: 'gpt-6.2-astra',
-        providerSlug: 'freemodel',
-        baseUrl: FREEMODEL_BASE_URL,
-        envKeyName: 'FREEMODEL_API_KEY',
-        maxOutputTokens: 6144,
-      },
-      {
-        id: 'direct-freemodel-glm-5-3-flash',
-        displayName: 'GLM-5.3 Flash (FreeModel)',
-        modelKey: 'glm-5.3-flash',
-        providerSlug: 'freemodel',
-        baseUrl: FREEMODEL_BASE_URL,
-        envKeyName: 'FREEMODEL_API_KEY',
-        maxOutputTokens: 6144,
-      },
-      {
-        id: 'direct-freemodel-deepseek-v4-1-flash',
-        displayName: 'DeepSeek V4.1 Flash (FreeModel)',
-        modelKey: 'deepseek-v4.1-flash-1017',
-        providerSlug: 'freemodel',
-        baseUrl: FREEMODEL_BASE_URL,
-        envKeyName: 'FREEMODEL_API_KEY',
-        maxOutputTokens: 6144,
-      }
-    );
-  }
-
   if (isProviderEnvConfigured('OPENROUTER_API_KEY')) {
     const orGpt: ResolvedMotionClaudeModel = {
       id: 'direct-openrouter-gpt',
@@ -280,54 +238,6 @@ function buildDirectEnvMotionModels(stage: MotionPipelineStage): ResolvedMotionC
     } else {
       direct.push(orClaude, orGpt);
     }
-  }
-
-  if (stage === 'script' && isProviderEnvConfigured('OPENAI_API_KEY')) {
-    direct.push({
-      id: 'direct-gpt-4o',
-      displayName: 'GPT-4o',
-      modelKey: 'gpt-4o',
-      providerSlug: 'openai',
-      baseUrl: 'https://api.openai.com/v1',
-      envKeyName: 'OPENAI_API_KEY',
-      maxOutputTokens: 4096,
-    });
-  }
-
-  if (isProviderEnvConfigured('ANTHROPIC_API_KEY')) {
-    direct.push({
-      id: 'direct-claude-sonnet',
-      displayName: 'Claude Sonnet',
-      modelKey: 'claude-sonnet-4-5-20250929',
-      providerSlug: 'anthropic',
-      baseUrl: 'https://api.anthropic.com/v1',
-      envKeyName: 'ANTHROPIC_API_KEY',
-      maxOutputTokens: 6144,
-    });
-  }
-
-  if (isProviderEnvConfigured('GEMINI_API_KEY')) {
-    direct.push({
-      id: 'direct-gemini-fallback',
-      displayName: 'Gemini Motion Engine',
-      modelKey: 'gemini-4-hydrogen',
-      providerSlug: 'google',
-      baseUrl: 'https://generativelanguage.googleapis.com',
-      envKeyName: 'GEMINI_API_KEY',
-      maxOutputTokens: 6144,
-    });
-  }
-
-  if (stage !== 'script' && isProviderEnvConfigured('OPENAI_API_KEY')) {
-    direct.push({
-      id: 'direct-gpt-4o',
-      displayName: 'GPT-4o',
-      modelKey: 'gpt-4o',
-      providerSlug: 'openai',
-      baseUrl: 'https://api.openai.com/v1',
-      envKeyName: 'OPENAI_API_KEY',
-      maxOutputTokens: 4096,
-    });
   }
 
   return direct;
@@ -539,7 +449,7 @@ export function resolveMotionModelCandidatesForStage(
 
   if (candidates.length === 0) {
     throw new Error(
-      'No AI model API key is configured on the server. Add FREEMODEL_API_KEY, OPENROUTER_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, or another provider key in Settings -> Secrets.'
+      'OPENROUTER_API_KEY is not configured on the server. Add OPENROUTER_API_KEY in Settings -> Secrets.'
     );
   }
 

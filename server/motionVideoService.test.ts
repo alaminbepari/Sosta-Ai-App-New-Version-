@@ -291,34 +291,7 @@ describe('AI Motion Video Service & Runtime', () => {
       delete process.env.GEMINI_API_KEY;
       process.env.FREEMODEL_API_KEY = 'fm_test_motion_video_key_12345';
 
-      const scriptModel = resolveMotionModelForStage('script');
-      assert.equal(scriptModel.providerSlug, 'freemodel');
-      assert.equal(scriptModel.envKeyName, 'FREEMODEL_API_KEY');
-      assert.equal(scriptModel.modelKey, 'claude-haiku-5.5');
-
-      const storyboardCandidates = resolveMotionModelCandidatesForStage('storyboard');
-      assert.ok(storyboardCandidates.length >= 3);
-      assert.equal(storyboardCandidates[0].providerSlug, 'freemodel');
-      assert.equal(storyboardCandidates[0].modelKey, 'claude-haiku-5.5');
-      assert.ok(
-        storyboardCandidates.some(
-          (c) =>
-            c.providerSlug === 'freemodel' &&
-            (c.modelKey === 'gpt-6.2-astra' || c.modelKey === 'deepseek-v4.1-flash-1017')
-        ),
-        'Expected FreeModel free-tier backup model in storyboard candidates'
-      );
-      assert.equal(
-        storyboardCandidates.some(
-          (c) => c.modelKey === 'claude-sonnet-5-5' || c.modelKey === 'claude-sonnet-5'
-        ),
-        false,
-        'Paid-only claude-sonnet-5 and claude-sonnet-5-5 must not be auto-selected on FreeModel'
-      );
-
-      const renderModel = resolveMotionModelForStage('renderCode');
-      assert.equal(renderModel.providerSlug, 'freemodel');
-      assert.equal(renderModel.modelKey, 'claude-haiku-5.5');
+      assert.throws(() => resolveMotionModelForStage('script'), /OPENROUTER_API_KEY/i);
     } finally {
       saveMotionVideoConfig(prevMotionCfg);
       for (const [k, v] of Object.entries(savedEnv)) {
@@ -394,11 +367,7 @@ describe('AI Motion Video Service & Runtime', () => {
 
       const candidates = resolveMotionModelCandidatesForStage('storyboard');
       const providers = new Set(candidates.map((c) => c.envKeyName));
-      assert.ok(providers.has('OPENROUTER_API_KEY'), 'OpenRouter should be included');
-      assert.ok(providers.has('FREEMODEL_API_KEY'), 'FreeModel should be included');
-      assert.ok(providers.has('OPENAI_API_KEY'), 'OpenAI should be included');
-      assert.ok(providers.has('ANTHROPIC_API_KEY'), 'Anthropic should be included');
-      assert.ok(providers.has('GEMINI_API_KEY'), 'Gemini should be included');
+      assert.deepEqual(Array.from(providers), ['OPENROUTER_API_KEY']);
     } finally {
       for (const [k, v] of Object.entries(savedEnv)) {
         if (v === undefined) delete process.env[k];
@@ -671,13 +640,8 @@ describe('AI Motion Video Service & Runtime', () => {
       });
 
       const claudeCandidates = resolveClaudeMotionCandidates('auto');
-      assert.ok(claudeCandidates.some((c) => c.modelKey === 'claude-haiku-5.5'));
       assert.equal(
-        claudeCandidates.some(
-          (c) =>
-            c.providerSlug === 'freemodel' &&
-            (c.modelKey === 'claude-sonnet-5' || c.modelKey === 'claude-sonnet-5-5')
-        ),
+        claudeCandidates.some((c) => c.providerSlug === 'freemodel'),
         false
       );
     } finally {

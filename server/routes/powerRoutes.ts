@@ -455,46 +455,10 @@ powerRouter.post('/writing/inline-edit', requireAuth, powerAiRateLimit, async (r
 // ============================================================================
 
 powerRouter.post('/voice/realtime-session', requireAuth, async (_req: Request, res: Response) => {
-  const openAiKey = resolveProviderApiKey('OPENAI_API_KEY');
-  const geminiKey = resolveProviderApiKey('GEMINI_API_KEY');
-  const groqKey = resolveProviderApiKey('GROQ_API_KEY');
-
-  if (openAiKey) {
-    try {
-      const resp = await fetch('https://api.openai.com/v1/realtime/sessions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${openAiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: 'gpt-4o-realtime-preview',
-          voice: 'alloy',
-        }),
-      });
-      if (resp.ok) {
-        const data = (await resp.json()) as { client_secret?: { value?: string }; id?: string };
-        if (data.client_secret?.value) {
-          res.json({
-            mode: 'openai_realtime_webrtc',
-            ephemeralKey: data.client_secret.value,
-            sessionId: data.id,
-            sttEngine: groqKey ? 'groq-whisper-large-v3-turbo' : 'openai',
-          });
-          return;
-        }
-      }
-    } catch {
-      // Fall back to low-latency turn-streaming mode below
-    }
-  }
-
   res.json({
     mode: 'low_latency_stream',
-    hasGroqWhisper: Boolean(groqKey),
-    hasGeminiLive: Boolean(geminiKey),
-    hasOpenAiRealtime: Boolean(openAiKey),
-    sttEngine: groqKey ? 'groq-whisper-large-v3-turbo' : geminiKey ? 'gemini' : 'openai',
+    hasOpenRouter: Boolean(resolveProviderApiKey('OPENROUTER_API_KEY')),
+    sttEngine: 'openrouter',
   });
 });
 

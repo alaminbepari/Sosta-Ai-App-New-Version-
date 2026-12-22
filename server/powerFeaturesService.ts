@@ -503,57 +503,6 @@ export function searchProjectKnowledgeChunks(params: {
 export async function generateTextEmbedding(text: string): Promise<number[] | null> {
   const input = (text || '').trim().slice(0, 4000);
   if (!input) return null;
-
-  const geminiKey = resolveProviderApiKey('GEMINI_API_KEY');
-  if (geminiKey) {
-    try {
-      const controller = new AbortController();
-      const t = setTimeout(() => controller.abort(), 4500);
-      const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/text-embedding-004:embedContent?key=${encodeURIComponent(geminiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ content: { parts: [{ text: input }] } }),
-          signal: controller.signal,
-        }
-      );
-      clearTimeout(t);
-      if (resp.ok) {
-        const data = (await resp.json()) as { embedding?: { values?: number[] } };
-        if (Array.isArray(data.embedding?.values) && data.embedding.values.length > 0) {
-          return data.embedding.values;
-        }
-      }
-    } catch {
-      // Fall through to OpenAI or keyword fallback
-    }
-  }
-
-  const openAiKey = resolveProviderApiKey('OPENAI_API_KEY');
-  if (openAiKey) {
-    try {
-      const controller = new AbortController();
-      const t = setTimeout(() => controller.abort(), 4500);
-      const resp = await fetch('https://api.openai.com/v1/embeddings', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${openAiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ model: 'text-embedding-3-small', input }),
-        signal: controller.signal,
-      });
-      clearTimeout(t);
-      if (resp.ok) {
-        const data = (await resp.json()) as { data?: Array<{ embedding?: number[] }> };
-        const vec = data.data?.[0]?.embedding;
-        if (Array.isArray(vec) && vec.length > 0) return vec;
-      }
-    } catch {
-      // Non-fatal
-    }
-  }
   return null;
 }
 

@@ -393,7 +393,7 @@ export function AdminModelHub({
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="min-w-0">
           <p className="text-xs text-slate-600 dark:text-slate-400">
-            Discover live models from OpenRouter, Google Gemini, OpenAI (GPT), Anthropic (Claude), and custom API routes. Assign any model to a provider to send it live into{' '}
+            Discover live models from OpenRouter and assign them to any brand family in{' '}
             <button
               type="button"
               onClick={onNavigateToPricing}
@@ -404,24 +404,11 @@ export function AdminModelHub({
             .
           </p>
           <p className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-1">
-            {totalDiscoveredAll} models available across {routes.length} API routes · {totalLiveAll} live on site
+            {totalDiscoveredAll} OpenRouter models available · {totalLiveAll} live on site
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            data-testid="hub-connect-provider-toggle"
-            onClick={() => setShowConnectPanel((v) => !v)}
-            className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
-              showConnectPanel
-                ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-950 dark:border-white'
-                : 'bg-[#4F6BFF] text-white border-[#4F6BFF] hover:bg-[#3E58E8]'
-            }`}
-          >
-            <PlugZap className="w-3.5 h-3.5 shrink-0" />
-            <span>{showConnectPanel ? 'Close Provider Setup' : 'Connect New Provider'}</span>
-          </button>
 
           <button
             type="button"
@@ -467,17 +454,9 @@ export function AdminModelHub({
                 1-Click Official API Connect
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Connect official providers (Anthropic Claude, OpenAI, Google Gemini, DeepSeek, xAI &amp; more) in one click. API keys stay strictly on the server in Settings → Secrets.
+                This app uses OpenRouter as the sole AI API provider. Configure OPENROUTER_API_KEY in Settings → Secrets.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowCustomForm((v) => !v)}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-300 dark:border-[#242B3E] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#171C2C] whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Globe className="w-3.5 h-3.5" />
-              <span>{showCustomForm ? 'Hide Custom Route' : 'Add Custom HTTPS API'}</span>
-            </button>
           </div>
 
           {/* Preset List */}
