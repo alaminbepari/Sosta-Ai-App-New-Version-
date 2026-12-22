@@ -689,6 +689,77 @@ test('routeStreamingCompletion does not exhaust whole OpenRouter key on 403 data
   }
 });
 
+test('routeStreamingCompletion retries OpenRouter HTTP 429 and falls back to another OpenRouter :free model', async () => {
+  const prevOpenRouter = process.env.OPENROUTER_API_KEY;
+  const originalFetch = globalThis.fetch;
+
+  clearExhaustedOpenRouterKeyCache();
+  process.env.OPENROUTER_API_KEY = 'sk-or-v1-429-retry-test-12345';
+
+  const calls: Array<{ url: string; model: string }> = [];
+  const encoder = new TextEncoder();
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const body = JSON.parse(String(init?.body || '{}')) as { model?: string };
+    const model = body.model || '';
+    calls.push({ url, model });
+
+    if (model === 'google/gemma-4-31b-it:free') {
+      return new Response(
+        JSON.stringify({
+          error: {
+            message: 'Provider returned error: temporarily rate-limited upstream.',
+            code: 429,
+          },
+        }),
+        { status: 429, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    const orSse = [
+      'data: {"choices":[{"delta":{"content":"Recovered on backup free model"}}]}\n\n',
+      'data: [DONE]\n\n',
+    ].join('');
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(orSse));
+          controller.close();
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const result = await routeStreamingCompletion({
+      providerSlug: 'openrouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      envKeyName: 'OPENROUTER_API_KEY',
+      modelKey: 'google/gemma-4-31b-it:free',
+      messages: [{ role: 'user', content: 'Ki bolo' }],
+      systemInstruction: 'Be concise.',
+      maxOutputTokens: 256,
+      reasoningEffort: 'off',
+      maxRetries: 1,
+      signal: new AbortController().signal,
+      onChunk: () => {},
+    });
+
+    assert.equal(result.fullText, 'Recovered on backup free model');
+    assert.equal(result.actualProviderSlug, 'openrouter');
+    assert.equal(result.actualModelKey, 'z-ai/glm-5.3:free');
+    assert.equal(calls.filter((c) => c.model === 'google/gemma-4-31b-it:free').length, 2);
+    assert.ok(calls.every((c) => c.url.includes('openrouter.ai')));
+  } finally {
+    clearExhaustedOpenRouterKeyCache();
+    globalThis.fetch = originalFetch;
+    if (prevOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = prevOpenRouter;
+  }
+});
+
 
 
 

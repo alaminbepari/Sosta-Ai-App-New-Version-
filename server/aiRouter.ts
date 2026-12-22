@@ -2561,6 +2561,49 @@ async function streamFreeModelWithFailover(
   });
 }
 
+const OPENROUTER_FREE_FALLBACK_MODELS = [
+  'z-ai/glm-5.3:free',
+  'nvidia/nemotron-3.5-super-vl:free',
+  'openrouter/free',
+] as const;
+
+function isOpenRouterFreeTierModel(modelKey: string): boolean {
+  const clean = modelKey.trim().toLowerCase();
+  return clean.endsWith(':free') || clean === 'openrouter/free';
+}
+
+function isTransientOpenRouterError(err: unknown): boolean {
+  if (err instanceof ProviderHttpError) {
+    if (err.status === 429 || err.status === 502 || err.status === 503 || err.status === 504) {
+      return true;
+    }
+    const raw = (err.rawBody || '').toLowerCase();
+    if (
+      raw.includes('temporarily rate-limited') ||
+      raw.includes('rate limit') ||
+      raw.includes('rate-limit') ||
+      raw.includes('overloaded') ||
+      raw.includes('high demand') ||
+      raw.includes('timeout') ||
+      raw.includes('timed out')
+    ) {
+      return true;
+    }
+  }
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    msg.includes('429') ||
+    msg.includes('503') ||
+    msg.includes('502') ||
+    msg.includes('504') ||
+    msg.includes('high demand') ||
+    msg.includes('temporarily rate-limited') ||
+    msg.includes('rate limit') ||
+    msg.includes('timeout') ||
+    msg.includes('timed out')
+  );
+}
+
 export async function routeStreamingCompletion(
   params: StreamCompletionParams
 ): Promise<StreamCompletionResult> {
@@ -2576,11 +2619,14 @@ export async function routeStreamingCompletion(
     );
   }
 
-  let attempt = 0;
-  let lastError: unknown;
-  const maxAttempts = Math.max(1, Math.min(3, params.maxRetries + 1));
+  const isFreeModel = isOpenRouterFreeTierModel(params.modelKey);
+  const maxAttempts = isFreeModel
+    ? Math.max(1, Math.min(2, params.maxRetries + 1))
+    : Math.max(1, Math.min(3, params.maxRetries + 1));
 
-  while (attempt < maxAttempts) {
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     let emittedOnAttempt = false;
     const trackedParams: StreamCompletionParams = {
       ...params,
@@ -2599,13 +2645,65 @@ export async function routeStreamingCompletion(
       if (params.signal.aborted || emittedOnAttempt) {
         throw err;
       }
-      const msg = err instanceof Error ? err.message : String(err);
-      const isTransient = msg.includes('429') || msg.includes('503') || msg.includes('502') || msg.includes('504') || msg.toLowerCase().includes('timeout');
-      attempt += 1;
-      if (!isTransient || attempt >= maxAttempts) {
+      const isTransient = isTransientOpenRouterError(err);
+      if (!isTransient) {
         throw err;
       }
-      await sleep(500 * Math.pow(2, attempt - 1));
+      if (attempt + 1 < maxAttempts) {
+        await sleep(600 * Math.pow(2, attempt));
+      }
+    }
+  }
+
+  // Strictly within OpenRouter: when a :free model stays rate-limited (429/503/timeout),
+  // seamlessly fail over to another OpenRouter :free model so rapid back-to-back chats keep working.
+  if (
+    isFreeModel &&
+    params.maxRetries > 0 &&
+    !params.signal.aborted &&
+    isTransientOpenRouterError(lastError)
+  ) {
+    const primaryLower = params.modelKey.trim().toLowerCase();
+    const backups = OPENROUTER_FREE_FALLBACK_MODELS.filter(
+      (m) => m.toLowerCase() !== primaryLower
+    );
+    for (const backupModelKey of backups) {
+      if (params.signal.aborted) {
+        break;
+      }
+      let emittedOnBackup = false;
+      console.info(
+        `[AI Router] OpenRouter ${params.modelKey} temporarily rate-limited; trying backup OpenRouter free model ${backupModelKey}.`
+      );
+      try {
+        const res = await streamOpenAICompatible(
+          {
+            ...params,
+            modelKey: backupModelKey,
+            providerSlug: 'openrouter',
+            envKeyName: 'OPENROUTER_API_KEY',
+            baseUrl: params.baseUrl || 'https://openrouter.ai/api/v1',
+            onChunk: (delta) => {
+              if (delta) emittedOnBackup = true;
+              params.onChunk(delta);
+            },
+          },
+          apiKey
+        );
+        return { ...res, actualProviderSlug: 'openrouter', actualModelKey: backupModelKey };
+      } catch (fbErr) {
+        if (params.signal.aborted || emittedOnBackup) {
+          throw fbErr;
+        }
+        // Keep trying remaining OpenRouter :free backups on rate-limit or unavailable model errors
+        if (
+          isTransientOpenRouterError(fbErr) ||
+          (fbErr instanceof ProviderHttpError && (fbErr.status === 400 || fbErr.status === 403 || fbErr.status === 404))
+        ) {
+          continue;
+        }
+        throw fbErr;
+      }
     }
   }
 
@@ -4424,15 +4522,61 @@ export async function completeTurnWithTools(params: ToolTurnParams): Promise<Too
       parseFriendlyProviderError('OPENROUTER_API_KEY is not configured on the server.', 'chat')
     );
   }
-  return await completeOpenAiWithTools(
-    {
-      ...params,
-      providerSlug: 'openrouter',
-      envKeyName: 'OPENROUTER_API_KEY',
-      baseUrl: params.baseUrl || 'https://openrouter.ai/api/v1',
-    },
-    apiKey
-  );
+
+  const isFreeModel = isOpenRouterFreeTierModel(params.modelKey);
+  const candidateModels = isFreeModel
+    ? [
+        params.modelKey,
+        ...OPENROUTER_FREE_FALLBACK_MODELS.filter(
+          (m) => m.toLowerCase() !== params.modelKey.trim().toLowerCase()
+        ),
+      ]
+    : [params.modelKey];
+
+  let lastError: unknown;
+  for (let i = 0; i < candidateModels.length; i++) {
+    const modelKey = candidateModels[i];
+    const maxAttempts = i === 0 ? 2 : 1;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        return await completeOpenAiWithTools(
+          {
+            ...params,
+            modelKey,
+            providerSlug: 'openrouter',
+            envKeyName: 'OPENROUTER_API_KEY',
+            baseUrl: params.baseUrl || 'https://openrouter.ai/api/v1',
+          },
+          apiKey
+        );
+      } catch (err) {
+        lastError = err;
+        if (params.signal.aborted) {
+          throw err;
+        }
+        const transient = isTransientOpenRouterError(err);
+        if (attempt + 1 < maxAttempts && transient) {
+          await sleep(600);
+          continue;
+        }
+        if (
+          isFreeModel &&
+          i < candidateModels.length - 1 &&
+          (transient ||
+            (err instanceof ProviderHttpError &&
+              (err.status === 400 || err.status === 403 || err.status === 404)))
+        ) {
+          console.info(
+            `[AI Router] OpenRouter tool turn ${modelKey} temporarily unavailable; trying backup OpenRouter free model ${candidateModels[i + 1]}.`
+          );
+          break;
+        }
+        throw err;
+      }
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('AI request failed.');
 }
 
 export interface StructuredJsonParams {
