@@ -46,6 +46,11 @@ const COMPLEX_REASONING_SIGNAL_RE =
 const HEAVY_CODING_REASONING_RE =
   /(?:\b(?:full[\s-]?stack|multi[\s-]?file|authentication|oauth|database\s+schema|migration|websocket|real[\s-]?time|state\s+machine|compiler|parser|engine)\b)/i;
 
+const ANALYTICAL_OR_BANGLISH_QUESTION_RE =
+  /(?:\b(?:why|how\s+(?:does|do|can|to|is|are|should|would)|explain|difference|compare|troubleshoot|fix|error|issue|bug|keno|kno|kivabe|ki\s*vabe|kemon\s*kore|bujh(?:a|ao|iye|te)|bistarito|parthokko|tulona|somossa|somossar|somadhan|vul|bhul|karon|kno\s+ho[iy])\b|কেন|কিভাবে|কীভাবে|পার্থক্য|তুলনা|ব্যাখ্যা|বুঝি[য়য]ে|বিস্তারিত|সমস্যা|সমাধান|ভুল)/i;
+
+const SIMPLE_TRANSLATION_RE = /^\s*(?:translate|অনুবাদ)\b/i;
+
 export function normalizeUserThinkingPreference(raw: unknown): UserThinkingPreference {
   if (raw === 'low' || raw === 'medium' || raw === 'high' || raw === 'xhigh') {
     return raw;
@@ -75,9 +80,10 @@ export function saveThinkingPreference(level: UserThinkingPreference): void {
  * Smart Auto Reasoning resolver:
  * - When the user explicitly selects Medium, High, or Max, honors that choice directly.
  * - When Thinking is OFF (default), keeps casual chat, greetings ("Kmn aco"), translations,
- *   and simple Q&A completely free of hidden reasoning overhead for instant responses,
- *   while automatically engaging balanced `'medium'` reasoning only on complex logic,
- *   math proofs, debugging, or multi-constraint architecture prompts.
+ *   and trivial one-liners free of hidden reasoning overhead for instant responses,
+ *   engages fast `'low'` reasoning for Banglish/Bangla analytical or multi-clause questions
+ *   so the model comprehends intent accurately, and engages `'medium'` reasoning on complex
+ *   logic, math proofs, debugging, or multi-constraint architecture prompts.
  */
 export function resolveSmartReasoningEffort(params: {
   prompt: string;
@@ -129,6 +135,15 @@ export function resolveSmartReasoningEffort(params: {
 
   if (params.hasAttachments && trimmed.length >= 160) {
     return 'medium';
+  }
+
+  if (SIMPLE_TRANSLATION_RE.test(trimmed)) {
+    return 'off';
+  }
+
+  // Engage fast 'low' reasoning for Banglish/Bangla questions, debugging hints, or longer prompts
+  if (ANALYTICAL_OR_BANGLISH_QUESTION_RE.test(trimmed) || trimmed.length >= 90) {
+    return 'low';
   }
 
   return 'off';

@@ -6,7 +6,7 @@ const BANGLISH_TYPO_RULES: Array<[RegExp, string]> = [
   [/\bkorea\s+(dau|dao|de|den|dis|diye)\b/gi, 'kore $1'],
   [/\bkoriya\s+(dau|dao|de|den|dis|diye)\b/gi, 'kore $1'],
   [/\bkoria\s+(dau|dao|de|den|dis|diye)\b/gi, 'kore $1'],
-  [/\bkorba\s+(dau|dao)?\b/gi, 'kore $1'],
+  [/\bkorba\s+(dau|dao|de|den)\b/gi, 'kore $1'],
   [/\bbanay\s+(dau|dao|de|den)\b/gi, 'baniye $1'],
   [/\bbanya\s+(dau|dao|de|den)\b/gi, 'baniye $1'],
   [/\binteriro\b/gi, 'interior'],

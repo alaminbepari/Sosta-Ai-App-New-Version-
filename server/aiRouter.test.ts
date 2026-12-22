@@ -25,6 +25,7 @@ import {
   transcribeAudioWithOpenAI,
   isOpenRouterModelScopedError,
   setFirstByteTimeoutOverrideForTests,
+  compactMessagesIfNeeded,
 } from './aiRouter';
 import { formatApiProviderLabel, parseFriendlyProviderError } from '../shared/billingLogic';
 
@@ -758,6 +759,26 @@ test('routeStreamingCompletion retries OpenRouter HTTP 429 and falls back to ano
     if (prevOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
     else process.env.OPENROUTER_API_KEY = prevOpenRouter;
   }
+});
+
+test('compactMessagesIfNeeded keeps up to 60 messages verbatim and preserves original start when compacting', () => {
+  const mediumChat = Array.from({ length: 48 }, (_, i) => ({
+    role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+    content: `Turn ${i + 1}: important detail`,
+  }));
+  const untouched = compactMessagesIfNeeded(mediumChat, 262144);
+  assert.equal(untouched.wasCompacted, false);
+  assert.equal(untouched.messages.length, 48);
+
+  const longChat = Array.from({ length: 70 }, (_, i) => ({
+    role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+    content: i === 0 ? 'My name is Niloy and I am building SostaAI.' : `Turn ${i + 1}: ${'x'.repeat(120)}`,
+  }));
+  const compacted = compactMessagesIfNeeded(longChat, 262144);
+  assert.equal(compacted.wasCompacted, true);
+  assert.equal(compacted.messages[0].role, 'system');
+  assert.ok(compacted.messages[0].content.includes('My name is Niloy and I am building SostaAI.'));
+  assert.ok(compacted.messages.length >= 31); // 1 summary + 30 verbatim recent messages
 });
 
 

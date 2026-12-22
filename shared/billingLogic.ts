@@ -26,8 +26,8 @@ export function calculateRequestCredits(params: {
 }
 
 export const CREDITS_PER_USD = 500_000;
-export const DEFAULT_OPENROUTER_PROFIT_MARGIN_PERCENT = 60;
-export const MEDIA_RETAIL_MULTIPLIER = 1.5;
+export const DEFAULT_OPENROUTER_PROFIT_MARGIN_PERCENT = 50;
+export const MEDIA_RETAIL_MULTIPLIER = 2;
 
 export function clampProfitMarginPercent(raw: unknown): number {
   const num = Number(raw);
@@ -36,9 +36,9 @@ export function clampProfitMarginPercent(raw: unknown): number {
 }
 
 /**
- * Converts a target gross profit margin percentage (e.g. 60% -> 2.5x)
+ * Converts a target gross profit margin percentage (e.g. 50% -> 2x, 60% -> 2.5x)
  * into a retail price multiplier over the underlying OpenRouter USD cost.
- * At 60% margin: user pays $10.00 -> OpenRouter API cost is $4.00 -> owner keeps $6.00 (60%).
+ * At 50% margin: user pays $10.00 -> OpenRouter API cost is $5.00 -> owner keeps $5.00 (50%).
  */
 export function getRetailMultiplierForMargin(profitMarginPercent: number): number {
   const safeMargin = clampProfitMarginPercent(profitMarginPercent);

@@ -3920,6 +3920,24 @@ function seedInitialCatalog(): void {
     });
     txScreenshotPlans();
   }
+
+  // One-time migration: unify OpenRouter gross profit margin to 50% (2x multiplier) across chat, text & media
+  const margin50Migrated = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'profitMargin50SyncV1'")
+    .get() as { value: string } | undefined;
+  if (!margin50Migrated) {
+    const upsertSettingStmt = db.prepare(
+      'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+    );
+    upsertSettingStmt.run('openrouterProfitMarginPercent', '50', now);
+    upsertSettingStmt.run('profitMargin50SyncV1', 'true', now);
+    const existingLocalMod = db
+      .prepare("SELECT value FROM system_settings WHERE key = 'localAdminModifiedAt'")
+      .get() as { value: string } | undefined;
+    if (existingLocalMod?.value) {
+      upsertSettingStmt.run('localAdminModifiedAt', now, now);
+    }
+  }
 }
 
 export function getSystemSettings(): Record<string, string> {

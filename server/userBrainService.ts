@@ -181,11 +181,14 @@ export function learnFromUserActivity(params: {
   const nextCounts = { ...current.activityCounts };
   nextCounts[params.mode] = (Number(nextCounts[params.mode]) || 0) + 1;
 
+  const isTrivialPing =
+    /^(?:hi+|hello+|hey+|yo+|ok(?:ay)?|thanks?|thank\s+you|bye+|kmn\s*(?:aco|acho|achen)|ki\s*(?:koro|bolo|khobor|obostha)|hmm+|acha|acca)[\s!?.।,]*$/i.test(
+      cleanPrompt
+    );
   const snippet = `[${params.mode}] ${cleanPrompt.replace(/\s+/g, ' ').slice(0, 90)}`;
-  const nextTopics = [
-    snippet,
-    ...current.recentTopics.filter((t) => t !== snippet),
-  ].slice(0, 6);
+  const nextTopics = isTrivialPing
+    ? current.recentTopics
+    : [snippet, ...current.recentTopics.filter((t) => t !== snippet)].slice(0, 6);
 
   const now = new Date().toISOString();
   db.prepare(
@@ -259,7 +262,7 @@ export function buildUnifiedUserBrainPrompt(
 
   const brainBlock =
     lines.length > 0
-      ? `Unified User Brain (adapt tone, language, and output naturally to this user's habits across all studios):\n${lines.join('\n')}`
+      ? `Unified User Brain (OPTIONAL background preference hints ONLY — ALWAYS prioritize the current conversation messages and the user's latest prompt; NEVER mix unrelated past topics into the current answer):\n${lines.join('\n')}`
       : '';
 
   return [baseMemory, brainBlock].filter(Boolean).join('\n\n');

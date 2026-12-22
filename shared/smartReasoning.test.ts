@@ -60,6 +60,33 @@ test('resolveSmartReasoningEffort engages medium automatically on complex logic,
   );
 });
 
+test('resolveSmartReasoningEffort engages low automatically for Banglish/Bangla questions and longer prompts', () => {
+  assert.equal(
+    resolveSmartReasoningEffort({
+      prompt: 'Amr app-e ei error ta kno ase bujhiye bolo',
+      mode: 'chat',
+      requestedEffort: 'off',
+    }),
+    'low'
+  );
+  assert.equal(
+    resolveSmartReasoningEffort({
+      prompt: 'এই কোডটাতে সমস্যা কোথায় কিভাবে ঠিক করবো?',
+      mode: 'chat',
+      requestedEffort: 'off',
+    }),
+    'low'
+  );
+  assert.equal(
+    resolveSmartReasoningEffort({
+      prompt: 'I want to start a small business next month and need a realistic plan that considers marketing, budget, and customer retention.',
+      mode: 'chat',
+      requestedEffort: 'off',
+    }),
+    'low'
+  );
+});
+
 test('resolveSmartReasoningEffort scales casual greetings down to low and honors explicit levels on real prompts', () => {
   assert.equal(
     resolveSmartReasoningEffort({

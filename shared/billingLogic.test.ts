@@ -109,8 +109,8 @@ test('calculateOpenRouterCredits applies 60% profit margin directly on real Open
   assert.equal(liveCost.retailUsd, 0.1);
   assert.equal(liveCost.creditsUsed, 50_000);
 
-  // Image & Video media generation uses exact 1.5x retail multiplier over OpenRouter USD cost
-  assert.equal(MEDIA_RETAIL_MULTIPLIER, 1.5);
+  // Image & Video media generation uses exact 2x retail multiplier (50% profit margin) over OpenRouter USD cost
+  assert.equal(MEDIA_RETAIL_MULTIPLIER, 2);
   const mediaCost = calculateOpenRouterCredits({
     actualCostUsd: 0.04,
     providerInputCostPer1m: 0,
@@ -119,11 +119,11 @@ test('calculateOpenRouterCredits applies 60% profit margin directly on real Open
     outputTokens: 0,
     retailMultiplierOverride: MEDIA_RETAIL_MULTIPLIER,
   });
-  assert.equal(mediaCost.retailMultiplier, 1.5);
+  assert.equal(mediaCost.retailMultiplier, 2);
   assert.equal(mediaCost.providerCostUsd, 0.04);
-  assert.equal(mediaCost.retailUsd, 0.06);
-  assert.equal(mediaCost.profitUsd, 0.02);
-  assert.equal(mediaCost.creditsUsed, 30_000);
+  assert.equal(mediaCost.retailUsd, 0.08);
+  assert.equal(mediaCost.profitUsd, 0.04);
+  assert.equal(mediaCost.creditsUsed, 40_000);
 });
 
 test('shouldUseOpenRouterCacheControl enables prompt caching only for Anthropic and Google OpenRouter models', () => {

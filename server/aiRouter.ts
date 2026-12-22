@@ -733,7 +733,7 @@ export function buildModeSystemInstruction(
   isVoiceMode = false
 ): string {
   const multilingualRule =
-    'AUTOMATIC LANGUAGE MATCHING: Always detect the exact language, dialect, and script of the user\'s latest message (such as English, বাংলা/Bangla, Banglish/Romanized Bengali, हिन्दी/Hindi, Hinglish, اردو/Urdu, العربية/Arabic, Español, Français, etc.) and respond naturally and fluently in that exact same language and script—unless the user explicitly asks you to translate or respond in a different language. Never ask the user to switch languages manually.';
+    'AUTOMATIC LANGUAGE MATCHING: Always detect the exact language, dialect, and script of the user\'s latest message (such as English, বাংলা/Bangla, Banglish/Romanized Bengali, हिन्दी/Hindi, Hinglish, اردو/Urdu, العربية/Arabic, Español, Français, etc.) and respond naturally and fluently in that exact same language and script—unless the user explicitly asks you to translate or respond in a different language. Never ask the user to switch languages manually. For Banglish (Romanized Bengali), carefully interpret informal spellings and shorthand in full conversation context (e.g. "kno"=why, "kivabe"=how, "amr"=my, "tmi"=you, "amk"=to me, "korba"=will do, "koro"=do, "somossa"=problem, "bujhco"=understood) before answering.';
 
   const voiceRule = isVoiceMode
     ? ' LIVE VOICE MODE: You are in a real-time spoken voice conversation. Keep your reply warm, natural, direct, and easy to listen to aloud (typically 1 to 4 concise spoken sentences unless the user asks for a detailed explanation). Avoid raw Markdown symbols, bullet characters, tables, or code fences unless specifically requested, and speak natively in the user\'s detected language.'
@@ -4875,25 +4875,38 @@ export function compactMessagesIfNeeded(
   messages: RouterMessage[],
   maxContextTokens: number
 ): { messages: RouterMessage[]; wasCompacted: boolean; summaryBlock?: string } {
-  const budget = Math.max(8000, Math.floor(maxContextTokens * 0.68));
+  const budget = Math.max(24000, Math.floor(maxContextTokens * 0.82));
   const totalTokens = messages.reduce((sum, m) => sum + estimateTokenCount(m.content || ''), 0);
-  if (messages.length <= 16 && totalTokens <= budget) {
+  if (messages.length <= 60 && totalTokens <= budget) {
     return { messages, wasCompacted: false };
   }
 
-  const keepRecent = Math.min(10, Math.max(6, Math.floor(messages.length / 3)));
+  const keepRecent = Math.min(30, Math.max(16, Math.floor(messages.length / 2)));
   const older = messages.slice(0, Math.max(0, messages.length - keepRecent));
   const recent = messages.slice(Math.max(0, messages.length - keepRecent));
   if (older.length === 0) {
     return { messages, wasCompacted: false };
   }
 
-  const summaryLines = older.map((m) => {
+  const formatLine = (m: RouterMessage, maxChars: number) => {
     const clean = (m.content || '').replace(/\s+/g, ' ').trim();
-    const snippet = clean.length > 260 ? `${clean.slice(0, 260)}…` : clean;
+    const snippet = clean.length > maxChars ? `${clean.slice(0, maxChars)}…` : clean;
     return `- [${m.role}]: ${snippet}`;
-  });
-  const summaryBlock = `[Compacted earlier conversation context (${older.length} messages)]\n${summaryLines.slice(-20).join('\n')}`;
+  };
+
+  const anchorLines = older.length > 2 ? older.slice(0, 2).map((m) => formatLine(m, 1200)) : [];
+  const middleMessages = older.length > 2 ? older.slice(2) : older;
+  const middleLines = middleMessages.slice(-60).map((m) => formatLine(m, 900));
+  const combinedLines =
+    anchorLines.length > 0
+      ? [
+          'Original conversation start:',
+          ...anchorLines,
+          ...(middleLines.length > 0 ? ['Earlier turns:', ...middleLines] : []),
+        ]
+      : middleLines;
+
+  const summaryBlock = `[Compacted earlier conversation memory (${older.length} earlier messages preserved)]\n${combinedLines.join('\n')}`;
   return {
     messages: [{ role: 'system', content: summaryBlock }, ...recent],
     wasCompacted: true,

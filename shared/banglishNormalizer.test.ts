@@ -11,4 +11,12 @@ test('normalizeBanglishPrompt fixes common Banglish verb typos without altering 
     normalizeBanglishPrompt('South Korea interior design trends'),
     'South Korea interior design trends'
   );
+  assert.equal(
+    normalizeBanglishPrompt('tmi ki korba ekhon?'),
+    'tmi ki korba ekhon?'
+  );
+  assert.equal(
+    normalizeBanglishPrompt('ata ektu korba dau'),
+    'ata ektu kore dau'
+  );
 });
