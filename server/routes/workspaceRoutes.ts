@@ -1018,6 +1018,13 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
         agentSteps: writingRes.steps,
       };
     } else if (guestAgentActive) {
+      const guestAgentReasoning = resolveSmartReasoningEffort({
+        prompt: parsed.data.content,
+        mode: effectiveGuestMode,
+        requestedEffort: parsed.data.reasoningEffort,
+        hasAttachments: false,
+        isVoiceMode: parsed.data.isVoiceMode,
+      });
       const agentRes = await runAgenticLoop({
         mode: effectiveGuestMode,
         model,
@@ -1029,6 +1036,9 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
         userPrompt: parsed.data.content,
         baseSystemInstruction: systemInstruction,
         maxOutputTokens: guestFullMaxOutput,
+        maxContextTokens: model.maxInputTokens || 128000,
+        reasoningEffort: guestAgentReasoning,
+        thinkingBudgetTokens: parsed.data.thinkingBudgetTokens,
         enableWebTools: guestWebTools,
         enableVisualBrowser: guestVisualBrowserEnabled,
         maxVisualChecks: guestVisualBrowserCfg.maxChecksPerTurn,
@@ -1057,6 +1067,7 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
         messages: routerMessages,
         systemInstruction,
         maxOutputTokens: guestFullMaxOutput,
+        maxContextTokens: model.maxInputTokens || 128000,
         reasoningEffort: guestReasoning,
         thinkingBudgetTokens: parsed.data.thinkingBudgetTokens,
         enableWebGrounding: guestWebSearchOn,
@@ -2779,6 +2790,13 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         agentSteps: writingRes.steps,
       };
     } else if (authAgentActive) {
+      const authAgentReasoning = resolveSmartReasoningEffort({
+        prompt: parsed.data.content,
+        mode: effectiveAuthMode,
+        requestedEffort: parsed.data.reasoningEffort,
+        hasAttachments: attachments.length > 0,
+        isVoiceMode: parsed.data.isVoiceMode,
+      });
       const agentRes = await runAgenticLoop({
         conversationId,
         mode: effectiveAuthMode,
@@ -2792,6 +2810,9 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         attachments,
         baseSystemInstruction: systemInstruction,
         maxOutputTokens: fullOutputBudget,
+        maxContextTokens: effectiveModel.maxInputTokens || 128000,
+        reasoningEffort: authAgentReasoning,
+        thinkingBudgetTokens: parsed.data.thinkingBudgetTokens,
         enableWebTools: authWebTools,
         enableVisualBrowser: authVisualBrowserEnabled,
         maxVisualChecks: authVisualBrowserCfg.maxChecksPerTurn,
@@ -2822,6 +2843,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         messages: routerMessages,
         systemInstruction,
         maxOutputTokens: fullOutputBudget,
+        maxContextTokens: effectiveModel.maxInputTokens || 128000,
         reasoningEffort: singleReasoning,
         thinkingBudgetTokens: parsed.data.thinkingBudgetTokens,
         enableWebGrounding: authWebSearchOn,

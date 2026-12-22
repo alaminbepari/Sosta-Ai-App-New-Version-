@@ -36,6 +36,7 @@ export interface StreamCompletionParams {
   messages: RouterMessage[];
   systemInstruction: string;
   maxOutputTokens: number;
+  maxContextTokens?: number;
   reasoningEffort?: ReasoningEffortLevel;
   thinkingBudgetTokens?: number;
   enableWebGrounding?: boolean;
@@ -823,6 +824,96 @@ export function isReasoningCapableModelKey(modelKey: string): boolean {
   return REASONING_MODEL_KEY_REGEX.test((modelKey || '').trim());
 }
 
+/**
+ * Computes a context-aware per-attachment text limit (chars) so long-context models
+ * (Gemini 1M, Claude/GPT 200k-1M, DeepSeek 128k+) can inspect large files and transcripts
+ * instead of being prematurely clipped at 40k chars.
+ */
+export function resolveAttachmentTextLimit(modelKey: string, maxContextTokens?: number): number {
+  if (typeof maxContextTokens === 'number' && Number.isFinite(maxContextTokens) && maxContextTokens > 0) {
+    // Allow up to ~35% of model context budget per attachment (~4 chars/token), bounded safely.
+    const dynamicChars = Math.floor(maxContextTokens * 1.4);
+    return Math.max(40_000, Math.min(240_000, dynamicChars));
+  }
+  const lower = (modelKey || '').toLowerCase();
+  if (/gemini-/.test(lower)) return 200_000;
+  if (/(claude-|gpt-5|gpt-6|gpt-4\.1)/.test(lower)) return 160_000;
+  if (/(deepseek|qwen|grok|glm-5)/.test(lower)) return 120_000;
+  return 80_000;
+}
+
+/**
+ * Appends a subtle, high-signal instruction tailored to each major model family
+ * (Claude, GPT/o-series, Gemini, DeepSeek) without duplicating or bloating prompts.
+ */
+export function enhanceSystemInstructionForModelFamily(
+  baseInstruction: string,
+  modelKey: string
+): string {
+  const base = (baseInstruction || '').trim();
+  if (!base || base.includes('[Model profile:')) return base;
+  const lower = (modelKey || '').toLowerCase();
+
+  let hint = '';
+  if (/claude|anthropic/.test(lower)) {
+    hint =
+      'Follow constraints strictly, keep structure clean and minimal without over-engineering, and deliver complete runnable solutions without placeholders.';
+  } else if (/(^|\/)(o1|o3|o4|gpt-5|gpt-6)|openai\//.test(lower)) {
+    hint =
+      'Prioritize direct, high-signal answers with exact technical details and zero redundant preamble.';
+  } else if (/deepseek/.test(lower)) {
+    hint =
+      'Reason carefully through edge cases internally before finalizing; keep the final output crisp, well-verified, and strictly aligned with the prompt.';
+  } else if (/gemini|google\//.test(lower)) {
+    hint =
+      'Synthesize all provided files, images, and context accurately into a structured, evidence-grounded response.';
+  }
+  if (!hint) return base;
+  return `${base}\n\n[Model profile: ${hint}]`;
+}
+
+/**
+ * Returns optimal temperature when the model supports custom sampling temperature.
+ * Reasoning-active and o-series/GPT-5/6 models omit temperature to avoid API errors or degraded CoT.
+ */
+export function resolveOptimalTemperature(
+  modelKey: string,
+  isReasoningActive: boolean,
+  hasStructuredOutput: boolean
+): number | undefined {
+  const lower = (modelKey || '').toLowerCase();
+  if (/(^|\/)(o1|o3|o4|gpt-5|gpt-6)|deepseek-r1|deepseek\/r1|qwq/i.test(lower)) {
+    return undefined;
+  }
+  if (isReasoningActive) {
+    return undefined;
+  }
+  if (hasStructuredOutput) {
+    return 0.2;
+  }
+  if (/deepseek/i.test(lower)) {
+    return 0.6;
+  }
+  return undefined;
+}
+
+/**
+ * Ensures sufficient completion headroom so internal reasoning tokens never starve visible output.
+ */
+export function resolveReasoningMaxTokensFloor(
+  baseMaxTokens: number,
+  reasoningEffort: ReasoningEffortLevel | undefined,
+  isReasoningModel: boolean
+): number {
+  if (!isReasoningModel || reasoningEffort === 'off') {
+    return baseMaxTokens;
+  }
+  if (reasoningEffort === 'xhigh') return Math.max(baseMaxTokens, 16384);
+  if (reasoningEffort === 'high') return Math.max(baseMaxTokens, 8192);
+  if (reasoningEffort === 'medium') return Math.max(baseMaxTokens, 4096);
+  return Math.max(baseMaxTokens, 2048);
+}
+
 export function extractTextFromChoiceContent(content: unknown): string {
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) {
@@ -1319,28 +1410,34 @@ async function streamOpenAICompatible(
     }
   }
 
+  const attachmentTextLimit = resolveAttachmentTextLimit(params.modelKey, params.maxContextTokens);
+  const tunedSystemInstruction = enhanceSystemInstructionForModelFamily(
+    params.systemInstruction,
+    params.modelKey
+  );
+
   const buildFormattedMessages = (opts?: {
     stripImages?: boolean;
     stripNativeFiles?: boolean;
     stripNativeAudio?: boolean;
   }) => [
-    useCacheControl && params.systemInstruction
+    useCacheControl && tunedSystemInstruction
       ? {
           role: 'system',
           content: [
             {
               type: 'text',
-              text: params.systemInstruction,
+              text: tunedSystemInstruction,
               cache_control: { type: 'ephemeral' },
             },
           ],
         }
-      : { role: 'system', content: params.systemInstruction },
+      : { role: 'system', content: tunedSystemInstruction },
     ...params.messages.map((m, idx) => {
       const textParts: string[] = [];
       for (const a of m.attachments ?? []) {
         if (a.kind === 'text' && a.textContent) {
-          textParts.push(`[Attached file: ${a.name}]\n${a.textContent.slice(0, 40000)}`);
+          textParts.push(`[Attached file: ${a.name}]\n${a.textContent.slice(0, attachmentTextLimit)}`);
         } else if (
           a.kind === 'pdf' &&
           (!a.dataBase64 ||
@@ -1348,7 +1445,7 @@ async function streamOpenAICompatible(
             (params.providerSlug !== 'openai' && params.providerSlug !== 'openrouter'))
         ) {
           if (a.textContent) {
-            textParts.push(`[Attached PDF: ${a.name}]\n${a.textContent.slice(0, 40000)}`);
+            textParts.push(`[Attached PDF: ${a.name}]\n${a.textContent.slice(0, attachmentTextLimit)}`);
           } else {
             textParts.push(`[Attached scanned PDF: ${a.name} — no embedded text layer]`);
           }
@@ -1363,7 +1460,7 @@ async function streamOpenAICompatible(
             const tr = audioTranscriptMap.get(a.id) || a.textContent || '';
             textParts.push(
               tr
-                ? `[Attached audio: ${a.name} — Transcript]\n${tr.slice(0, 40000)}`
+                ? `[Attached audio: ${a.name} — Transcript]\n${tr.slice(0, attachmentTextLimit)}`
                 : `[Attached audio: ${a.name} (${a.mimeType})]`
             );
           }
@@ -1456,11 +1553,14 @@ async function streamOpenAICompatible(
 
   const baseMaxTokens = Math.max(256, Math.floor(params.maxOutputTokens));
 
-  // Reasoning models (e.g. NVIDIA Nemotron, DeepSeek R1, Qwen3, o1/o3) spend internal
-  // chain-of-thought tokens before emitting visible content. Ensure enough headroom when thinking
-  // is active so short questions never starve the visible answer into a blank bubble.
-  const initialMaxTokens =
-    isReasoningModel && !isReasoningDisabled ? Math.max(baseMaxTokens, 2048) : baseMaxTokens;
+  // Reasoning models (e.g. NVIDIA Nemotron, DeepSeek R1, Qwen3, o1/o3, GPT-5/6, Claude thinking)
+  // spend internal chain-of-thought tokens before emitting visible content. Ensure generous headroom
+  // scaled by reasoning effort so complex prompts never starve the visible answer.
+  const initialMaxTokens = resolveReasoningMaxTokensFloor(
+    baseMaxTokens,
+    params.reasoningEffort,
+    isReasoningModel
+  );
 
   const usesCompletionTokensParam =
     params.providerSlug === 'openai' &&
@@ -1473,17 +1573,21 @@ async function streamOpenAICompatible(
     params.providerSlug === 'openai' &&
     /^(o1|o3|o4|gpt-5|gpt-6)/i.test(params.modelKey);
 
-  const normalizedEffort: 'low' | 'medium' | 'high' | undefined =
+  const normalizedEffort: 'low' | 'medium' | 'high' | 'xhigh' | undefined =
     params.reasoningEffort && params.reasoningEffort !== 'off'
-      ? params.reasoningEffort === 'xhigh'
-        ? 'high'
-        : params.reasoningEffort
+      ? params.reasoningEffort
       : undefined;
 
   type OpenAiReasoningOpt =
     | false
     | { enabled: false }
-    | { effort: 'low' | 'medium' | 'high'; exclude?: boolean };
+    | { effort: 'low' | 'medium' | 'high' | 'xhigh'; exclude?: boolean };
+
+  const optimalTemperature = resolveOptimalTemperature(
+    params.modelKey,
+    isReasoningModel && !isReasoningDisabled && Boolean(normalizedEffort),
+    Boolean(params.structuredOutput)
+  );
 
   const buildPayload = (
     maxTokens: number,
@@ -1492,6 +1596,8 @@ async function streamOpenAICompatible(
     options?: {
       omitMaxTokens?: boolean;
       omitStreamOptions?: boolean;
+      omitTemperature?: boolean;
+      omitProviderRouting?: boolean;
       forceCompletionTokensParam?: boolean;
       stripImages?: boolean;
       stripNativeFiles?: boolean;
@@ -1540,6 +1646,9 @@ async function streamOpenAICompatible(
         payload.max_tokens = effectiveMaxTokens;
       }
     }
+    if (!options?.omitTemperature && typeof optimalTemperature === 'number') {
+      payload.temperature = optimalTemperature;
+    }
     if (
       !options?.omitStreamOptions &&
       (params.providerSlug === 'openai' || params.providerSlug === 'openrouter')
@@ -1553,6 +1662,14 @@ async function streamOpenAICompatible(
       }
       if (params.enableWebGrounding && !options?.omitWebGrounding && !params.structuredOutput) {
         payload.plugins = [{ id: 'web', max_results: 5 }];
+      }
+      if (
+        !options?.omitProviderRouting &&
+        !isOpenRouterFreeTierModel(effectiveModelKey) &&
+        (Boolean(reasoningOpt && 'effort' in reasoningOpt) ||
+          Boolean(params.structuredOutput && options?.responseFormatMode !== 'none'))
+      ) {
+        payload.provider = { require_parameters: true };
       }
     } else if (params.providerSlug === 'openai') {
       if (reasoningOpt && 'effort' in reasoningOpt) {
@@ -1589,6 +1706,8 @@ async function streamOpenAICompatible(
 
   let omitMaxTokens = false;
   let omitStreamOptions = false;
+  let omitTemperature = false;
+  let omitProviderRouting = false;
   let forceCompletionTokensParam = false;
   let stripImages = false;
   let stripNativeFiles = false;
@@ -1658,6 +1777,8 @@ async function streamOpenAICompatible(
           buildPayload(maxTokens, reasoningOpt, extraDirectNudge, {
             omitMaxTokens,
             omitStreamOptions,
+            omitTemperature,
+            omitProviderRouting,
             forceCompletionTokensParam,
             stripImages,
             stripNativeFiles,
@@ -1907,10 +2028,11 @@ async function streamOpenAICompatible(
   // stream_options, max_tokens, image_url) or FreeModel hits a constraint, recover cleanly.
   for (
     let paramRetry = 0;
-    paramRetry < 3 &&
+    paramRetry < 4 &&
     !response.ok &&
     (response.status === 400 ||
       response.status === 422 ||
+      (params.providerSlug === 'openrouter' && response.status === 404 && !omitProviderRouting) ||
       (params.providerSlug === 'freemodel' &&
         response.status !== 401 &&
         response.status !== 402 &&
@@ -1919,6 +2041,17 @@ async function streamOpenAICompatible(
     paramRetry++
   ) {
     const errText = await response.text().catch(() => '');
+    if (
+      !omitProviderRouting &&
+      params.providerSlug === 'openrouter' &&
+      /no endpoints found.*parameter|require_parameters|cannot handle.*parameter|unsupported parameter/i.test(
+        errText
+      )
+    ) {
+      omitProviderRouting = true;
+      response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
+      continue;
+    }
     const isInvalidModel400 =
       (params.providerSlug === 'openrouter' || params.providerSlug === 'freemodel') &&
       /invalid model|not a valid model|model.*not found|does not exist|no endpoints found|data policy|free model publication/i.test(
@@ -1930,9 +2063,20 @@ async function streamOpenAICompatible(
       }
       throw new ProviderHttpError(parseFriendlyProviderError(errText || `HTTP ${response.status}`, 'chat'), response.status, errText);
     }
-    if (reasoningOpt && /reasoning/i.test(errText)) {
+    if (
+      reasoningOpt &&
+      'effort' in reasoningOpt &&
+      reasoningOpt.effort === 'xhigh' &&
+      /xhigh|reasoning|effort/i.test(errText)
+    ) {
+      reasoningOpt = { ...reasoningOpt, effort: 'high' };
+      response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
+    } else if (reasoningOpt && /reasoning/i.test(errText)) {
       reasoningOpt = false;
       response = await sendCompletionRequest(currentMaxTokens, false);
+    } else if (!omitTemperature && /temperature/i.test(errText)) {
+      omitTemperature = true;
+      response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
     } else if (responseFormatMode === 'json_schema' && /response_format|json_schema|schema/i.test(errText)) {
       responseFormatMode = 'json_object';
       response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
@@ -2184,6 +2328,7 @@ async function streamAnthropic(
     }
   }
 
+  const anthropicTextLimit = resolveAttachmentTextLimit(params.modelKey, params.maxContextTokens);
   const formatAnthropicMessages = (stripNativeDocuments = false) =>
     params.messages
       .filter((m) => m.role !== 'system')
@@ -2191,10 +2336,10 @@ async function streamAnthropic(
         const textParts: string[] = [];
         for (const a of m.attachments ?? []) {
           if (a.kind === 'text' && a.textContent) {
-            textParts.push(`[Attached file: ${a.name}]\n${a.textContent.slice(0, 40000)}`);
+            textParts.push(`[Attached file: ${a.name}]\n${a.textContent.slice(0, anthropicTextLimit)}`);
           } else if (a.kind === 'pdf' && (!a.dataBase64 || stripNativeDocuments)) {
             if (a.textContent) {
-              textParts.push(`[Attached PDF: ${a.name}]\n${a.textContent.slice(0, 40000)}`);
+              textParts.push(`[Attached PDF: ${a.name}]\n${a.textContent.slice(0, anthropicTextLimit)}`);
             } else {
               textParts.push(`[Attached scanned PDF: ${a.name}]`);
             }
@@ -2202,7 +2347,7 @@ async function streamAnthropic(
             const tr = audioTranscriptMap.get(a.id) || a.textContent || '';
             textParts.push(
               tr
-                ? `[Attached audio: ${a.name} — Transcript]\n${tr.slice(0, 40000)}`
+                ? `[Attached audio: ${a.name} — Transcript]\n${tr.slice(0, anthropicTextLimit)}`
                 : `[Attached audio: ${a.name} (${a.mimeType})]`
             );
           }
@@ -2258,6 +2403,11 @@ async function streamAnthropic(
   let enableStructuredOutput = Boolean(params.structuredOutput);
   let stripNativeDocuments = false;
 
+  const tunedAnthropicBase = enhanceSystemInstructionForModelFamily(
+    params.systemInstruction,
+    params.modelKey
+  );
+  let useAnthropicSystemCache = true;
   const sendAnthropicReq = async () => {
     const resolvedMaxTokens =
       enableThinking && thinkingBudget
@@ -2266,12 +2416,15 @@ async function streamAnthropic(
 
     const systemText =
       params.structuredOutput && !enableStructuredOutput
-        ? `${params.systemInstruction}\n\nReturn ONLY a single valid JSON object matching this JSON Schema (no markdown fences or commentary):\n${JSON.stringify(params.structuredOutput.schema)}`
-        : params.systemInstruction;
+        ? `${tunedAnthropicBase}\n\nReturn ONLY a single valid JSON object matching this JSON Schema (no markdown fences or commentary):\n${JSON.stringify(params.structuredOutput.schema)}`
+        : tunedAnthropicBase;
 
     const body: Record<string, unknown> = {
       model: params.modelKey,
-      system: systemText,
+      system:
+        useAnthropicSystemCache && systemText
+          ? [{ type: 'text', text: systemText, cache_control: { type: 'ephemeral' } }]
+          : systemText,
       messages: formatAnthropicMessages(stripNativeDocuments),
       max_tokens: resolvedMaxTokens,
       stream: true,
@@ -2318,7 +2471,10 @@ async function streamAnthropic(
   // Gracefully retry if an older Claude model rejects thinking, web_search_20250305, output_config, or document blocks
   for (let retry = 0; retry < 3 && !response.ok && response.status === 400; retry++) {
     const errText = await response.text().catch(() => '');
-    if (enableThinking && /thinking|budget_tokens/i.test(errText)) {
+    if (useAnthropicSystemCache && /cache_control|system/i.test(errText)) {
+      useAnthropicSystemCache = false;
+      response = await sendAnthropicReq();
+    } else if (enableThinking && /thinking|budget_tokens/i.test(errText)) {
       enableThinking = false;
       response = await sendAnthropicReq();
     } else if (enableStructuredOutput && /output_config|json_schema/i.test(errText)) {
@@ -3584,6 +3740,7 @@ export interface ParsedAgentToolCall {
   id: string;
   name: AgentToolName;
   arguments: Record<string, unknown>;
+  thoughtSignature?: string;
 }
 
 export interface AgentToolImage {
@@ -3598,6 +3755,8 @@ export type AgentLoopMessage =
       content: string;
       attachments?: AttachmentPayload[];
       toolCalls?: ParsedAgentToolCall[];
+      reasoningContent?: string;
+      reasoningDetails?: unknown[];
     }
   | {
       role: 'tool';
@@ -3616,6 +3775,7 @@ export interface ToolTurnParams {
   systemInstruction: string;
   tools: AgentToolDefinition[];
   maxOutputTokens: number;
+  maxContextTokens?: number;
   reasoningEffort?: ReasoningEffortLevel;
   thinkingBudgetTokens?: number;
   maxRetries: number;
@@ -3625,6 +3785,8 @@ export interface ToolTurnParams {
 export interface ToolTurnResult {
   text: string;
   toolCalls: ParsedAgentToolCall[];
+  reasoningContent?: string;
+  reasoningDetails?: unknown[];
   inputTokens: number;
   outputTokens: number;
   providerCostUsd?: number;
@@ -3818,13 +3980,27 @@ async function completeOpenAiWithTools(
     params.providerSlug === 'openai' ||
     params.providerSlug === 'openrouter' ||
     params.providerSlug === 'freemodel';
+  const useToolCacheControl =
+    params.providerSlug === 'openrouter' && shouldUseOpenRouterCacheControl(params.modelKey);
+  const toolTextLimit = resolveAttachmentTextLimit(params.modelKey, params.maxContextTokens);
+  const tunedToolSystem = enhanceSystemInstructionForModelFamily(
+    params.systemInstruction,
+    params.modelKey
+  );
 
   const formatMessages = (xmlFallbackMode: boolean, stripImages = false) => {
     const sysText = xmlFallbackMode
-      ? params.systemInstruction + buildXmlToolFallbackPrompt(params.tools)
-      : params.systemInstruction;
+      ? tunedToolSystem + buildXmlToolFallbackPrompt(params.tools)
+      : tunedToolSystem;
 
-    const out: Array<Record<string, unknown>> = [{ role: 'system', content: sysText }];
+    const out: Array<Record<string, unknown>> = [
+      useToolCacheControl && sysText
+        ? {
+            role: 'system',
+            content: [{ type: 'text', text: sysText, cache_control: { type: 'ephemeral' } }],
+          }
+        : { role: 'system', content: sysText },
+    ];
     let pendingToolImages: AgentToolImage[] = [];
 
     const flushPendingToolImages = () => {
@@ -3875,7 +4051,7 @@ async function completeOpenAiWithTools(
       flushPendingToolImages();
 
       if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0 && !xmlFallbackMode) {
-        out.push({
+        const assistantMsg: Record<string, unknown> = {
           role: 'assistant',
           content: m.content || '',
           tool_calls: m.toolCalls.map((tc) => ({
@@ -3886,13 +4062,20 @@ async function completeOpenAiWithTools(
               arguments: JSON.stringify(tc.arguments),
             },
           })),
-        });
+        };
+        // Preserve chain-of-thought across multi-step tool calls (DeepSeek R1/V3, OpenRouter reasoning_details)
+        if (Array.isArray(m.reasoningDetails) && m.reasoningDetails.length > 0) {
+          assistantMsg.reasoning_details = m.reasoningDetails;
+        } else if (typeof m.reasoningContent === 'string' && m.reasoningContent.length > 0) {
+          assistantMsg.reasoning_content = m.reasoningContent;
+        }
+        out.push(assistantMsg);
         continue;
       }
 
       const textAttachments = (m.attachments ?? [])
         .filter((a) => a.kind === 'text' && a.textContent)
-        .map((a) => `[Attached file: ${a.name}]\n${a.textContent?.slice(0, 30000)}`)
+        .map((a) => `[Attached file: ${a.name}]\n${a.textContent?.slice(0, toolTextLimit)}`)
         .join('\n\n');
       const combinedText = [textAttachments, m.content].filter(Boolean).join('\n\n');
       const imageAttachments = !stripImages && supportsOpenAiImages
@@ -3919,13 +4102,51 @@ async function completeOpenAiWithTools(
     }
 
     flushPendingToolImages();
+    if (useToolCacheControl && out.length >= 4) {
+      const targetIdx = out.length - 2;
+      const target = out[targetIdx];
+      if (target && target.role !== 'tool' && typeof target.content === 'string' && target.content.length > 0) {
+        out[targetIdx] = {
+          ...target,
+          content: [{ type: 'text', text: target.content, cache_control: { type: 'ephemeral' } }],
+        };
+      }
+    }
     return out;
   };
 
-  const minFloor = isReasoningCapableModelKey(params.modelKey) ? 2048 : 1024;
-  let maxTokens = Math.max(params.maxOutputTokens, minFloor);
+  const isToolReasoningModel = isReasoningCapableModelKey(params.modelKey);
+  const isToolReasoningDisabled = params.reasoningEffort === 'off';
+  const normalizedToolEffort: 'low' | 'medium' | 'high' | 'xhigh' | undefined =
+    params.reasoningEffort && params.reasoningEffort !== 'off'
+      ? params.reasoningEffort
+      : undefined;
+
+  let toolReasoningOpt:
+    | false
+    | { enabled: false }
+    | { effort: 'low' | 'medium' | 'high' | 'xhigh' } =
+    params.providerSlug === 'openrouter' && isToolReasoningModel
+      ? isToolReasoningDisabled
+        ? { enabled: false }
+        : normalizedToolEffort
+          ? { effort: normalizedToolEffort }
+          : { effort: 'medium' }
+      : params.providerSlug === 'openai' &&
+          /^(o1|o3|o4|gpt-5|gpt-6)/i.test(params.modelKey) &&
+          normalizedToolEffort
+        ? { effort: normalizedToolEffort }
+        : false;
+
+  let maxTokens = resolveReasoningMaxTokensFloor(
+    Math.max(params.maxOutputTokens, isToolReasoningModel ? 2048 : 1024),
+    params.reasoningEffort,
+    isToolReasoningModel
+  );
 
   let omitToolMaxTokens = false;
+  let omitToolParallelFlag = false;
+  let omitToolProviderRouting = false;
   let overrideToolModelKey: string | undefined;
 
   const sendReq = async (useNativeTools: boolean, tokenCap: number, stripImages = false) => {
@@ -3953,9 +4174,10 @@ async function completeOpenAiWithTools(
         body.max_tokens = effectiveTokenCap;
       }
     }
-    if (usesCompletionTokensParam && params.reasoningEffort && params.reasoningEffort !== 'off') {
-      body.reasoning_effort =
-        params.reasoningEffort === 'xhigh' ? 'high' : params.reasoningEffort;
+    if (params.providerSlug === 'openrouter' && toolReasoningOpt) {
+      body.reasoning = toolReasoningOpt;
+    } else if (usesCompletionTokensParam && toolReasoningOpt && 'effort' in toolReasoningOpt) {
+      body.reasoning_effort = toolReasoningOpt.effort;
     }
     if (useNativeTools && params.tools.length > 0) {
       body.tools = params.tools.map((t) => ({
@@ -3967,9 +4189,19 @@ async function completeOpenAiWithTools(
         },
       }));
       body.tool_choice = 'auto';
+      if (!omitToolParallelFlag && params.tools.length > 1) {
+        body.parallel_tool_calls = true;
+      }
     }
     if (params.providerSlug === 'openrouter') {
       body.usage = { include: true };
+      if (
+        !omitToolProviderRouting &&
+        !isOpenRouterFreeTierModel(effectiveModelKey) &&
+        (useNativeTools || Boolean(toolReasoningOpt && 'effort' in toolReasoningOpt))
+      ) {
+        body.provider = { require_parameters: true };
+      }
     }
     return fetch(endpoint, {
       method: 'POST',
@@ -3983,9 +4215,15 @@ async function completeOpenAiWithTools(
   let stripImagesFallback = false;
   let response = await sendReq(useNativeTools, maxTokens, stripImagesFallback);
 
-  if (
+  for (
+    let retry = 0;
+    retry < 4 &&
     !response.ok &&
-    (response.status === 400 || (params.providerSlug === 'freemodel' && response.status === 404))
+    (response.status === 400 ||
+      response.status === 422 ||
+      (params.providerSlug === 'openrouter' && response.status === 404 && !omitToolProviderRouting) ||
+      (params.providerSlug === 'freemodel' && response.status === 404));
+    retry++
   ) {
     const errText = await response.text().catch(() => '');
     if (
@@ -3999,7 +4237,30 @@ async function completeOpenAiWithTools(
         errText
       );
     }
-    if (!stripImagesFallback && /image|vision|multimodal|image_url|media/i.test(errText)) {
+    if (
+      !omitToolProviderRouting &&
+      params.providerSlug === 'openrouter' &&
+      /no endpoints found.*parameter|require_parameters|cannot handle.*parameter|unsupported parameter/i.test(
+        errText
+      )
+    ) {
+      omitToolProviderRouting = true;
+      response = await sendReq(useNativeTools, maxTokens, stripImagesFallback);
+    } else if (
+      toolReasoningOpt &&
+      'effort' in toolReasoningOpt &&
+      toolReasoningOpt.effort === 'xhigh' &&
+      /xhigh|reasoning|effort/i.test(errText)
+    ) {
+      toolReasoningOpt = { effort: 'high' };
+      response = await sendReq(useNativeTools, maxTokens, stripImagesFallback);
+    } else if (toolReasoningOpt && /reasoning/i.test(errText)) {
+      toolReasoningOpt = false;
+      response = await sendReq(useNativeTools, maxTokens, stripImagesFallback);
+    } else if (!omitToolParallelFlag && /parallel_tool_calls/i.test(errText)) {
+      omitToolParallelFlag = true;
+      response = await sendReq(useNativeTools, maxTokens, stripImagesFallback);
+    } else if (!stripImagesFallback && /image|vision|multimodal|image_url|media/i.test(errText)) {
       stripImagesFallback = true;
       response = await sendReq(useNativeTools, maxTokens, true);
     } else if (useNativeTools && /tool|function|choice|schema/i.test(errText)) {
@@ -4092,6 +4353,8 @@ async function completeOpenAiWithTools(
     choices?: Array<{
       message?: {
         content?: string | null;
+        reasoning_content?: string | null;
+        reasoning_details?: unknown[];
         tool_calls?: Array<{
           id?: string;
           function?: { name?: string; arguments?: string };
@@ -4106,6 +4369,14 @@ async function completeOpenAiWithTools(
     /<think>[\s\S]*?<\/think>/gi,
     ''
   ).trim();
+  const reasoningContent =
+    typeof msg?.reasoning_content === 'string' && msg.reasoning_content.trim()
+      ? msg.reasoning_content
+      : undefined;
+  const reasoningDetails =
+    Array.isArray(msg?.reasoning_details) && msg.reasoning_details.length > 0
+      ? msg.reasoning_details
+      : undefined;
   const allowedToolNames = new Set<string>(params.tools.map((t) => t.name));
   const nativeCalls: ParsedAgentToolCall[] = (msg?.tool_calls || [])
     .map((tc, idx) => {
@@ -4133,6 +4404,8 @@ async function completeOpenAiWithTools(
   return {
     text,
     toolCalls,
+    ...(reasoningContent ? { reasoningContent } : {}),
+    ...(reasoningDetails ? { reasoningDetails } : {}),
     inputTokens: data.usage?.prompt_tokens ?? estimateTokenCount(rawContent),
     outputTokens: data.usage?.completion_tokens ?? estimateTokenCount(text),
     providerCostUsd:
@@ -4188,9 +4461,10 @@ async function completeAnthropicWithTools(
       }
       return { role: 'assistant', content: blocks };
     }
+    const anthropicToolLimit = resolveAttachmentTextLimit(params.modelKey, params.maxContextTokens);
     const textAttachments = (m.attachments ?? [])
       .filter((a) => (a.kind === 'text' || (a.kind === 'pdf' && !a.dataBase64) || a.kind === 'audio') && a.textContent)
-      .map((a) => `[Attached file: ${a.name}]\n${a.textContent?.slice(0, 30000)}`)
+      .map((a) => `[Attached file: ${a.name}]\n${a.textContent?.slice(0, anthropicToolLimit)}`)
       .join('\n\n');
     const combinedText = [textAttachments, m.content].filter(Boolean).join('\n\n');
     const imageAttachments = (m.attachments ?? []).filter((a) => a.kind === 'image' && a.dataBase64);
@@ -4228,10 +4502,16 @@ async function completeAnthropicWithTools(
   const resolvedToolMaxTokens = toolThinkingBudget
     ? Math.max(params.maxOutputTokens, toolThinkingBudget + 1024)
     : params.maxOutputTokens;
+  const tunedAnthropicToolSys = enhanceSystemInstructionForModelFamily(
+    params.systemInstruction,
+    params.modelKey
+  );
 
   const anthropicBody: Record<string, unknown> = {
     model: params.modelKey,
-    system: params.systemInstruction,
+    system: tunedAnthropicToolSys
+      ? [{ type: 'text', text: tunedAnthropicToolSys, cache_control: { type: 'ephemeral' } }]
+      : tunedAnthropicToolSys,
     messages: formattedMessages,
     max_tokens: resolvedToolMaxTokens,
     ...(toolThinkingBudget
@@ -4361,12 +4641,19 @@ async function completeGeminiWithTools(params: ToolTurnParams): Promise<ToolTurn
       const parts: Array<Record<string, unknown>> = [];
       if (m.content) parts.push({ text: m.content });
       for (const tc of m.toolCalls) {
-        parts.push({ functionCall: { name: tc.name, args: tc.arguments } });
+        const fcPart: Record<string, unknown> = {
+          functionCall: { name: tc.name, args: tc.arguments },
+        };
+        if (tc.thoughtSignature) {
+          fcPart.thoughtSignature = tc.thoughtSignature;
+        }
+        parts.push(fcPart);
       }
       contents.push({ role: 'model', parts });
       continue;
     }
 
+    const gemToolLimit = resolveAttachmentTextLimit(params.modelKey, params.maxContextTokens);
     const parts: Array<Record<string, unknown>> = [];
     for (const att of m.attachments ?? []) {
       if (att.kind === 'image' && att.dataBase64) {
@@ -4376,7 +4663,7 @@ async function completeGeminiWithTools(params: ToolTurnParams): Promise<ToolTurn
       } else if (att.kind === 'audio' && att.dataBase64) {
         parts.push({ inlineData: { mimeType: att.mimeType || 'audio/mpeg', data: att.dataBase64 } });
       } else if (att.textContent) {
-        parts.push({ text: `[Attached file: ${att.name}]\n${att.textContent.slice(0, 40000)}` });
+        parts.push({ text: `[Attached file: ${att.name}]\n${att.textContent.slice(0, gemToolLimit)}` });
       }
     }
     if (m.content || parts.length === 0) {
@@ -4415,7 +4702,10 @@ async function completeGeminiWithTools(params: ToolTurnParams): Promise<ToolTurn
         model: modelToTry,
         contents: contents as Parameters<typeof ai.models.generateContent>[0]['contents'],
         config: {
-          systemInstruction: params.systemInstruction,
+          systemInstruction: enhanceSystemInstructionForModelFamily(
+            params.systemInstruction,
+            modelToTry
+          ),
           ...(!isGemini4 && Number.isFinite(params.maxOutputTokens) && params.maxOutputTokens >= 1024
             ? { maxOutputTokens: Math.floor(params.maxOutputTokens) }
             : {}),
@@ -4427,6 +4717,17 @@ async function completeGeminiWithTools(params: ToolTurnParams): Promise<ToolTurn
       });
 
       const rawText = response.text ?? '';
+      const rawCandidateParts = (
+        (response as { candidates?: Array<{ content?: { parts?: Array<{ functionCall?: { name?: string }; thoughtSignature?: string }> } }> }).candidates?.[0]?.content?.parts || []
+      );
+      const sigQueueByName = new Map<string, string[]>();
+      for (const p of rawCandidateParts) {
+        if (p?.functionCall?.name && p.thoughtSignature) {
+          const list = sigQueueByName.get(p.functionCall.name) || [];
+          list.push(p.thoughtSignature);
+          sigQueueByName.set(p.functionCall.name, list);
+        }
+      }
       const fnCalls = (response.functionCalls || []) as Array<{
         name?: string;
         args?: Record<string, unknown>;
@@ -4437,10 +4738,12 @@ async function completeGeminiWithTools(params: ToolTurnParams): Promise<ToolTurn
           const name = String(fc.name || '').trim();
           if (!isRecognizedToolName(name, allowedToolNames)) return null;
           const parsedArgs = safeParseToolArgs(fc.args);
+          const thoughtSignature = sigQueueByName.get(name)?.shift();
           return {
             id: `gem-tc-${idx}-${Date.now()}`,
             name,
             arguments: parsedArgs.args,
+            ...(thoughtSignature ? { thoughtSignature } : {}),
           };
         })
         .filter((x): x is ParsedAgentToolCall => Boolean(x));
@@ -4897,14 +5200,33 @@ export function compactMessagesIfNeeded(
   const anchorLines = older.length > 2 ? older.slice(0, 2).map((m) => formatLine(m, 1200)) : [];
   const middleMessages = older.length > 2 ? older.slice(2) : older;
   const middleLines = middleMessages.slice(-60).map((m) => formatLine(m, 900));
+
+  // Extract durable technical anchors (file paths & URLs) from older turns so long coding/research
+  // sessions keep track of referenced modules and sources after compaction.
+  const olderBlob = older.map((m) => m.content || '').join('\n');
+  const filePaths = Array.from(
+    new Set(
+      (olderBlob.match(/\b(?:app|src|server|shared|components|lib|pages)\/[a-zA-Z0-9_./-]+\.[a-zA-Z0-9]{1,8}\b/g) || [])
+    )
+  ).slice(0, 20);
+  const refUrls = Array.from(
+    new Set((olderBlob.match(/https?:\/\/[^\s)>"'\]]{10,120}/g) || []))
+  ).slice(0, 10);
+
   const combinedLines =
     anchorLines.length > 0
       ? [
           'Original conversation start:',
           ...anchorLines,
+          ...(filePaths.length > 0 ? [`Key files referenced: ${filePaths.join(', ')}`] : []),
+          ...(refUrls.length > 0 ? [`Key URLs referenced: ${refUrls.join(', ')}`] : []),
           ...(middleLines.length > 0 ? ['Earlier turns:', ...middleLines] : []),
         ]
-      : middleLines;
+      : [
+          ...(filePaths.length > 0 ? [`Key files referenced: ${filePaths.join(', ')}`] : []),
+          ...(refUrls.length > 0 ? [`Key URLs referenced: ${refUrls.join(', ')}`] : []),
+          ...middleLines,
+        ];
 
   const summaryBlock = `[Compacted earlier conversation memory (${older.length} earlier messages preserved)]\n${combinedLines.join('\n')}`;
   return {

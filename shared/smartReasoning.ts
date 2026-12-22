@@ -120,10 +120,24 @@ export function resolveSmartReasoningEffort(params: {
   }
 
   if (COMPLEX_REASONING_SIGNAL_RE.test(trimmed)) {
+    const complexMatches =
+      trimmed.match(
+        /\b(?:architect(?:ure)?|algorithm|prove|proof|theorem|calculus|differential\s+equation|debug|race\s+condition|deadlock|memory\s+leak|concurrency|distributed\s+system|security\s+audit|vulnerability|sql\s+injection|refactor|system\s+design|trade[\s-]?offs?|migration|oauth|authentication|database\s+schema|websocket|real[\s-]?time|state\s+machine|compiler|parser)\b/gi
+      ) || [];
+    const uniqueSignals = new Set(complexMatches.map((m) => m.toLowerCase()));
+    const asksDeepThinking = /\b(?:think\s+(?:deeply|very\s+hard|exhaustively)|deep\s+analysis|comprehensive\s+(?:architecture|audit|design)|edge\s+cases?)\b/i.test(
+      trimmed
+    );
+    if ((trimmed.length >= 180 && uniqueSignals.size >= 2) || (asksDeepThinking && trimmed.length >= 120)) {
+      return 'high';
+    }
     return 'medium';
   }
 
   if (params.mode === 'coding' && (HEAVY_CODING_REASONING_RE.test(trimmed) || trimmed.length >= 220)) {
+    if (trimmed.length >= 500 && HEAVY_CODING_REASONING_RE.test(trimmed)) {
+      return 'high';
+    }
     return 'medium';
   }
 

@@ -120,4 +120,13 @@ test('resolveSmartReasoningEffort scales casual greetings down to low and honors
     }),
     'xhigh'
   );
+  assert.equal(
+    resolveSmartReasoningEffort({
+      prompt:
+        'Design a comprehensive architecture for a multi-region distributed system with OAuth authentication, database schema migration strategy, concurrency safety, and a full security audit covering SQL injection and race conditions.',
+      mode: 'coding',
+      requestedEffort: 'off',
+    }),
+    'high'
+  );
 });

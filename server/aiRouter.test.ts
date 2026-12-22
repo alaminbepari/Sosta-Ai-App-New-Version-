@@ -781,6 +781,49 @@ test('compactMessagesIfNeeded keeps up to 60 messages verbatim and preserves ori
   assert.ok(compacted.messages.length >= 31); // 1 summary + 30 verbatim recent messages
 });
 
+test('model optimization helpers tune attachment limits, reasoning headroom, temperature, prompts, and compaction anchors', async () => {
+  const {
+    resolveAttachmentTextLimit,
+    enhanceSystemInstructionForModelFamily,
+    resolveOptimalTemperature,
+    resolveReasoningMaxTokensFloor,
+  } = await import('./aiRouter');
 
+  // Dynamic attachment limits scale with context window
+  assert.ok(resolveAttachmentTextLimit('google/gemini-2.5-pro') >= 160_000);
+  assert.ok(resolveAttachmentTextLimit('anthropic/claude-sonnet-4.5', 200_000) >= 200_000);
+  assert.equal(resolveAttachmentTextLimit('tiny-model', 16_000), 40_000);
 
+  // Family-specific system instruction tuning is idempotent and tailored
+  const claudePrompt = enhanceSystemInstructionForModelFamily('Base prompt', 'anthropic/claude-sonnet-4.5');
+  assert.ok(claudePrompt.includes('[Model profile:'));
+  assert.equal(enhanceSystemInstructionForModelFamily(claudePrompt, 'anthropic/claude-sonnet-4.5'), claudePrompt);
+  assert.ok(enhanceSystemInstructionForModelFamily('Base prompt', 'deepseek/deepseek-r1').includes('edge cases'));
+  assert.ok(enhanceSystemInstructionForModelFamily('Base prompt', 'openai/gpt-5').includes('high-signal'));
+  assert.ok(enhanceSystemInstructionForModelFamily('Base prompt', 'google/gemini-2.5-pro').includes('evidence-grounded'));
 
+  // Optimal temperature omits temp for reasoning/o-series/GPT-5/6 and lowers for structured JSON
+  assert.equal(resolveOptimalTemperature('openai/gpt-5', false, false), undefined);
+  assert.equal(resolveOptimalTemperature('deepseek/deepseek-r1', true, false), undefined);
+  assert.equal(resolveOptimalTemperature('deepseek/deepseek-chat', false, false), 0.6);
+  assert.equal(resolveOptimalTemperature('deepseek/deepseek-chat', false, true), 0.2);
+
+  // Reasoning floor scales generously with effort
+  assert.equal(resolveReasoningMaxTokensFloor(2048, 'off', true), 2048);
+  assert.equal(resolveReasoningMaxTokensFloor(2048, 'medium', true), 4096);
+  assert.equal(resolveReasoningMaxTokensFloor(2048, 'high', true), 8192);
+  assert.equal(resolveReasoningMaxTokensFloor(2048, 'xhigh', true), 16384);
+
+  // Compaction preserves referenced file paths and URLs as durable anchors
+  const codingChat = Array.from({ length: 70 }, (_, i) => ({
+    role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+    content:
+      i === 5
+        ? 'Updated server/aiRouter.ts using docs at https://openrouter.ai/docs/features/prompt-caching for caching.'
+        : `Turn ${i + 1}: details`,
+  }));
+  const res = compactMessagesIfNeeded(codingChat, 262144);
+  assert.equal(res.wasCompacted, true);
+  assert.ok(res.messages[0].content.includes('server/aiRouter.ts'));
+  assert.ok(res.messages[0].content.includes('https://openrouter.ai/docs/features/prompt-caching'));
+});

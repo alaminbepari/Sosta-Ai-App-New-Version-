@@ -32,6 +32,9 @@ export interface RunAgenticLoopParams {
   attachments?: AttachmentPayload[];
   baseSystemInstruction: string;
   maxOutputTokens: number;
+  maxContextTokens?: number;
+  reasoningEffort?: import('../shared/types').ReasoningEffortLevel;
+  thinkingBudgetTokens?: number;
   enableWebTools: boolean;
   enableVisualBrowser?: boolean;
   maxVisualChecks?: number;
@@ -415,8 +418,11 @@ export async function runAgenticLoop(
       systemInstruction,
       tools,
       maxOutputTokens: isCodingMode
-        ? Math.min(4096, Math.max(1536, params.maxOutputTokens))
-        : Math.min(2048, Math.max(768, params.maxOutputTokens)),
+        ? Math.min(16384, Math.max(2048, params.maxOutputTokens))
+        : Math.min(8192, Math.max(1024, params.maxOutputTokens)),
+      maxContextTokens: params.maxContextTokens ?? params.model.maxInputTokens,
+      reasoningEffort: params.reasoningEffort,
+      thinkingBudgetTokens: params.thinkingBudgetTokens,
       maxRetries: params.maxRetries,
       signal: params.signal,
     });
@@ -628,11 +634,13 @@ export async function runAgenticLoop(
       break;
     }
 
-    // Record assistant turn with its requested tool calls
+    // Record assistant turn with its requested tool calls and preserved reasoning trace
     conversationMsgs.push({
       role: 'assistant',
       content: turnRes.text,
       toolCalls: turnRes.toolCalls,
+      ...(turnRes.reasoningContent ? { reasoningContent: turnRes.reasoningContent } : {}),
+      ...(turnRes.reasoningDetails ? { reasoningDetails: turnRes.reasoningDetails } : {}),
     });
 
     // Execute read-only tools concurrently when the entire batch is read-only; otherwise preserve sequential safety
