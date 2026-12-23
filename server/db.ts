@@ -876,54 +876,56 @@ function seedInitialCatalog(): void {
     tx();
   }
 
-  // Ensure Groq provider & starter models exist idempotently (merge-safe for existing DBs)
-  const groqActive = isProviderEnvConfigured('GROQ_API_KEY') ? 1 : 0;
-  db.prepare(`
-    INSERT OR IGNORE INTO ai_providers (
-      id, slug, name, base_url, env_key_name, is_active, timeout_ms, max_retries, rate_limit_rpm, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run('prov-groq', 'groq', 'Groq (Ultra-Fast)', 'https://api.groq.com/openai/v1', 'GROQ_API_KEY', groqActive, 45000, 2, 120, now);
+  // Only seed Groq provider & starter models when GROQ_API_KEY is configured in server env
+  if (isProviderEnvConfigured('GROQ_API_KEY')) {
+    const groqActive = 1;
+    db.prepare(`
+      INSERT OR IGNORE INTO ai_providers (
+        id, slug, name, base_url, env_key_name, is_active, timeout_ms, max_retries, rate_limit_rpm, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run('prov-groq', 'groq', 'Groq (Ultra-Fast)', 'https://api.groq.com/openai/v1', 'GROQ_API_KEY', groqActive, 45000, 2, 120, now);
 
-  const groqModelCount = (db.prepare("SELECT COUNT(*) as c FROM ai_models WHERE provider_id = 'prov-groq'").get() as { c: number }).c;
-  if (groqModelCount === 0) {
-    const insertGroqModel = db.prepare(`
-      INSERT OR IGNORE INTO ai_models (
-        id, provider_id, model_key, display_name, description, capabilities_json,
-        credit_cost_base, credit_cost_per_1k_tokens, provider_input_cost_per_1m,
-        provider_output_cost_per_1m, max_input_tokens, max_output_tokens,
-        min_plan_tier, is_active, assigned_family_id, created_at, updated_at
-      ) VALUES (?, 'prov-groq', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'groq', ?, ?)
-    `);
-    const groqModels: Array<[string, string, string, string, string, number, number, number, number, number, number, number, number, string, string]> = [
-      [
-        'mdl-groq-llama-3-3-70b',
-        'llama-3.3-70b-versatile',
-        'Llama 3.3 70B (Groq)',
-        'Ultra-fast 70B inference on Groq LPU for instant chat, coding, and reasoning.',
-        JSON.stringify(['chat', 'writing', 'coding']),
-        1, 0.25, 0.59, 0.79, 131072, 32768, 0, groqActive, now, now,
-      ],
-      [
-        'mdl-groq-deepseek-r1-70b',
-        'deepseek-r1-distill-llama-70b',
-        'DeepSeek R1 70B (Groq)',
-        'High-speed step-by-step reasoning model accelerated by Groq LPU.',
-        JSON.stringify(['chat', 'coding', 'reasoning']),
-        1, 0.35, 0.75, 0.99, 131072, 16384, 0, groqActive, now, now,
-      ],
-      [
-        'mdl-groq-llama-4-scout',
-        'meta-llama/llama-4-scout-17b-16e-instruct',
-        'Llama 4 Scout (Groq)',
-        'Next-gen multimodal Llama 4 Scout running at ultra-low latency on Groq.',
-        JSON.stringify(['chat', 'writing', 'coding', 'vision']),
-        1, 0.2, 0.11, 0.34, 131072, 8192, 0, groqActive, now, now,
-      ],
-    ];
-    const txGroq = db.transaction(() => {
-      for (const gm of groqModels) insertGroqModel.run(...gm);
-    });
-    txGroq();
+    const groqModelCount = (db.prepare("SELECT COUNT(*) as c FROM ai_models WHERE provider_id = 'prov-groq'").get() as { c: number }).c;
+    if (groqModelCount === 0) {
+      const insertGroqModel = db.prepare(`
+        INSERT OR IGNORE INTO ai_models (
+          id, provider_id, model_key, display_name, description, capabilities_json,
+          credit_cost_base, credit_cost_per_1k_tokens, provider_input_cost_per_1m,
+          provider_output_cost_per_1m, max_input_tokens, max_output_tokens,
+          min_plan_tier, is_active, assigned_family_id, created_at, updated_at
+        ) VALUES (?, 'prov-groq', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'groq', ?, ?)
+      `);
+      const groqModels: Array<[string, string, string, string, string, number, number, number, number, number, number, number, number, string, string]> = [
+        [
+          'mdl-groq-llama-3-3-70b',
+          'llama-3.3-70b-versatile',
+          'Llama 3.3 70B (Groq)',
+          'Ultra-fast 70B inference on Groq LPU for instant chat, coding, and reasoning.',
+          JSON.stringify(['chat', 'writing', 'coding']),
+          1, 0.25, 0.59, 0.79, 131072, 32768, 0, groqActive, now, now,
+        ],
+        [
+          'mdl-groq-deepseek-r1-70b',
+          'deepseek-r1-distill-llama-70b',
+          'DeepSeek R1 70B (Groq)',
+          'High-speed step-by-step reasoning model accelerated by Groq LPU.',
+          JSON.stringify(['chat', 'coding', 'reasoning']),
+          1, 0.35, 0.75, 0.99, 131072, 16384, 0, groqActive, now, now,
+        ],
+        [
+          'mdl-groq-llama-4-scout',
+          'meta-llama/llama-4-scout-17b-16e-instruct',
+          'Llama 4 Scout (Groq)',
+          'Next-gen multimodal Llama 4 Scout running at ultra-low latency on Groq.',
+          JSON.stringify(['chat', 'writing', 'coding', 'vision']),
+          1, 0.2, 0.11, 0.34, 131072, 8192, 0, groqActive, now, now,
+        ],
+      ];
+      const txGroq = db.transaction(() => {
+        for (const gm of groqModels) insertGroqModel.run(...gm);
+      });
+      txGroq();
+    }
   }
 
   // 3. Seed AI Models
@@ -3674,15 +3676,21 @@ function seedInitialCatalog(): void {
     txOrOnly();
   }
 
-  // Enforce OpenRouter-only provider list (removes legacy non-OpenRouter providers & models)
-  const txCleanProviders = db.transaction(() => {
-    db.prepare("DELETE FROM ai_models WHERE provider_id != 'prov-openrouter'").run();
-    db.prepare("DELETE FROM ai_providers WHERE id != 'prov-openrouter'").run();
-    db.prepare(
-      'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
-    ).run('removeNonOpenRouterProvidersSyncV8', 'true', now);
-  });
-  txCleanProviders();
+  // One-time migration: Enforce OpenRouter-only initial cleanup (future providers added via .env or Admin Dashboard are preserved)
+  const nonOrCleaned = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'removeNonOpenRouterProvidersSyncV8'")
+    .get() as { value: string } | undefined;
+
+  if (!nonOrCleaned) {
+    const txCleanProviders = db.transaction(() => {
+      db.prepare("DELETE FROM ai_models WHERE provider_id != 'prov-openrouter'").run();
+      db.prepare("DELETE FROM ai_providers WHERE id != 'prov-openrouter'").run();
+      db.prepare(
+        'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+      ).run('removeNonOpenRouterProvidersSyncV8', 'true', now);
+    });
+    txCleanProviders();
+  }
 
   // One-time migration: Keep ONLY the models required by subscription packages active
   const packageModelsOnly = db

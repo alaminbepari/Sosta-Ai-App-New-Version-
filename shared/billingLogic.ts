@@ -647,16 +647,22 @@ export function parseFriendlyProviderError(rawInput: unknown, context: 'chat' | 
     const innerMsg = outer.error?.message;
     if (innerMsg) {
       try {
-        const inner = JSON.parse(innerMsg) as { error?: { message?: string; code?: number; type?: string } };
-        if (typeof inner.error?.code === 'number') {
-          errorCode = inner.error.code;
+        const inner = JSON.parse(innerMsg) as
+          | { error?: { message?: string; code?: number; type?: string } }
+          | Array<{ message?: string; code?: string | number }>;
+        if (Array.isArray(inner)) {
+          extracted = inner[0]?.message || innerMsg.replace(/\s+/g, ' ').trim();
+        } else {
+          if (typeof inner.error?.code === 'number') {
+            errorCode = inner.error.code;
+          }
+          if (typeof inner.error?.type === 'string' && !errorType) {
+            errorType = inner.error.type.toLowerCase();
+          }
+          extracted = inner.error?.message || innerMsg;
         }
-        if (typeof inner.error?.type === 'string' && !errorType) {
-          errorType = inner.error.type.toLowerCase();
-        }
-        extracted = inner.error?.message || innerMsg;
       } catch {
-        extracted = innerMsg;
+        extracted = innerMsg.replace(/\s+/g, ' ').trim();
       }
     }
   } catch {

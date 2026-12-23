@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Film, Loader2, Pause, Play, Volume2 } from 'lucide-react';
+import { Download, Film, Loader2, Pause, Play, Volume2 } from 'lucide-react';
 import type { MotionVoiceName } from '../../../shared/motionVideo';
 
 export interface VoiceCardProps {
@@ -25,6 +25,41 @@ export const VoiceCard: React.FC<VoiceCardProps> = ({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
+  const [isDownloading, setIsDownloading] = useState(false);
+
+  const handleDownloadAudio = async () => {
+    if (!audioUrl || isDownloading) return;
+    setIsDownloading(true);
+    try {
+      const res = await fetch(audioUrl);
+      const blob = await res.blob();
+      const mime = blob.type || '';
+      const ext = mime.includes('wav')
+        ? 'wav'
+        : mime.includes('ogg')
+          ? 'ogg'
+          : mime.includes('webm')
+            ? 'webm'
+            : 'mp3';
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = `sosta-voiceover-${Date.now()}.${ext}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+    } catch {
+      const link = document.createElement('a');
+      link.href = audioUrl;
+      link.download = `sosta-voiceover-${Date.now()}.mp3`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } finally {
+      setIsDownloading(false);
+    }
+  };
 
   useEffect(() => {
     setIsPlaying(false);
@@ -119,8 +154,24 @@ export const VoiceCard: React.FC<VoiceCardProps> = ({
         </span>
       </div>
 
-      {/* Primary Action Only — Voice Model & Tone are Admin-controlled */}
-      <div className="flex items-center justify-end pt-1">
+      {/* Actions: Download Audio + Animate Video */}
+      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+        <button
+          type="button"
+          data-testid="voice-download-btn"
+          onClick={() => void handleDownloadAudio()}
+          disabled={!audioUrl || isDownloading}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-[#171717] hover:bg-[#F3F3F3] dark:hover:bg-[#2a2a2a] border border-[#E5E5E5] dark:border-[#2e2e2e] text-[#0D0D0D] dark:text-neutral-200 font-medium text-xs transition disabled:opacity-50"
+          title="Download voiceover audio"
+        >
+          {isDownloading ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : (
+            <Download className="w-3.5 h-3.5" />
+          )}
+          <span>{isDownloading ? 'Downloading...' : 'Download Audio'}</span>
+        </button>
+
         <button
           type="button"
           onClick={onAnimateWithVoice}

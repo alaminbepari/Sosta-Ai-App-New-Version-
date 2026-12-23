@@ -49,6 +49,14 @@ import {
 } from '../lib/motionSessions';
 import { useMotionJobSync } from '../hooks/useMotionJobSync';
 import type { MotionNavigationRequest } from './motion-studio/ChatWorkspace';
+import {
+  MEDIA_SESSIONS_UPDATED_EVENT,
+  deleteMediaSession,
+  loadMediaSessions,
+  renameMediaSession,
+  type MediaChatSession,
+} from '../lib/mediaSessions';
+import type { MediaNavigationRequest } from './UnifiedMediaStudio';
 import type {
   AIModelRecord,
   BillingCycle,
@@ -109,8 +117,13 @@ import {
 import { ChatInterface, type GuestQuotaState } from './ChatInterface';
 import type { LegalDocType } from './LegalPageView';
 import { MobileSwipeDrawer } from './MobileSwipeDrawer';
+import { ProviderBrandLogo } from './ProviderBrandLogo';
 import { PWAInstallButton } from './PWAInstallButton';
 import { lazyWithRetry, scheduleBackgroundPreload } from '../lib/lazyWithRetry';
+import {
+  classifyModelProviderFamily,
+  getVisibleProviderFamilies,
+} from '../lib/providerFamilyUtils';
 
 const loadFlowStudio = () => import('./FlowStudio').then((m) => ({ default: m.FlowStudio }));
 const loadAccountViews = () => import('./AccountViews');
@@ -403,16 +416,33 @@ export function UserWorkspace({
   const [activeMotionSessionId, setActiveMotionSessionId] = useState<string | null>(null);
   const [renamingMotionId, setRenamingMotionId] = useState<string | null>(null);
   const [renameMotionDraft, setRenameMotionDraft] = useState('');
+  const [mediaSessions, setMediaSessions] = useState<MediaChatSession[]>(() =>
+    loadMediaSessions()
+  );
+  const [mediaRequest, setMediaRequest] = useState<MediaNavigationRequest>({
+    mode: 'new',
+    nonce: 0,
+  });
+  const [activeMediaSessionId, setActiveMediaSessionId] = useState<string | null>(null);
+  const [renamingMediaId, setRenamingMediaId] = useState<string | null>(null);
+  const [renameMediaDraft, setRenameMediaDraft] = useState('');
 
   useEffect(() => {
     const syncMotion = () => {
       setMotionSessions(loadSavedMotionSessions());
     };
+    const syncMedia = () => {
+      setMediaSessions(loadMediaSessions());
+    };
     window.addEventListener(MOTION_SESSIONS_UPDATED_EVENT, syncMotion);
+    window.addEventListener(MEDIA_SESSIONS_UPDATED_EVENT, syncMedia);
     window.addEventListener('storage', syncMotion);
+    window.addEventListener('storage', syncMedia);
     return () => {
       window.removeEventListener(MOTION_SESSIONS_UPDATED_EVENT, syncMotion);
+      window.removeEventListener(MEDIA_SESSIONS_UPDATED_EVENT, syncMedia);
       window.removeEventListener('storage', syncMotion);
+      window.removeEventListener('storage', syncMedia);
     };
   }, []);
   const { activeSessionIds: activeMotionJobSessionIds } = useMotionJobSync(Boolean(user));
@@ -435,7 +465,10 @@ export function UserWorkspace({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
-  const [libraryFilter, setLibraryFilter] = useState<'all' | 'saved'>('all');
+  const [libraryFilter, setLibraryFilter] = useState<'all' | 'pinned' | 'saved'>('all');
+  const [librarySearch, setLibrarySearch] = useState('');
+  const [exploreSearch, setExploreSearch] = useState('');
+  const [exploreFamilyFilter, setExploreFamilyFilter] = useState<string>('all');
 
   useEffect(() => {
     if (!accountMenuOpen) return;
@@ -1088,6 +1121,10 @@ export function UserWorkspace({
       setMotionRequest({ mode: 'new', nonce: Date.now() });
       setActiveMotionSessionId(null);
     }
+    if (target === 'images' || target === 'videos') {
+      setMediaRequest({ mode: 'new', nonce: Date.now() });
+      setActiveMediaSessionId(null);
+    }
 
     setSection(target);
     setAccountMenuOpen(false);
@@ -1140,10 +1177,10 @@ export function UserWorkspace({
               <span className="truncate">{conv.title}</span>
             </button>
             <div
-              className={`flex items-center gap-0.5 shrink-0 transition-opacity ${
+              className={`items-center gap-0.5 shrink-0 transition-opacity ${
                 isSelected || deletingConvId === conv.id
-                  ? 'opacity-100'
-                  : 'opacity-75 active:opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-within:opacity-100'
+                  ? 'flex opacity-100'
+                  : 'hidden lg:flex lg:opacity-0 lg:group-hover:opacity-100 focus-within:flex focus-within:opacity-100'
               }`}
             >
               <button
@@ -1199,7 +1236,8 @@ export function UserWorkspace({
     onClick: () => void,
     active = false,
     locked = false,
-    scope: 'desktop' | 'mobile' = 'desktop'
+    scope: 'desktop' | 'mobile' = 'desktop',
+    badgeClass?: string
   ) => (
     <button
       key={id}
@@ -1220,14 +1258,20 @@ export function UserWorkspace({
           className="absolute inset-0 rounded-xl bg-[#F2F2F2] dark:bg-[#2A2A2A]"
         />
       )}
-      <span className="relative z-10 flex items-center gap-3.5 min-w-0">
-        <Icon
-          className={`w-[18px] h-[18px] shrink-0 stroke-[1.8] transition-colors duration-200 ${
-            locked
-              ? 'text-[#F59E0B]/60'
-              : 'text-[#F59E0B]'
-          }`}
-        />
+      <span className="relative z-10 flex items-center gap-3 min-w-0">
+        {badgeClass ? (
+          <span
+            className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${badgeClass}`}
+          >
+            <Icon className="w-3.5 h-3.5 stroke-[2]" />
+          </span>
+        ) : (
+          <Icon
+            className={`w-[18px] h-[18px] shrink-0 stroke-[1.8] transition-colors duration-200 ${
+              locked ? 'text-[#F59E0B]/60' : 'text-[#F59E0B]'
+            }`}
+          />
+        )}
         <span className="truncate">{label}</span>
       </span>
       {locked && <Lock className="relative z-10 w-3.5 h-3.5 shrink-0 text-[#F59E0B]/70" aria-hidden="true" />}
@@ -1415,16 +1459,15 @@ export function UserWorkspace({
       </AnimatePresence>
 
       {/* Sticky New Chat Action */}
-      <div className="shrink-0 px-2.5 pt-0.5 pb-1 bg-white lg:bg-[#F9F9F9] dark:bg-[#171717]">
-        {sidebarNavButton(
-          'new-chat',
-          'New Chat',
-          SquarePen,
-          () => handleNewChat('chat'),
-          false,
-          false,
-          scope
-        )}
+      <div className="shrink-0 px-3 pt-1 pb-2 bg-white lg:bg-[#F9F9F9] dark:bg-[#171717]">
+        <button
+          type="button"
+          onClick={() => handleNewChat('chat')}
+          className="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#212121] hover:bg-[#F2F2F2] dark:hover:bg-[#2A2A2A] border border-[#E5E5E5] dark:border-[#2e2e2e] flex items-center justify-center gap-2 text-[13.5px] font-medium text-[#0D0D0D] dark:text-white shadow-2xs transition active:scale-[0.985]"
+        >
+          <SquarePen className="w-4 h-4 text-[#F59E0B] stroke-[1.9]" />
+          <span>New Chat</span>
+        </button>
       </div>
 
       {/* Scrollable Navigation + Projects + Pinned + Chats */}
@@ -1432,7 +1475,10 @@ export function UserWorkspace({
         data-testid="sidebar-scroll-container"
         className="flex-1 min-h-0 overflow-y-auto zelora-no-scrollbar scroll-smooth px-2.5 pb-4"
       >
-        <nav aria-label="Workspace navigation" className="space-y-0.5 pt-0.5">
+        <nav aria-label="Workspace navigation" className="space-y-0.5 pt-1">
+          <p className="px-3 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#8E8E93]">
+            Studios
+          </p>
           {(canUseImages || canUseVideos) &&
             sidebarNavButton(
               canUseImages ? 'images' : 'videos',
@@ -1441,7 +1487,8 @@ export function UserWorkspace({
               () => handleSelectNav(canUseImages ? 'images' : 'videos'),
               section === 'images' || section === 'videos',
               false,
-              scope
+              scope,
+              'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
             )}
           {isMotionVideoEnabled &&
             sidebarNavButton(
@@ -1451,7 +1498,8 @@ export function UserWorkspace({
               () => handleSelectNav('motion-video'),
               section === 'motion-video',
               Boolean(user) && !canUseMotionVideo,
-              scope
+              scope,
+              'bg-amber-500/15 text-amber-600 dark:text-amber-400'
             )}
           {sidebarNavButton(
             'coding',
@@ -1460,7 +1508,8 @@ export function UserWorkspace({
             () => handleSelectNav('coding'),
             section === 'coding',
             false,
-            scope
+            scope,
+            'bg-sky-500/12 text-sky-600 dark:text-sky-400'
           )}
           {sidebarNavButton(
             'writing',
@@ -1469,8 +1518,13 @@ export function UserWorkspace({
             () => handleSelectNav('writing'),
             section === 'writing',
             false,
-            scope
+            scope,
+            'bg-violet-500/12 text-violet-600 dark:text-violet-400'
           )}
+
+          <p className="px-3 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#8E8E93]">
+            Workspace
+          </p>
           {sidebarNavButton(
             'connectors',
             'Plugins',
@@ -1712,10 +1766,16 @@ export function UserWorkspace({
               : q
                 ? motionSessions.filter((ms) => ms.title.toLowerCase().includes(q))
                 : motionSessions;
+            const filteredMediaSessions = activeProject
+              ? []
+              : q
+                ? mediaSessions.filter((med) => med.title.toLowerCase().includes(q))
+                : mediaSessions;
 
             type SidebarChatEntry =
               | { kind: 'chat'; conv: Conversation; sortMs: number }
-              | { kind: 'motion'; ms: MotionChatSession; sortMs: number };
+              | { kind: 'motion'; ms: MotionChatSession; sortMs: number }
+              | { kind: 'media'; med: MediaChatSession; sortMs: number };
 
             const unifiedEntries: SidebarChatEntry[] = [
               ...recentConversations.map((conv) => ({
@@ -1728,6 +1788,11 @@ export function UserWorkspace({
                 ms,
                 sortMs: Number(ms.updatedAt) || 0,
               })),
+              ...filteredMediaSessions.map((med) => ({
+                kind: 'media' as const,
+                med,
+                sortMs: Number(med.updatedAt) || 0,
+              })),
             ].sort((a, b) => b.sortMs - a.sortMs);
 
             if (unifiedEntries.length === 0) {
@@ -1739,6 +1804,107 @@ export function UserWorkspace({
                 {unifiedEntries.map((entry) => {
                   if (entry.kind === 'chat') {
                     return renderConversationRow(entry.conv, true);
+                  }
+                  if (entry.kind === 'media') {
+                    const med = entry.med;
+                    const isMediaSelected =
+                      (section === 'images' || section === 'videos') &&
+                      activeMediaSessionId === med.id;
+                    return (
+                      <div
+                        key={med.id}
+                        className={`group flex items-center gap-1 rounded-xl px-3 min-h-[40px] lg:min-h-[36px] py-1.5 text-[14px] lg:text-[13.5px] leading-snug transition-colors ${
+                          isMediaSelected
+                            ? 'bg-[#EFEFEF] dark:bg-[#2A2A2A] text-[#0D0D0D] dark:text-white font-medium'
+                            : 'text-[#0D0D0D] dark:text-[#ECECEC] hover:bg-[#EFEFEF] dark:hover:bg-[#262626]'
+                        }`}
+                      >
+                        {renamingMediaId === med.id ? (
+                          <input
+                            type="text"
+                            autoFocus
+                            value={renameMediaDraft}
+                            onChange={(e) => setRenameMediaDraft(e.target.value)}
+                            onBlur={() => {
+                              if (renameMediaDraft.trim()) {
+                                setMediaSessions(renameMediaSession(med.id, renameMediaDraft));
+                              }
+                              setRenamingMediaId(null);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                if (renameMediaDraft.trim()) {
+                                  setMediaSessions(renameMediaSession(med.id, renameMediaDraft));
+                                }
+                                setRenamingMediaId(null);
+                              }
+                              if (e.key === 'Escape') setRenamingMediaId(null);
+                            }}
+                            aria-label="Rename media studio chat"
+                            className="flex-1 min-w-0 bg-white dark:bg-[#171717] border border-[#F59E0B] rounded-lg px-2 py-1 text-[16px] sm:text-xs"
+                          />
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMediaRequest({
+                                  mode: 'open',
+                                  sessionId: med.id,
+                                  nonce: Date.now(),
+                                });
+                                setActiveMediaSessionId(med.id);
+                                setSection(med.mode === 'video' ? 'videos' : 'images');
+                                setMobileMenuOpen(false);
+                              }}
+                              className="flex-1 min-w-0 flex items-center gap-2.5 text-left py-0.5"
+                            >
+                              {med.mode === 'video' ? (
+                                <Film className="w-4 h-4 text-[#F59E0B] shrink-0" />
+                              ) : (
+                                <ImageIcon className="w-4 h-4 text-[#F59E0B] shrink-0" />
+                              )}
+                              <span className="truncate flex-1">{med.title}</span>
+                            </button>
+                            <div
+                              className={`items-center gap-0.5 shrink-0 transition-opacity ${
+                                isMediaSelected
+                                  ? 'flex opacity-100'
+                                  : 'hidden lg:flex lg:opacity-0 lg:group-hover:opacity-100 focus-within:flex focus-within:opacity-100'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setRenamingMediaId(med.id);
+                                  setRenameMediaDraft(med.title);
+                                }}
+                                aria-label={`Rename ${med.title}`}
+                                className="p-1.5 rounded-lg text-[#F59E0B]/80 hover:text-[#F59E0B]"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setMediaSessions(deleteMediaSession(med.id));
+                                  if (activeMediaSessionId === med.id) {
+                                    setActiveMediaSessionId(null);
+                                    setMediaRequest({ mode: 'new', nonce: Date.now() });
+                                  }
+                                }}
+                                aria-label={`Delete ${med.title}`}
+                                className="p-1.5 rounded-lg text-[#F59E0B]/80 hover:text-red-500"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
                   }
                   const ms = entry.ms;
                   const isMotionSelected =
@@ -1804,10 +1970,10 @@ export function UserWorkspace({
                             </span>
                           </button>
                           <div
-                            className={`flex items-center gap-0.5 shrink-0 transition-opacity ${
+                            className={`items-center gap-0.5 shrink-0 transition-opacity ${
                               isMotionSelected
-                                ? 'opacity-100'
-                                : 'opacity-75 active:opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-within:opacity-100'
+                                ? 'flex opacity-100'
+                                : 'hidden lg:flex lg:opacity-0 lg:group-hover:opacity-100 focus-within:flex focus-within:opacity-100'
                             }`}
                           >
                             <button
@@ -2208,7 +2374,10 @@ export function UserWorkspace({
               activePane={activePane}
               shouldAnimateInitial={hasSwitchedPane}
             >
-              {secondaryHeader('Media Studio')}
+              {secondaryHeader('Media Studio', () => {
+                setMediaRequest({ mode: 'new', nonce: Date.now() });
+                setActiveMediaSessionId(null);
+              })}
               <div className="flex-1 min-h-0">
                 <Suspense fallback={LazyViewFallback}>
                   <FlowStudio
@@ -2218,6 +2387,8 @@ export function UserWorkspace({
                     videoEnabled={canUseVideos}
                     user={user}
                     models={models}
+                    mediaRequest={mediaRequest}
+                    onActiveSessionChange={setActiveMediaSessionId}
                     onCreditsUpdated={(bal, qs) =>
                       user &&
                       onUserUpdated({
@@ -2283,139 +2454,181 @@ export function UserWorkspace({
             >
               {secondaryHeader('Library')}
               <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 sm:py-8">
-                <div className="max-w-4xl mx-auto">
+                <div className="max-w-5xl mx-auto">
                   <div className="pb-5 border-b border-[#EBEBEB] dark:border-[#2E2E2E] flex flex-wrap items-center justify-between gap-4">
                     <div>
                       <h1 className="font-display text-[20px] sm:text-[22px] font-semibold tracking-[-0.02em] text-[#0D0D0D] dark:text-white">
                         Conversation Library
                       </h1>
                       <p className="mt-1 text-[13.5px] text-[#6B6B6B] dark:text-[#A1A1AA]">
-                        Browse, pin, bookmark, or resume past threads across all models.
+                        Manage, search, and revisit your past AI conversations.
                       </p>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-[#8E8E93] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="search"
+                          value={librarySearch}
+                          onChange={(e) => setLibrarySearch(e.target.value)}
+                          placeholder="Search conversations..."
+                          className="w-44 sm:w-52 pl-8 pr-3 py-1.5 rounded-full text-xs bg-[#F5F5F5] dark:bg-[#1E1E21] border border-[#E5E5E5] dark:border-[#2E2E32] text-[#0D0D0D] dark:text-white placeholder:text-[#8E8E93] focus:outline-none focus:border-emerald-500"
+                        />
+                      </div>
                       <div className="flex items-center p-1 rounded-full bg-[#F4F4F4] dark:bg-[#171717]">
-                        <button
-                          type="button"
-                          onClick={() => setLibraryFilter('all')}
-                          className={`relative px-3 py-1 rounded-full text-xs font-medium transition-colors ${
-                            libraryFilter === 'all'
-                              ? 'text-[#0D0D0D] dark:text-white'
-                              : 'text-[#6B6B6B] dark:text-[#A1A1AA]'
-                          }`}
-                        >
-                          {libraryFilter === 'all' && (
-                            <motion.span
-                              layoutId="library-filter-pill"
-                              transition={NATIVE_SPRING}
-                              className="absolute inset-0 rounded-full bg-white dark:bg-[#2F2F2F] shadow-xs"
-                            />
-                          )}
-                          <span className="relative z-10">All ({conversations.length})</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setLibraryFilter('saved')}
-                          className={`relative px-3 py-1 rounded-full text-xs font-medium transition-colors ${
-                            libraryFilter === 'saved'
-                              ? 'text-[#0D0D0D] dark:text-white'
-                              : 'text-[#6B6B6B] dark:text-[#A1A1AA]'
-                          }`}
-                        >
-                          {libraryFilter === 'saved' && (
-                            <motion.span
-                              layoutId="library-filter-pill"
-                              transition={NATIVE_SPRING}
-                              className="absolute inset-0 rounded-full bg-white dark:bg-[#2F2F2F] shadow-xs"
-                            />
-                          )}
-                          <span className="relative z-10">Saved ({savedConversations.length})</span>
-                        </button>
+                        {(
+                          [
+                            { id: 'all', label: `All (${conversations.length})` },
+                            { id: 'pinned', label: `Pinned (${pinnedConversations.length})` },
+                            { id: 'saved', label: `Saved (${savedConversations.length})` },
+                          ] as const
+                        ).map((tab) => (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setLibraryFilter(tab.id)}
+                            className={`relative px-3 py-1 rounded-full text-xs font-medium transition-colors ${
+                              libraryFilter === tab.id
+                                ? 'text-[#0D0D0D] dark:text-white'
+                                : 'text-[#6B6B6B] dark:text-[#A1A1AA]'
+                            }`}
+                          >
+                            {libraryFilter === tab.id && (
+                              <motion.span
+                                layoutId="library-filter-pill"
+                                transition={NATIVE_SPRING}
+                                className="absolute inset-0 rounded-full bg-white dark:bg-[#2F2F2F] shadow-xs"
+                              />
+                            )}
+                            <span className="relative z-10">{tab.label}</span>
+                          </button>
+                        ))}
                       </div>
                       <button
                         type="button"
                         onClick={() => handleNewChat('chat')}
-                        className="px-4 py-2 rounded-full text-xs font-semibold text-white bg-[#0D0D0D] hover:bg-[#262626] dark:bg-white dark:text-[#0D0D0D] whitespace-nowrap shrink-0"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 whitespace-nowrap shrink-0 transition"
                       >
-                        New chat
+                        <SquarePen className="w-3.5 h-3.5" />
+                        <span>New chat</span>
                       </button>
                     </div>
                   </div>
 
-                  <div className="mt-6 space-y-2.5">
-                    {(libraryFilter === 'saved' ? savedConversations : conversations).length ===
-                    0 ? (
-                      <div className="rounded-3xl border border-[#EBEBEB] dark:border-[#303030] bg-[#FAFAFA] dark:bg-[#1A1A1A] p-10 text-center text-sm text-[#6B6B6B] dark:text-[#A1A1AA]">
-                        {libraryFilter === 'saved'
-                          ? 'No saved conversations yet. Click Save inside any chat thread to bookmark it here.'
-                          : 'No conversations found.'}
-                      </div>
-                    ) : (
-                      (libraryFilter === 'saved' ? savedConversations : conversations).map((c) => (
-                        <div
-                          key={c.id}
-                          className="rounded-2xl border border-[#EBEBEB] dark:border-[#303030] bg-white dark:bg-[#1B1B1B] px-5 py-4 flex items-center justify-between gap-4"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => void openConversation(c.id)}
-                            className="text-left min-w-0 flex-1"
-                          >
-                            <p className="font-medium text-sm text-[#0D0D0D] dark:text-white truncate">
-                              {c.title}
-                            </p>
-                            <p className="mt-1 text-xs text-[#6B6B6B] dark:text-[#A1A1AA] font-mono tabular-nums">
-                              {c.mode} · {c.messageCount ?? 0}{' '}
-                              {(c.messageCount ?? 0) === 1 ? 'message' : 'messages'} · Updated{' '}
-                              {new Date(c.updatedAt).toLocaleString()}
-                            </p>
-                          </button>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => void handleTogglePin(c)}
-                              aria-label={c.isPinned ? `Unpin ${c.title}` : `Pin ${c.title}`}
-                              className={`p-2 rounded-lg border text-xs transition-colors ${
-                                c.isPinned
-                                  ? 'border-[#0D0D0D] dark:border-white text-[#0D0D0D] dark:text-white'
-                                  : 'border-[#E5E5E5] dark:border-[#383838] text-[#737373] hover:text-[#0D0D0D] dark:hover:text-white'
-                              }`}
-                            >
-                              <Pin className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleToggleSave(c)}
-                              aria-label={c.isSaved ? `Unsave ${c.title}` : `Save ${c.title}`}
-                              className={`p-2 rounded-lg border text-xs transition-colors ${
-                                c.isSaved
-                                  ? 'border-[#0D0D0D] dark:border-white text-[#0D0D0D] dark:text-white'
-                                  : 'border-[#E5E5E5] dark:border-[#383838] text-[#737373] hover:text-[#0D0D0D] dark:hover:text-white'
-                              }`}
-                            >
-                              <Bookmark className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={deletingConvId === c.id}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setConfirmDeleteConv(c);
-                              }}
-                              aria-label={`Delete ${c.title}`}
-                              className="p-2 rounded-lg border border-[#E5E5E5] dark:border-[#383838] text-[#737373] hover:text-red-500 transition-colors disabled:opacity-50"
-                            >
-                              {deletingConvId === c.id ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <Trash2 className="w-3.5 h-3.5" />
-                              )}
-                            </button>
+                  {(() => {
+                    const baseList =
+                      libraryFilter === 'saved'
+                        ? savedConversations
+                        : libraryFilter === 'pinned'
+                          ? pinnedConversations
+                          : conversations;
+                    const q = librarySearch.trim().toLowerCase();
+                    const filteredList = q
+                      ? baseList.filter((c) => c.title.toLowerCase().includes(q))
+                      : baseList;
+                    return (
+                      <div className="mt-6">
+                        {filteredList.length === 0 ? (
+                          <div className="rounded-3xl border border-[#EBEBEB] dark:border-[#303030] bg-[#FAFAFA] dark:bg-[#1A1A1A] p-10 text-center text-sm text-[#6B6B6B] dark:text-[#A1A1AA]">
+                            {q
+                              ? `No conversations matching "${librarySearch.trim()}".`
+                              : libraryFilter === 'saved'
+                                ? 'No saved conversations yet. Click Bookmark inside any chat to save it here.'
+                                : libraryFilter === 'pinned'
+                                  ? 'No pinned conversations yet.'
+                                  : 'No conversations found.'}
                           </div>
-                        </div>
-                      ))
-                    )}
-                  </div>
+                        ) : (
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            {filteredList.map((c) => {
+                              const ModeIcon =
+                                c.mode === 'coding'
+                                  ? Code2
+                                  : c.mode === 'writing'
+                                    ? PenTool
+                                    : MessageCircle;
+                              const badgeStyle =
+                                c.mode === 'coding'
+                                  ? 'bg-sky-500/12 text-sky-600 dark:text-sky-400'
+                                  : c.mode === 'writing'
+                                    ? 'bg-violet-500/12 text-violet-600 dark:text-violet-400'
+                                    : 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400';
+                              return (
+                                <div
+                                  key={c.id}
+                                  className="rounded-2xl border border-[#EBEBEB] dark:border-[#303030] bg-white dark:bg-[#1B1B1B] hover:border-[#D4D4D8] dark:hover:border-[#44444A] px-4 py-3.5 flex items-center justify-between gap-3 transition-colors"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => void openConversation(c.id)}
+                                    className="text-left min-w-0 flex-1 flex items-start gap-3"
+                                  >
+                                    <span
+                                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${badgeStyle}`}
+                                    >
+                                      <ModeIcon className="w-4 h-4" />
+                                    </span>
+                                    <div className="min-w-0 flex-1">
+                                      <p className="font-medium text-sm text-[#0D0D0D] dark:text-white truncate">
+                                        {c.title}
+                                      </p>
+                                      <p className="mt-1 text-[11.5px] text-[#6B6B6B] dark:text-[#A1A1AA] font-mono tabular-nums truncate">
+                                        {c.messageCount ?? 0}{' '}
+                                        {(c.messageCount ?? 0) === 1 ? 'message' : 'messages'} ·{' '}
+                                        {new Date(c.updatedAt).toLocaleDateString()}
+                                      </p>
+                                    </div>
+                                  </button>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleTogglePin(c)}
+                                      aria-label={c.isPinned ? `Unpin ${c.title}` : `Pin ${c.title}`}
+                                      className={`p-1.5 rounded-lg border text-xs transition-colors ${
+                                        c.isPinned
+                                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                                          : 'border-transparent text-[#737373] hover:bg-[#F4F4F4] dark:hover:bg-[#2A2A2A] hover:text-[#0D0D0D] dark:hover:text-white'
+                                      }`}
+                                    >
+                                      <Pin className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleToggleSave(c)}
+                                      aria-label={c.isSaved ? `Unsave ${c.title}` : `Save ${c.title}`}
+                                      className={`p-1.5 rounded-lg border text-xs transition-colors ${
+                                        c.isSaved
+                                          ? 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                                          : 'border-transparent text-[#737373] hover:bg-[#F4F4F4] dark:hover:bg-[#2A2A2A] hover:text-[#0D0D0D] dark:hover:text-white'
+                                      }`}
+                                    >
+                                      <Bookmark className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={deletingConvId === c.id}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setConfirmDeleteConv(c);
+                                      }}
+                                      aria-label={`Delete ${c.title}`}
+                                      className="p-1.5 rounded-lg text-[#737373] hover:bg-red-500/10 hover:text-red-500 transition-colors disabled:opacity-50"
+                                    >
+                                      {deletingConvId === c.id ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      ) : (
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      )}
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             </KeepAlivePane>
@@ -2456,15 +2669,29 @@ export function UserWorkspace({
                       <button
                         type="button"
                         onClick={() => setSection(canUseImages ? 'images' : 'videos')}
-                        className="zelora-interactive-card text-left rounded-3xl border border-[#E5E5E5] dark:border-[#323232] bg-[#FAFAFA] dark:bg-[#1B1B1B] hover:border-[#0D0D0D] dark:hover:border-white hover:shadow-md p-6"
+                        className="zelora-interactive-card text-left rounded-3xl border border-[#E5E5E5] dark:border-[#323232] bg-[#FAFAFA] dark:bg-[#1B1B1B] hover:border-emerald-500/50 hover:shadow-md p-6 flex flex-col justify-between gap-4"
                       >
-                        <Sparkles className="w-6 h-6 text-[#F59E0B]" />
-                        <h2 className="mt-3 font-display text-lg font-semibold text-[#0D0D0D] dark:text-white">
-                          Media Studio (Images &amp; Videos)
-                        </h2>
-                        <p className="mt-1 text-xs text-[#6B6B6B] dark:text-[#A1A1AA] leading-relaxed">
-                          Generate high-res artwork, animate images into cinematic clips, and manage visuals in one unified Media Studio.
-                        </p>
+                        <div>
+                          <div className="flex items-center gap-3">
+                            <span className="w-10 h-10 rounded-2xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                              <Sparkles className="w-5 h-5" />
+                            </span>
+                            <div>
+                              <h2 className="font-display text-base font-semibold text-[#0D0D0D] dark:text-white">
+                                Media Studio
+                              </h2>
+                              <p className="text-[11px] text-[#6B6B6B] dark:text-[#A1A1AA]">
+                                Images &amp; Videos
+                              </p>
+                            </div>
+                          </div>
+                          <p className="mt-3 text-xs text-[#6B6B6B] dark:text-[#A1A1AA] leading-relaxed">
+                            Generate high-res artwork, animate images into cinematic clips, and manage visuals in one unified Media Studio.
+                          </p>
+                        </div>
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                          Enter Studio →
+                        </span>
                       </button>
                     )}
 
@@ -2472,107 +2699,225 @@ export function UserWorkspace({
                       <button
                         type="button"
                         onClick={() => handleSelectNav('motion-video')}
-                        className="zelora-interactive-card text-left rounded-3xl border border-[#E5E5E5] dark:border-[#323232] bg-[#FAFAFA] dark:bg-[#1B1B1B] hover:border-[#0D0D0D] dark:hover:border-white hover:shadow-md p-6"
+                        className="zelora-interactive-card text-left rounded-3xl border border-[#E5E5E5] dark:border-[#323232] bg-[#FAFAFA] dark:bg-[#1B1B1B] hover:border-amber-500/50 hover:shadow-md p-6 flex flex-col justify-between gap-4"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <Film className="w-6 h-6 text-[#F59E0B]" />
-                          {Boolean(user) && !canUseMotionVideo && (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#6B6B6B] dark:text-[#A1A1AA]">
-                              <Lock className="w-3.5 h-3.5 text-[#F59E0B]" />
-                              <span>Pro+</span>
-                            </span>
-                          )}
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-3">
+                              <span className="w-10 h-10 rounded-2xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                                <Film className="w-5 h-5" />
+                              </span>
+                              <div>
+                                <h2 className="font-display text-base font-semibold text-[#0D0D0D] dark:text-white">
+                                  AI Motion Studio
+                                </h2>
+                                <p className="text-[11px] text-[#6B6B6B] dark:text-[#A1A1AA]">
+                                  Scene-by-Scene MP4
+                                </p>
+                              </div>
+                            </div>
+                            {Boolean(user) && !canUseMotionVideo && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#6B6B6B] dark:text-[#A1A1AA]">
+                                <Lock className="w-3.5 h-3.5 text-[#F59E0B]" />
+                                <span>Pro+</span>
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-3 text-xs text-[#6B6B6B] dark:text-[#A1A1AA] leading-relaxed">
+                            Generate scene-by-scene storyboards, revise scenes interactively, preview smooth HTML5 motion graphics, and export MP4.
+                          </p>
                         </div>
-                        <h2 className="mt-3 font-display text-lg font-semibold text-[#0D0D0D] dark:text-white">
-                          AI Motion Studio
-                        </h2>
-                        <p className="mt-1 text-xs text-[#6B6B6B] dark:text-[#A1A1AA] leading-relaxed">
-                          Generate scene-by-scene storyboards, revise scenes interactively, preview smooth HTML5 motion graphics, and export MP4.
-                        </p>
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-600 dark:text-amber-400">
+                          Enter Studio →
+                        </span>
                       </button>
                     )}
 
                     <button
                       type="button"
                       onClick={() => handleSelectNav('coding')}
-                      className="zelora-interactive-card text-left rounded-3xl border border-[#E5E5E5] dark:border-[#323232] bg-[#FAFAFA] dark:bg-[#1B1B1B] hover:border-[#0D0D0D] dark:hover:border-white hover:shadow-md p-6"
+                      className="zelora-interactive-card text-left rounded-3xl border border-[#E5E5E5] dark:border-[#323232] bg-[#FAFAFA] dark:bg-[#1B1B1B] hover:border-sky-500/50 hover:shadow-md p-6 flex flex-col justify-between gap-4"
                     >
-                      <Code2 className="w-6 h-6 text-[#F59E0B]" />
-                      <h2 className="mt-3 font-display text-lg font-semibold text-[#0D0D0D] dark:text-white">
-                        Code Studio (Autonomous App Builder)
-                      </h2>
-                      <p className="mt-1 text-xs text-[#6B6B6B] dark:text-[#A1A1AA] leading-relaxed">
-                        Build full interactive React &amp; Next.js apps with Trio Agent, auto-verified localhost previews, and one-click code export.
-                      </p>
+                      <div>
+                        <div className="flex items-center gap-3">
+                          <span className="w-10 h-10 rounded-2xl bg-sky-500/12 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                            <Code2 className="w-5 h-5" />
+                          </span>
+                          <div>
+                            <h2 className="font-display text-base font-semibold text-[#0D0D0D] dark:text-white">
+                              Code Studio
+                            </h2>
+                            <p className="text-[11px] text-[#6B6B6B] dark:text-[#A1A1AA]">
+                              Autonomous App Builder
+                            </p>
+                          </div>
+                        </div>
+                        <p className="mt-3 text-xs text-[#6B6B6B] dark:text-[#A1A1AA] leading-relaxed">
+                          Build full interactive React &amp; Next.js apps with Trio Agent, auto-verified localhost previews, and one-click code export.
+                        </p>
+                      </div>
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-sky-600 dark:text-sky-400">
+                        Enter Studio →
+                      </span>
                     </button>
                   </div>
 
-                  {/* Model Directory */}
-                  <div>
-                    <h2 className="font-display text-base font-semibold text-[#0D0D0D] dark:text-white mb-4">
-                      Available AI Models ({models.length})
-                    </h2>
-                    <motion.div
-                      variants={staggerContainerVariants}
-                      initial="initial"
-                      animate="animate"
-                      className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"
-                    >
-                      {models.map((m) => (
-                        <motion.div
-                          key={m.id}
-                          variants={staggerItemVariants}
-                          className="zelora-interactive-card rounded-2xl border border-[#E5E5E5] dark:border-[#323232] bg-white dark:bg-[#1B1B1B] hover:border-[#CFCFCF] dark:hover:border-[#4A4A4A] hover:shadow-sm p-5 flex flex-col justify-between gap-4"
-                        >
-                          <div>
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-medium text-[#6B6B6B] dark:text-[#A1A1AA]">
-                                {m.providerName}
-                              </span>
+                  {/* Model Directory with Search, Provider Filter Pills & Official Brand Logos */}
+                  {(() => {
+                    const exploreFamilies = getVisibleProviderFamilies(models);
+                    const q = exploreSearch.trim().toLowerCase();
+                    const filteredModels = models.filter((m) => {
+                      const fam = classifyModelProviderFamily(m);
+                      if (exploreFamilyFilter !== 'all' && fam !== exploreFamilyFilter) {
+                        return false;
+                      }
+                      if (
+                        q &&
+                        !`${m.displayName} ${m.description} ${m.providerName}`.toLowerCase().includes(q)
+                      ) {
+                        return false;
+                      }
+                      return true;
+                    });
+
+                    return (
+                      <div>
+                        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                          <h2 className="font-display text-base font-semibold text-[#0D0D0D] dark:text-white">
+                            Available AI Models ({filteredModels.length})
+                          </h2>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <div className="relative">
+                              <Search className="w-3.5 h-3.5 text-[#8E8E93] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                              <input
+                                type="search"
+                                value={exploreSearch}
+                                onChange={(e) => setExploreSearch(e.target.value)}
+                                placeholder="Search models..."
+                                className="w-44 sm:w-56 pl-8 pr-3 py-1.5 rounded-full text-xs bg-[#F5F5F5] dark:bg-[#1E1E21] border border-[#E5E5E5] dark:border-[#2E2E32] text-[#0D0D0D] dark:text-white placeholder:text-[#8E8E93] focus:outline-none focus:border-emerald-500"
+                              />
                             </div>
-                            <h3 className="mt-1.5 font-display text-base font-semibold text-[#0D0D0D] dark:text-white">
-                              {m.displayName}
-                            </h3>
-                            <p className="mt-1.5 text-xs text-[#6B6B6B] dark:text-[#A1A1AA] leading-relaxed">
-                              {m.description}
-                            </p>
+
+                            <div className="flex flex-wrap items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => setExploreFamilyFilter('all')}
+                                className={`px-3 py-1 rounded-full text-xs font-medium transition-colors ${
+                                  exploreFamilyFilter === 'all'
+                                    ? 'bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D]'
+                                    : 'bg-[#F4F4F4] dark:bg-[#1E1E21] text-[#6B6B6B] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white'
+                                }`}
+                              >
+                                All
+                              </button>
+                              {exploreFamilies.map((fam) => (
+                                <button
+                                  key={fam.id}
+                                  type="button"
+                                  onClick={() => setExploreFamilyFilter(fam.id)}
+                                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium transition-colors ${
+                                    exploreFamilyFilter === fam.id
+                                      ? 'bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D]'
+                                      : 'bg-[#F4F4F4] dark:bg-[#1E1E21] text-[#6B6B6B] dark:text-[#A1A1AA] hover:text-[#0D0D0D] dark:hover:text-white'
+                                  }`}
+                                >
+                                  <ProviderBrandLogo family={fam.id} size="sm" />
+                                  <span>{fam.shortLabel}</span>
+                                </button>
+                              ))}
+                            </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (m.capabilities.includes('video')) {
-                                if (!canUseVideos) {
-                                  setSection('subscription');
-                                  return;
-                                }
-                                setSection('videos');
-                              } else if (m.capabilities.includes('image')) {
-                                if (!canUseImages) {
-                                  setSection('subscription');
-                                  return;
-                                }
-                                setSection('images');
-                              } else {
-                                handleSelectModel(m.id);
-                                handleNewChat('chat');
-                              }
-                            }}
-                            className="w-full py-2 px-3 rounded-full border border-[#DCDCDC] dark:border-[#3A3A3A] text-xs font-medium text-[#0D0D0D] dark:text-white hover:bg-[#F3F3F3] dark:hover:bg-[#2A2A2A] transition-colors"
-                          >
-                            {m.capabilities.includes('video')
-                              ? canUseVideos
-                                ? 'Open Video Studio'
-                                : 'Upgrade for Media Studio'
-                              : m.capabilities.includes('image')
-                              ? canUseImages
-                                ? 'Open Image Studio'
-                                : 'Upgrade for Media Studio'
-                              : 'Start chat'}
-                          </button>
+                        </div>
+
+                        <motion.div
+                          variants={staggerContainerVariants}
+                          initial="initial"
+                          animate="animate"
+                          className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"
+                        >
+                          {filteredModels.map((m) => {
+                            const fam = classifyModelProviderFamily(m) || 'chatgpt';
+                            const tags = m.capabilities
+                              .filter((c) => ['reasoning', 'coding', 'vision', 'image', 'video'].includes(c))
+                              .slice(0, 3);
+                            return (
+                              <motion.div
+                                key={m.id}
+                                variants={staggerItemVariants}
+                                className="zelora-interactive-card rounded-2xl border border-[#E5E5E5] dark:border-[#323232] bg-white dark:bg-[#1B1B1B] hover:border-[#CFCFCF] dark:hover:border-[#4A4A4A] hover:shadow-sm p-5 flex flex-col justify-between gap-4"
+                              >
+                                <div>
+                                  <div className="flex items-start gap-3">
+                                    <span className="w-9 h-9 rounded-xl bg-[#F5F5F5] dark:bg-[#242428] border border-[#E5E5E5] dark:border-[#323238] flex items-center justify-center shrink-0">
+                                      <ProviderBrandLogo family={fam} size="md" logoUrl={m.logoUrl} />
+                                    </span>
+                                    <div className="min-w-0 flex-1">
+                                      <h3 className="font-display text-sm font-semibold text-[#0D0D0D] dark:text-white truncate">
+                                        {m.displayName}
+                                      </h3>
+                                      <span className="text-[11px] font-medium text-[#6B6B6B] dark:text-[#A1A1AA]">
+                                        {m.providerName}
+                                      </span>
+                                    </div>
+                                  </div>
+                                  {m.description && (
+                                    <p className="mt-2.5 text-xs text-[#6B6B6B] dark:text-[#A1A1AA] leading-relaxed line-clamp-2">
+                                      {m.description}
+                                    </p>
+                                  )}
+                                  {tags.length > 0 && (
+                                    <div className="mt-2.5 flex flex-wrap gap-1">
+                                      {tags.map((t) => (
+                                        <span
+                                          key={t}
+                                          className="px-2 py-0.5 rounded-full bg-[#F4F4F5] dark:bg-[#26262B] text-[10px] font-medium capitalize text-[#52525B] dark:text-[#A1A1AA]"
+                                        >
+                                          {t}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (m.capabilities.includes('video')) {
+                                      if (!canUseVideos) {
+                                        setSection('subscription');
+                                        return;
+                                      }
+                                      setSection('videos');
+                                    } else if (m.capabilities.includes('image')) {
+                                      if (!canUseImages) {
+                                        setSection('subscription');
+                                        return;
+                                      }
+                                      setSection('images');
+                                    } else {
+                                      handleSelectModel(m.id);
+                                      handleNewChat('chat');
+                                    }
+                                  }}
+                                  className="w-full py-2 px-3 rounded-full border border-[#DCDCDC] dark:border-[#3A3A3A] text-xs font-medium text-[#0D0D0D] dark:text-white hover:bg-[#F3F3F3] dark:hover:bg-[#2A2A2A] transition-colors"
+                                >
+                                  {m.capabilities.includes('video')
+                                    ? canUseVideos
+                                      ? 'Open Video Studio'
+                                      : 'Upgrade for Media Studio'
+                                    : m.capabilities.includes('image')
+                                    ? canUseImages
+                                      ? 'Open Image Studio'
+                                      : 'Upgrade for Media Studio'
+                                    : 'Start chat'}
+                                </button>
+                              </motion.div>
+                            );
+                          })}
                         </motion.div>
-                      ))}
-                    </motion.div>
-                  </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             </KeepAlivePane>

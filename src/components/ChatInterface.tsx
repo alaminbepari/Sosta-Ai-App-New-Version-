@@ -86,6 +86,11 @@ import type {
 } from '../../shared/types';
 import { MAX_ACTIVE_SKILLS_PER_CHAT } from '../../shared/skillParser';
 import { api, streamChatRequest, streamGuestChatRequest } from '../lib/api';
+import {
+  detectSpeechLocale,
+  splitSpeechSentences,
+  stripMarkdownForSpeech,
+} from '../lib/voiceUtils';
 import { ChatFileArtifactCard } from './ChatFileArtifactCard';
 import {
   extractArtifactsFromMessage,
@@ -375,12 +380,13 @@ export function ChatInterface({
 
   const familyModels = filterModelsByProviderFamily(chatModels, selectedProviderFamily);
   const activeFamilyMeta = getProviderFamilyMeta(selectedProviderFamily, providerFamilyBranding);
-  const modelCountsByFamily: Record<AIProviderFamilyId, number> = {
-    chatgpt: filterModelsByProviderFamily(chatModels, 'chatgpt').length,
-    gemini: filterModelsByProviderFamily(chatModels, 'gemini').length,
-    claude: filterModelsByProviderFamily(chatModels, 'claude').length,
-    grok: filterModelsByProviderFamily(chatModels, 'grok').length,
-  };
+  const modelCountsByFamily = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const fam of visibleProviderFamilies) {
+      counts[fam.id] = filterModelsByProviderFamily(chatModels, fam.id).length;
+    }
+    return counts;
+  }, [chatModels, visibleProviderFamilies]);
 
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<AttachmentPayload[]>([]);
@@ -734,40 +740,159 @@ export function ChatInterface({
     modelId: string | null;
   } | null>(null);
 
-  useEffect(() => {
-    return () => {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
-    };
+  const readAloudAudioRef = useRef<HTMLAudioElement | null>(null);
+  const readAloudCacheRef = useRef<Map<string, string>>(new Map());
+  const readAloudSessionRef = useRef(0);
+
+  const stopReadAloud = useCallback(() => {
+    readAloudSessionRef.current += 1;
+    if (readAloudAudioRef.current) {
+      readAloudAudioRef.current.onended = null;
+      readAloudAudioRef.current.onerror = null;
+      readAloudAudioRef.current.pause();
+      readAloudAudioRef.current.removeAttribute('src');
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setSpeakingMsgId(null);
   }, []);
 
+  useEffect(() => {
+    return () => {
+      stopReadAloud();
+    };
+  }, [stopReadAloud]);
+
   const handleReadAloud = useCallback(
-    (msg: ChatMessage) => {
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-      const synth = window.speechSynthesis;
-      if (speakingMsgId === msg.id) {
-        synth.cancel();
-        setSpeakingMsgId(null);
+    async (msg: ChatMessage) => {
+      const wasSpeakingSame = speakingMsgId === msg.id;
+      stopReadAloud();
+      if (wasSpeakingSame) return;
+
+      const plain =
+        stripMarkdownForSpeech(msg.content) ||
+        msg.content
+          .replace(/```[\s\S]*?```/g, ' Code block. ')
+          .replace(/`([^`]+)`/g, '$1')
+          .replace(/[#*_~>\[\]()]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+      if (!plain) return;
+
+      const session = readAloudSessionRef.current;
+      setSpeakingMsgId(msg.id);
+
+      // Unlock audio playback synchronously inside user click gesture before any async fetch
+      const audio = readAloudAudioRef.current ?? new Audio();
+      readAloudAudioRef.current = audio;
+      audio.muted = false;
+      audio.volume = 1;
+      audio.src =
+        'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+      void audio.play().catch(() => {});
+
+      const playAudioUrl = (audioUrl: string): Promise<void> =>
+        new Promise((resolve, reject) => {
+          if (readAloudSessionRef.current !== session) {
+            resolve();
+            return;
+          }
+          audio.onended = () => {
+            if (readAloudSessionRef.current === session) {
+              setSpeakingMsgId(null);
+            }
+            resolve();
+          };
+          audio.onerror = () => {
+            reject(new Error('Audio playback error'));
+          };
+          audio.src = audioUrl;
+          audio.currentTime = 0;
+          audio.play().catch(reject);
+        });
+
+      const speakBrowserFallback = (): boolean => {
+        if (
+          readAloudSessionRef.current !== session ||
+          typeof window === 'undefined' ||
+          !('speechSynthesis' in window)
+        ) {
+          if (readAloudSessionRef.current === session) setSpeakingMsgId(null);
+          return false;
+        }
+        const synth = window.speechSynthesis;
+        const targetLocale = detectSpeechLocale(plain, 'en-US');
+        const voices = synth.getVoices();
+        const matchedVoice =
+          voices.find((v) => v.lang.toLowerCase() === targetLocale.toLowerCase()) ||
+          voices.find((v) => v.lang.toLowerCase().startsWith(targetLocale.slice(0, 2))) ||
+          null;
+        if (!matchedVoice && targetLocale.startsWith('bn')) {
+          setSpeakingMsgId(null);
+          return false;
+        }
+        const chunks = splitSpeechSentences(plain.slice(0, 3500), 180);
+        if (chunks.length === 0) {
+          setSpeakingMsgId(null);
+          return false;
+        }
+        const speakIdx = (idx: number) => {
+          if (readAloudSessionRef.current !== session) return;
+          if (idx >= chunks.length) {
+            setSpeakingMsgId(null);
+            return;
+          }
+          const utter = new SpeechSynthesisUtterance(chunks[idx]);
+          utter.lang = targetLocale;
+          if (matchedVoice) utter.voice = matchedVoice;
+          utter.rate = 1.0;
+          utter.onend = () => speakIdx(idx + 1);
+          utter.onerror = () => speakIdx(idx + 1);
+          synth.speak(utter);
+        };
+        speakIdx(0);
+        return true;
+      };
+
+      try {
+        let audioDataUrl = readAloudCacheRef.current.get(msg.id);
+        if (!audioDataUrl) {
+          const res = await api.generateMotionSceneTts({
+            text: plain.slice(0, 1200),
+            emotion: 'auto',
+          });
+          if (readAloudSessionRef.current !== session) return;
+          audioDataUrl = res.audioDataUrl;
+          if (audioDataUrl) {
+            readAloudCacheRef.current.set(msg.id, audioDataUrl);
+          }
+        }
+        if (audioDataUrl) {
+          await playAudioUrl(audioDataUrl);
+          return;
+        }
+      } catch (err) {
+        const usedBrowser = speakBrowserFallback();
+        if (!usedBrowser && readAloudSessionRef.current === session) {
+          setSpeakingMsgId(null);
+          notifyUser({
+            type: 'warning',
+            title: 'Voice Playback',
+            message:
+              err instanceof Error
+                ? err.message
+                : 'Unable to play voiceover right now. Please try again.',
+          });
+        }
         return;
       }
-      synth.cancel();
-      const plain = msg.content
-        .replace(/```[\s\S]*?```/g, ' Code block. ')
-        .replace(/`([^`]+)`/g, '$1')
-        .replace(/[#*_~>\[\]()]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (!plain) return;
-      const utter = new SpeechSynthesisUtterance(plain.slice(0, 3500));
-      utter.lang = /[\u0980-\u09FF]/.test(plain) ? 'bn-BD' : 'en-US';
-      utter.rate = 1.0;
-      utter.onend = () => setSpeakingMsgId(null);
-      utter.onerror = () => setSpeakingMsgId(null);
-      setSpeakingMsgId(msg.id);
-      synth.speak(utter);
+
+      if (!speakBrowserFallback() && readAloudSessionRef.current === session) {
+        setSpeakingMsgId(null);
+      }
     },
-    [speakingMsgId]
+    [speakingMsgId, stopReadAloud]
   );
 
   const handleShareConversation = useCallback(async () => {
@@ -3088,72 +3213,30 @@ export function ChatInterface({
         >
           {/* Upper Canvas: centered heading on mobile pre-login & all desktop modes */}
           <div className="flex-1 lg:flex-none flex flex-col items-center justify-center w-full max-w-3xl mx-auto">
-            {activeProjectName && (
-              <p className="mb-2 text-xs font-medium text-[#6B6B6B] dark:text-[#A1A1AA]">
-                Project · {activeProjectName}
-              </p>
-            )}
-            <h1 className="font-display text-[26px] sm:text-[30px] lg:text-[32px] font-semibold tracking-[-0.02em] leading-tight text-[#0D0D0D] dark:text-white text-center text-balance mb-5 lg:mb-6">
-              {modeMeta.heading}
-            </h1>
-
-            {/* Screenshot-matched compact 2x2 Home Action Grid directly below heading */}
-            {mode === 'chat' && (
+            <div className="relative flex flex-col items-center w-full">
+              {/* Subtle ambient radial glow behind centered hero */}
               <div
-                data-testid="home-quick-actions"
-                className="w-full max-w-[336px] sm:max-w-[376px] mx-auto mb-5 lg:mb-6 space-y-2"
-              >
-                <div className="grid grid-cols-2 gap-2">
-                  {imageStudioEnabled && (
-                    <button
-                      type="button"
-                      onClick={() => onNavigateSection?.('images')}
-                      className="h-[40px] sm:h-[44px] px-3 sm:px-3.5 rounded-xl border border-[#E4E4E7] dark:border-[#323236] bg-white/80 dark:bg-[#1E1E21]/80 hover:bg-[#F5F5F7] dark:hover:bg-[#28282C] hover:border-[#CFCFD6] dark:hover:border-[#44444A] inline-flex items-center justify-center gap-2 text-[12.5px] sm:text-[13.5px] font-medium text-[#18181B] dark:text-[#F4F4F6] active:scale-[0.985] transition-all whitespace-nowrap"
-                    >
-                      <ImageIcon className="w-[15px] h-[15px] sm:w-[16px] sm:h-[16px] text-[#52525B] dark:text-[#A1A1AA] shrink-0 stroke-[1.75]" />
-                      <span className="truncate">Create an image</span>
-                    </button>
-                  )}
-                  {videoStudioEnabled && (
-                    <button
-                      type="button"
-                      onClick={() => onNavigateSection?.('videos')}
-                      className="h-[40px] sm:h-[44px] px-3 sm:px-3.5 rounded-xl border border-[#E4E4E7] dark:border-[#323236] bg-white/80 dark:bg-[#1E1E21]/80 hover:bg-[#F5F5F7] dark:hover:bg-[#28282C] hover:border-[#CFCFD6] dark:hover:border-[#44444A] inline-flex items-center justify-center gap-2 text-[12.5px] sm:text-[13.5px] font-medium text-[#18181B] dark:text-[#F4F4F6] active:scale-[0.985] transition-all whitespace-nowrap"
-                    >
-                      <Clapperboard className="w-[15px] h-[15px] sm:w-[16px] sm:h-[16px] text-[#52525B] dark:text-[#A1A1AA] shrink-0 stroke-[1.75]" />
-                      <span className="truncate">Create a video</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => onNavigateSection?.('coding')}
-                    className="h-[40px] sm:h-[44px] px-3 sm:px-3.5 rounded-xl border border-[#E4E4E7] dark:border-[#323236] bg-white/80 dark:bg-[#1E1E21]/80 hover:bg-[#F5F5F7] dark:hover:bg-[#28282C] hover:border-[#CFCFD6] dark:hover:border-[#44444A] inline-flex items-center justify-center gap-2 text-[12.5px] sm:text-[13.5px] font-medium text-[#18181B] dark:text-[#F4F4F6] active:scale-[0.985] transition-all whitespace-nowrap"
-                  >
-                    <Code2 className="w-[15px] h-[15px] sm:w-[16px] sm:h-[16px] text-[#52525B] dark:text-[#A1A1AA] shrink-0 stroke-[1.75]" />
-                    <span className="truncate">Build an app</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onNavigateSection?.('writing')}
-                    className="h-[40px] sm:h-[44px] px-3 sm:px-3.5 rounded-xl border border-[#E4E4E7] dark:border-[#323236] bg-white/80 dark:bg-[#1E1E21]/80 hover:bg-[#F5F5F7] dark:hover:bg-[#28282C] hover:border-[#CFCFD6] dark:hover:border-[#44444A] inline-flex items-center justify-center gap-2 text-[12.5px] sm:text-[13.5px] font-medium text-[#18181B] dark:text-[#F4F4F6] active:scale-[0.985] transition-all whitespace-nowrap"
-                  >
-                    <Pencil className="w-[15px] h-[15px] sm:w-[16px] sm:h-[16px] text-[#52525B] dark:text-[#A1A1AA] shrink-0 stroke-[1.75]" />
-                    <span className="truncate">Write or edit</span>
-                  </button>
-                </div>
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-12 left-1/2 -translate-x-1/2 w-[360px] sm:w-[480px] h-[180px] rounded-full bg-emerald-500/8 dark:bg-emerald-500/10 blur-3xl"
+              />
 
-                {motionVideoEnabled && (
-                  <button
-                    type="button"
-                    onClick={() => onNavigateSection?.('motion-video')}
-                    className="w-full h-[38px] sm:h-[42px] px-3.5 rounded-xl border border-[#E4E4E7] dark:border-[#323236] bg-white/80 dark:bg-[#1E1E21]/80 hover:bg-[#F5F5F7] dark:hover:bg-[#28282C] hover:border-[#CFCFD6] dark:hover:border-[#44444A] inline-flex items-center justify-center gap-2 text-[12.5px] sm:text-[13px] font-medium text-[#18181B] dark:text-[#F4F4F6] active:scale-[0.99] transition-all whitespace-nowrap"
-                  >
-                    <Film className="w-[15px] h-[15px] text-[#52525B] dark:text-[#A1A1AA] shrink-0 stroke-[1.75]" />
-                    <span>AI Motion Studio</span>
-                  </button>
-                )}
-              </div>
-            )}
+              {activeProjectName && (
+                <p className="relative mb-2 text-xs font-medium text-[#6B6B6B] dark:text-[#A1A1AA]">
+                  Project · {activeProjectName}
+                </p>
+              )}
+
+              {mode === 'chat' && (
+                <div className="relative mb-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/90 dark:bg-[#1E1E21]/90 border border-[#E5E5E5] dark:border-[#2e2e2e] shadow-2xs text-[11.5px] font-medium text-[#0D0D0D] dark:text-neutral-200">
+                  <Sparkles className="w-3.5 h-3.5 text-emerald-500" />
+                  <span>{siteName}</span>
+                </div>
+              )}
+
+              <h1 className="relative font-display text-[26px] sm:text-[32px] lg:text-[34px] font-semibold tracking-[-0.025em] leading-tight text-[#0D0D0D] dark:text-white text-center text-balance mb-5 lg:mb-6">
+                {modeMeta.heading}
+              </h1>
+            </div>
 
             {error && (
               <div
@@ -3176,9 +3259,63 @@ export function ChatInterface({
             )}
           </div>
 
-          {/* Bottom-pinned composer on mobile, centered composer on desktop */}
+          {/* Centered Composer + Balanced Quick-Action Pill Strip */}
           <div className="zelora-safe-bottom shrink-0 w-full max-w-3xl mx-auto pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:pb-0">
             {composerElement}
+
+            {mode === 'chat' && (
+              <div
+                data-testid="home-quick-actions"
+                className="flex flex-wrap items-center justify-center gap-2 mt-4"
+              >
+                {imageStudioEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateSection?.('images')}
+                    className="h-9 px-3.5 rounded-full border border-[#E4E4E7] dark:border-[#323236] bg-white/90 dark:bg-[#1E1E21]/90 hover:bg-[#F5F5F7] dark:hover:bg-[#28282C] hover:border-emerald-500/40 inline-flex items-center gap-2 text-[12.5px] font-medium text-[#18181B] dark:text-[#F4F4F6] shadow-2xs active:scale-[0.985] transition-all whitespace-nowrap"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    <span>Create Image</span>
+                  </button>
+                )}
+                {videoStudioEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateSection?.('videos')}
+                    className="h-9 px-3.5 rounded-full border border-[#E4E4E7] dark:border-[#323236] bg-white/90 dark:bg-[#1E1E21]/90 hover:bg-[#F5F5F7] dark:hover:bg-[#28282C] hover:border-rose-500/40 inline-flex items-center gap-2 text-[12.5px] font-medium text-[#18181B] dark:text-[#F4F4F6] shadow-2xs active:scale-[0.985] transition-all whitespace-nowrap"
+                  >
+                    <Clapperboard className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                    <span>Create Video</span>
+                  </button>
+                )}
+                {motionVideoEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateSection?.('motion-video')}
+                    className="h-9 px-3.5 rounded-full border border-[#E4E4E7] dark:border-[#323236] bg-white/90 dark:bg-[#1E1E21]/90 hover:bg-[#F5F5F7] dark:hover:bg-[#28282C] hover:border-amber-500/40 inline-flex items-center gap-2 text-[12.5px] font-medium text-[#18181B] dark:text-[#F4F4F6] shadow-2xs active:scale-[0.985] transition-all whitespace-nowrap"
+                  >
+                    <Film className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span>Motion Studio</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onNavigateSection?.('coding')}
+                  className="h-9 px-3.5 rounded-full border border-[#E4E4E7] dark:border-[#323236] bg-white/90 dark:bg-[#1E1E21]/90 hover:bg-[#F5F5F7] dark:hover:bg-[#28282C] hover:border-sky-500/40 inline-flex items-center gap-2 text-[12.5px] font-medium text-[#18181B] dark:text-[#F4F4F6] shadow-2xs active:scale-[0.985] transition-all whitespace-nowrap"
+                >
+                  <Code2 className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                  <span>Build App</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigateSection?.('writing')}
+                  className="h-9 px-3.5 rounded-full border border-[#E4E4E7] dark:border-[#323236] bg-white/90 dark:bg-[#1E1E21]/90 hover:bg-[#F5F5F7] dark:hover:bg-[#28282C] hover:border-violet-500/40 inline-flex items-center gap-2 text-[12.5px] font-medium text-[#18181B] dark:text-[#F4F4F6] shadow-2xs active:scale-[0.985] transition-all whitespace-nowrap"
+                >
+                  <Pencil className="w-3.5 h-3.5 text-violet-500 shrink-0" />
+                  <span>Write &amp; Edit</span>
+                </button>
+              </div>
+            )}
 
             {/* Subtle Desktop Quick Starters for specialized modes (coding, writing, file) */}
             {mode !== 'chat' && (

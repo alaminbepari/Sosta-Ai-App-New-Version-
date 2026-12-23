@@ -91,7 +91,7 @@ function queryActiveModelsByPattern(pattern: RegExp, preferredModelId?: string):
       providerSlug: String(r.provider_slug) as ProviderSlug,
       baseUrl: String(r.base_url),
       envKeyName: String(r.env_key_name || ''),
-      maxOutputTokens: Math.min(12288, Math.max(4096, Number(r.max_output_tokens) || 8192)),
+      maxOutputTokens: Math.min(24576, Math.max(16384, Number(r.max_output_tokens) || 16384)),
     });
   };
 
@@ -102,7 +102,8 @@ function queryActiveModelsByPattern(pattern: RegExp, preferredModelId?: string):
                 p.slug AS provider_slug, p.base_url, p.env_key_name
          FROM ai_models m
          JOIN ai_providers p ON p.id = m.provider_id
-         WHERE m.is_active = 1 AND p.is_active = 1`
+         WHERE m.is_active = 1 AND p.is_active = 1
+           AND m.capabilities_json NOT IN ('["image"]', '["video"]')`
       )
       .all() as Array<Record<string, unknown>>;
 
@@ -379,7 +380,8 @@ export async function directScriptAndPlanWithGPT(params: {
   const hasBangla = /[\u0980-\u09FF]/.test(cleanPrompt);
   const refContext = await fetchReferenceVideoContext(params.referenceUrl).catch(() => '');
   const brainContext = getStudioBrainContext();
-  const candidates = resolveGptMotionCandidates(params.modelId).slice(0, 3);
+  const isExplicitModel = Boolean(params.modelId && params.modelId !== 'auto');
+  const candidates = resolveGptMotionCandidates(params.modelId).slice(0, isExplicitModel ? 1 : 3);
 
   for (const model of candidates) {
     if (params.signal?.aborted) {
@@ -387,9 +389,9 @@ export async function directScriptAndPlanWithGPT(params: {
     }
     const guard = createActivityAwareAbort({
       parentSignal: params.signal,
-      initialTimeoutMs: 90_000,
-      idleTimeoutMs: 60_000,
-      hardTimeoutMs: 240_000,
+      initialTimeoutMs: 300_000,
+      idleTimeoutMs: 180_000,
+      hardTimeoutMs: 3_600_000,
     });
     try {
       let raw = '';
@@ -418,11 +420,11 @@ Return ONLY valid JSON (no markdown fences) with this exact shape:
     {
       "id": "scene-1",
       "title": string (2-5 punchy words),
-      "visualBeat": string (detailed visual choreography: characters, SVG objects, motion, camera, lighting, charts),
+      "visualBeat": string (detailed visual choreography + continuous mid-scene motion; Scene 1 must have an instant explosive hook at 0.0s; keep 4-6 concise scenes so animation code stays fast & crisp),
       "caption": string (short 3-8 word on-screen headline/caption)
     }
   ],
-  "directorNotes": string (brief cohesive art-direction summary for Claude)
+  "directorNotes": string (brief cohesive art-direction & snappy pacing summary for Claude)
 }`,
         messages: [
           {
@@ -439,6 +441,9 @@ Return ONLY valid JSON (no markdown fences) with this exact shape:
           },
         ],
         signal: guard.signal,
+        onReasoningChunk: () => {
+          guard.touch();
+        },
         onChunk: (tok) => {
           guard.touch();
           raw += tok;
@@ -1211,7 +1216,7 @@ export async function generateClaudeMotionArtifact(params: {
   outputTokens: number;
   usedFallback: boolean;
 }> {
-  const duration = Math.max(4, Math.min(600, Number(params.durationInSeconds) || 10));
+  const duration = Math.max(4, Math.min(3600, Number(params.durationInSeconds) || 10));
   const { width, height } = getClaudeMotionDimensions(params.aspectRatio);
   const subtitles = buildSubtitleCues(params.script, duration);
   const scenes = normalizeScenes(params.directorPlan?.scenes, params.script, duration);
@@ -1224,7 +1229,8 @@ export async function generateClaudeMotionArtifact(params: {
     referenceSummary: refContext || undefined,
   });
 
-  const candidates = resolveClaudeMotionCandidates(params.modelId).slice(0, 2);
+  const isExplicitModel = Boolean(params.modelId && params.modelId !== 'auto');
+  const candidates = resolveClaudeMotionCandidates(params.modelId).slice(0, isExplicitModel ? 1 : 2);
 
   for (const model of candidates) {
     if (params.signal?.aborted) {
@@ -1232,9 +1238,9 @@ export async function generateClaudeMotionArtifact(params: {
     }
     const guard = createActivityAwareAbort({
       parentSignal: params.signal,
-      initialTimeoutMs: 90_000,
-      idleTimeoutMs: 60_000,
-      hardTimeoutMs: 360_000,
+      initialTimeoutMs: 300_000,
+      idleTimeoutMs: 180_000,
+      hardTimeoutMs: 3_600_000,
     });
     try {
       let raw = '';
@@ -1243,24 +1249,26 @@ export async function generateClaudeMotionArtifact(params: {
         providerSlug: model.providerSlug,
         baseUrl: model.baseUrl,
         envKeyName: model.envKeyName,
-        maxOutputTokens: /haiku/i.test(model.modelKey)
-          ? Math.min(4096, Math.max(2500, model.maxOutputTokens))
-          : Math.min(12288, Math.max(6144, model.maxOutputTokens)),
+        maxOutputTokens: Math.max(32768, model.maxOutputTokens),
         maxRetries: 0,
+        reasoningEffort: 'off',
         systemInstruction: `You are Claude, the world's best Motion Graphics Designer, SVG Illustrator, and Creative Technologist.
-Read the user's script & topic and write a 100% BESPOKE, compact (<135 lines), self-contained HTML5 motion video (<!DOCTYPE html> ... </html>) tailored specifically to this script.
-DO NOT use a generic repetitive template — design a unique visual layout matching the topic:
-- Tech/AI/SaaS: sleek Bento cards, glowing UI mockups, animated counters, kinetic typography.
-- Story/Cartoon: full-viewport illustrated SVG scenes, expressive animated characters, speech/thought visuals, smooth parallax.
-- Data/Business/Facts: animated SVG bar/line charts, split-screen stats, icon pipelines.
-- MOTION QUALITY (CRITICAL): Use spring-like easing (overshoot + settle), staggered element entrances (80ms offsets), SVG stroke-dashoffset path-draw animations, animated number counters, and subtle camera pan/zoom (scale 1.0 -> 1.04) across scenes so every transition feels cinematic. Never repeat the same layout on two consecutive scenes.
+Read the user's script & topic and write a 100% BESPOKE, rich, modular self-contained HTML5 motion video (<!DOCTYPE html> ... </html>) tailored specifically to this script.
+DO NOT use a generic repetitive template — design a unique, agency-grade visual layout matching the topic & style (${params.style || 'auto'}):
+- Tech/AI/SaaS (or kinetic-explainer / 3d-motion): sleek Bento cards, glowing glassmorphic UI mockups, animated counters, kinetic typography, subtle 3D perspective tilts.
+- Story/Cartoon (or 2d-cartoon / storytelling): full-viewport illustrated SVG scenes, expressive animated characters, speech/thought visuals, smooth multi-layer parallax.
+- Data/Business/Facts (or infographic): animated SVG bar/line charts, split-screen stats, icon pipelines.
+- MOTION QUALITY & RETENTION PACING (CRITICAL):
+  - EXPLOSIVE HOOK (0.0s–2.5s): Scene 1 MUST hit immediately at t=0 with bold kinetic typography, glowing badge/counter, and dynamic motion—no slow fade-ins or empty frames!
+  - RAPID VISUAL BEATS (2.5s–4s): Never leave a scene static while voiceover plays! Keep continuous mid-scene motion (subtle camera zoom 1.0->1.06, floating elements, pulsing glow, animated SVG stroke-dashoffset, live number counters, and staggered 80ms sub-element reveals synced across the whole scene duration).
+  - Use spring-like easing (overshoot + settle) and never repeat the same layout on two consecutive scenes.
 
 MANDATORY RULES:
 1. Fill 100vw x 100vh responsively (${width}x${height}, ${params.aspectRatio}) with zero external CDN dependencies (use 'Noto Serif Bengali', 'Inter', system-ui).
 2. Define \`window.__motionRender = function(timeSec) { ... }\` to deterministically animate EVERY scene, SVG element, transform, opacity, and chart for any \`timeSec\` (0 to ${duration}).
 3. Listen for \`window.addEventListener('message', (e) => { if (e.data?.type === 'motion-seek') { currentT = Number(e.data.timeSec)||0; playing = Boolean(e.data.playing); window.__motionRender(currentT); } })\` and run a \`requestAnimationFrame\` loop only when \`playing === true\`.
 4. SUBTITLE & CLEAN FRAME RULE (CRITICAL): NEVER place a giant opaque/white box or huge text over the center of the screen! Keep the center 75% completely clear for the animated SVG/illustration. Subtitles/captions MUST be compact (10px font-size, transparent background with crisp text-shadow, max 2 lines at a time at bottom: 4%, animating smoothly in 2-line chunks). NEVER draw "Scene 1/6" badges, artificial timecodes/timers (e.g. "00:00", "00 : 00"), or fake studio header/footer bars (e.g. "MODEL / STUDIO", "SOSTA / MOTION SERIES") inside the video frame. Keep the canvas 100% pure visual storytelling.
-5. Return ONLY raw HTML starting with <!DOCTYPE html> and ending with </html>.`,
+5. Keep the HTML clean and compact (reusable helper functions & concise SVGs, around 8,000–14,000 characters) so it streams fast and ALWAYS closes \`</body></html>\`. Return ONLY raw HTML starting with <!DOCTYPE html> and ending with </html>.`,
         messages: [
           {
             role: 'user',
@@ -1287,6 +1295,9 @@ MANDATORY RULES:
           },
         ],
         signal: guard.signal,
+        onReasoningChunk: () => {
+          guard.touch();
+        },
         onChunk: (tok) => {
           guard.touch();
           raw += tok;
@@ -1315,6 +1326,9 @@ MANDATORY RULES:
             claudeModelUsed: model.displayName,
             directorNotes: params.directorPlan?.directorNotes,
             usedFallback: false,
+            inputTokens: res.inputTokens || 0,
+            outputTokens: res.outputTokens || 0,
+            totalTokens: (res.inputTokens || 0) + (res.outputTokens || 0),
           },
           claudeModelUsed: model.displayName,
           inputTokens: res.inputTokens || 0,
@@ -1371,6 +1385,9 @@ MANDATORY RULES:
             claudeModelUsed: model.displayName,
             directorNotes: params.directorPlan?.directorNotes,
             usedFallback: false,
+            inputTokens: res.inputTokens || 0,
+            outputTokens: res.outputTokens || 0,
+            totalTokens: (res.inputTokens || 0) + (res.outputTokens || 0),
           },
           claudeModelUsed: model.displayName,
           inputTokens: res.inputTokens || 0,
@@ -1536,9 +1553,9 @@ export async function editClaudeMotionArtifact(params: {
     }
     const guard = createActivityAwareAbort({
       parentSignal: params.signal,
-      initialTimeoutMs: 90_000,
-      idleTimeoutMs: 60_000,
-      hardTimeoutMs: 240_000,
+      initialTimeoutMs: 300_000,
+      idleTimeoutMs: 180_000,
+      hardTimeoutMs: 3_600_000,
     });
 
     try {
@@ -1548,9 +1565,7 @@ export async function editClaudeMotionArtifact(params: {
         providerSlug: model.providerSlug,
         baseUrl: model.baseUrl,
         envKeyName: model.envKeyName,
-        maxOutputTokens: /haiku/i.test(model.modelKey)
-          ? Math.min(6144, Math.max(4096, model.maxOutputTokens))
-          : Math.min(12288, Math.max(6144, model.maxOutputTokens)),
+        maxOutputTokens: Math.min(24576, Math.max(16384, model.maxOutputTokens)),
         maxRetries: 0,
         systemInstruction: `You are Claude, editing an existing self-contained HTML5 Motion Video Artifact.
 Apply the user's requested visual, background, design, and script changes cleanly while preserving:
@@ -1565,6 +1580,9 @@ Return ONLY the complete updated HTML document (<!DOCTYPE html> ... </html>).`,
           },
         ],
         signal: guard.signal,
+        onReasoningChunk: () => {
+          guard.touch();
+        },
         onChunk: (tok) => {
           guard.touch();
           raw += tok;
@@ -1816,6 +1834,9 @@ Captions MUST span seamlessly from 0 to ${totalSec.toFixed(1)}s with no gaps.`,
           },
         ],
         signal: guard.signal,
+        onReasoningChunk: () => {
+          guard.touch();
+        },
         onChunk: (tok) => {
           guard.touch();
           raw += tok;
@@ -1930,6 +1951,9 @@ Rules:
           },
         ],
         signal: guard.signal,
+        onReasoningChunk: () => {
+          guard.touch();
+        },
         onChunk: (tok) => {
           guard.touch();
           raw += tok;

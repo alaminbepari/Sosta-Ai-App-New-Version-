@@ -17,8 +17,11 @@ import {
   Film,
   Image as ImageIcon,
   ImagePlus,
+  Layers,
   Loader2,
   Maximize2,
+  Palette,
+  RefreshCw,
   Sparkles,
   Square,
   Trash2,
@@ -26,7 +29,12 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
+import { CompactSelectPill } from './CompactSelectPill';
 import { MediaInpaintModal } from './MediaInpaintModal';
+import {
+  getDynamicMediaSuggestions,
+  recordMediaActivity,
+} from '../lib/dynamicPromptSuggestions';
 import type {
   AIModelRecord,
   ImageAspectRatio,
@@ -54,8 +62,23 @@ import {
   getVideoRenderStage,
   type VideoDuration,
 } from '../lib/videoStudioUtils';
+import {
+  appendItemsToMediaSession,
+  createEmptyMediaSessionId,
+  ensureSessionsForGalleryItems,
+  loadMediaSessions,
+  MEDIA_SESSIONS_UPDATED_EVENT,
+  removeItemFromMediaSessions,
+  type MediaChatSession,
+} from '../lib/mediaSessions';
 
 export type UnifiedMediaMode = 'image' | 'video';
+
+export interface MediaNavigationRequest {
+  mode: 'new' | 'open';
+  sessionId?: string;
+  nonce: number;
+}
 
 export interface UnifiedMediaStudioProps {
   mode: UnifiedMediaMode;
@@ -64,6 +87,8 @@ export interface UnifiedMediaStudioProps {
   videoEnabled: boolean;
   user: UserProfile | null;
   models: AIModelRecord[];
+  mediaRequest?: MediaNavigationRequest;
+  onActiveSessionChange?: (sessionId: string | null) => void;
   onCreditsUpdated: (newBalance: number, quotaStatus?: UserQuotaStatus) => void;
   onOpenUpgrade: () => void;
   onOpenAuth: (mode?: 'login' | 'register', reason?: string) => void;
@@ -95,21 +120,6 @@ interface UnifiedStreamItem {
 const IMAGE_RATIOS: readonly ImageAspectRatio[] = ['16:9', '9:16', '1:1', '3:4'] as const;
 const VIDEO_RATIOS: ReadonlyArray<'16:9' | '9:16'> = ['16:9', '9:16'] as const;
 const VIDEO_DURATIONS: readonly VideoDuration[] = ['5s', '8s', '10s'] as const;
-
-const EXAMPLE_PROMPTS: ReadonlyArray<{ mode: UnifiedMediaMode; text: string }> = [
-  {
-    mode: 'image',
-    text: 'Minimalist studio product shot of luxury matte wireless headphones on dark slate with warm rim light',
-  },
-  {
-    mode: 'video',
-    text: 'Cinematic slow-motion drone shot gliding over neon-lit rainy Tokyo streets at dusk, 35mm film look',
-  },
-  {
-    mode: 'image',
-    text: 'Modern Bengali tea stall at golden hour with warm sunlight, shallow depth of field, photorealistic',
-  },
-];
 
 function mapGalleryItem(item: MediaGalleryItem): UnifiedStreamItem {
   return {
@@ -188,6 +198,8 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
   videoEnabled,
   user,
   models,
+  mediaRequest,
+  onActiveSessionChange,
   onCreditsUpdated,
   onOpenUpgrade,
   onOpenAuth,
@@ -234,6 +246,7 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
 
   const [prompt, setPrompt] = useState('');
+  const [suggestionSeed, setSuggestionSeed] = useState(0);
   const [imageRatio, setImageRatio] = useState<ImageAspectRatio>('16:9');
   const [imageSize, setImageSize] = useState<ImageResolution>('1K');
   const [batchCount, setBatchCount] = useState<1 | 2 | 4>(1);
@@ -245,6 +258,12 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
   const [attachedImage, setAttachedImage] = useState<AttachedFrameImage | null>(null);
 
   const [items, setItems] = useState<UnifiedStreamItem[]>([]);
+  const [sessions, setSessions] = useState<MediaChatSession[]>(() => loadMediaSessions());
+  const [activeSessionId, setActiveSessionId] = useState<string>(() =>
+    mediaRequest?.mode === 'open' && mediaRequest.sessionId
+      ? mediaRequest.sessionId
+      : createEmptyMediaSessionId()
+  );
   const [streamFilter, setStreamFilter] = useState<'all' | 'image' | 'video'>('all');
   const [loadingGallery, setLoadingGallery] = useState(false);
   const [generatingMode, setGeneratingMode] = useState<UnifiedMediaMode | null>(null);
@@ -294,6 +313,33 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
 
+  useEffect(() => {
+    const sync = () => setSessions(loadMediaSessions());
+    window.addEventListener(MEDIA_SESSIONS_UPDATED_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(MEDIA_SESSIONS_UPDATED_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!mediaRequest) return;
+    if (mediaRequest.mode === 'open' && mediaRequest.sessionId) {
+      setActiveSessionId(mediaRequest.sessionId);
+      setErrorMsg(null);
+      setStatusNotice(null);
+      onActiveSessionChange?.(mediaRequest.sessionId);
+    } else if (mediaRequest.mode === 'new') {
+      const freshId = createEmptyMediaSessionId();
+      setActiveSessionId(freshId);
+      setPrompt('');
+      setErrorMsg(null);
+      setStatusNotice(null);
+      onActiveSessionChange?.(null);
+    }
+  }, [mediaRequest, onActiveSessionChange]);
+
   // Load saved images & videos into unified stream
   useEffect(() => {
     if (!user?.id) {
@@ -310,6 +356,16 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
           .map(mapGalleryItem)
           .sort((a, b) => Date.parse(a.createdAt || '') - Date.parse(b.createdAt || ''));
         setItems(mapped);
+        setSessions(
+          ensureSessionsForGalleryItems(
+            mapped.map((m) => ({
+              id: m.id,
+              prompt: m.prompt,
+              mediaType: m.mediaType,
+              createdAt: m.createdAt,
+            }))
+          )
+        );
       })
       .catch(() => {
         // Keep silent if offline
@@ -397,6 +453,7 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
   const handleGenerate = async () => {
     const cleanPrompt = prompt.trim();
     if (!cleanPrompt || generatingMode) return;
+    recordMediaActivity(cleanPrompt);
     if (!user) {
       onOpenAuth('register', 'Sign in to create images and videos in Media Studio.');
       return;
@@ -461,6 +518,15 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
           createdAt: r.createdAt || new Date().toISOString(),
         }));
         setItems((prev) => [...prev, ...newItems]);
+        setSessions(
+          appendItemsToMediaSession(
+            activeSessionId,
+            cleanPrompt,
+            'image',
+            newItems.map((i) => i.id)
+          )
+        );
+        onActiveSessionChange?.(activeSessionId);
         if (auth.currentUser?.uid && auth.currentUser.emailVerified) {
           for (const newItem of newItems) {
             void saveFirestoreImageRecord(auth.currentUser.uid, {
@@ -520,6 +586,10 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
           createdAt: res.createdAt || new Date().toISOString(),
         };
         setItems((prev) => [...prev, newItem]);
+        setSessions(
+          appendItemsToMediaSession(activeSessionId, cleanPrompt, 'video', [newItem.id])
+        );
+        onActiveSessionChange?.(activeSessionId);
         if (auth.currentUser?.uid && auth.currentUser.emailVerified) {
           void saveFirestoreVideoRecord(auth.currentUser.uid, {
             id: newItem.id,
@@ -655,6 +725,7 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
     try {
       await api.deleteMediaGalleryItem(item.id);
       setItems((prev) => prev.filter((x) => x.id !== item.id));
+      setSessions(removeItemFromMediaSessions(item.id));
       if (auth.currentUser?.uid && auth.currentUser.emailVerified) {
         if (item.mediaType === 'video') {
           void deleteFirestoreVideoRecord(auth.currentUser.uid, item.id).catch(() => {});
@@ -669,10 +740,18 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
     }
   };
 
+  const activeSession = useMemo(
+    () => sessions.find((s) => s.id === activeSessionId) || null,
+    [sessions, activeSessionId]
+  );
+
   const visibleItems = useMemo(() => {
-    if (streamFilter === 'all') return items;
-    return items.filter((i) => i.mediaType === streamFilter);
-  }, [items, streamFilter]);
+    const scoped = activeSession
+      ? items.filter((i) => activeSession.itemIds.includes(i.id))
+      : [];
+    if (streamFilter === 'all') return scoped;
+    return scoped.filter((i) => i.mediaType === streamFilter);
+  }, [items, activeSession, streamFilter]);
 
   const activeStageText = useMemo(() => {
     if (generatingMode === 'video') {
@@ -701,7 +780,7 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
       <main className="flex-1 overflow-y-auto px-4 py-6">
         <div className="max-w-3xl mx-auto space-y-5">
           {/* Compact Stream Filter when user has creations */}
-          {items.length > 0 && (
+          {visibleItems.length > 0 && (
             <div className="flex items-center justify-between gap-2 pb-1">
               <span className="text-xs font-medium text-[#6B6B6B] dark:text-neutral-400">
                 Recent Creations ({visibleItems.length})
@@ -747,25 +826,43 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
                 </p>
               </div>
               <div className="grid grid-cols-1 gap-2 max-w-xl mx-auto pt-1">
-                {EXAMPLE_PROMPTS.map((ex, i) => (
+                {getDynamicMediaSuggestions(
+                  sessions.map((s) => s.title).filter(Boolean),
+                  suggestionSeed
+                ).map((ex, i) => (
                   <button
-                    key={i}
+                    key={`${suggestionSeed}-${i}`}
                     type="button"
                     onClick={() => {
                       if (ex.mode === 'video' && videoEnabled) onModeChange('video');
                       if (ex.mode === 'image' && imageEnabled) onModeChange('image');
                       setPrompt(ex.text);
                     }}
-                    className="text-left px-3.5 py-2.5 rounded-xl bg-[#FAFAFA] dark:bg-[#212121] hover:bg-[#F3F3F3] dark:hover:bg-[#262626] border border-[#E5E5E5] dark:border-[#2e2e2e] text-xs text-[#262626] dark:text-neutral-300 transition flex items-center gap-2.5"
+                    className="text-left px-3.5 py-2.5 rounded-xl bg-[#FAFAFA] dark:bg-[#212121] hover:bg-[#F3F3F3] dark:hover:bg-[#262626] border border-[#E5E5E5] dark:border-[#2e2e2e] text-[13px] text-[#262626] dark:text-neutral-300 transition flex items-center justify-between gap-2.5"
                   >
-                    {ex.mode === 'video' ? (
-                      <Clapperboard className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                    ) : (
-                      <ImageIcon className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                    )}
-                    <span className="truncate">“{ex.text}”</span>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {ex.mode === 'video' ? (
+                        <Clapperboard className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                      ) : (
+                        <ImageIcon className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                      )}
+                      <span className="truncate">“{ex.text}”</span>
+                    </div>
+                    <span className="shrink-0 text-[10px] font-medium px-2 py-0.5 rounded-full bg-amber-500/12 text-amber-700 dark:text-amber-300">
+                      {ex.badge}
+                    </span>
                   </button>
                 ))}
+                <div className="flex justify-center pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setSuggestionSeed((s) => s + 1)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/5 transition"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>New ideas</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -908,6 +1005,12 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
                       />
                     )}
                   </div>
+                  <div className="px-4 py-2 border-t border-[#E5E5E5] dark:border-[#2e2e2e] bg-white dark:bg-[#212121] flex items-center justify-between text-[11px] text-[#6B6B6B] dark:text-neutral-400">
+                    <span>{item.mediaType === 'video' ? 'Video Generation' : 'Image Generation'}</span>
+                    <span className="font-mono tabular-nums">
+                      {Number(item.creditsUsed || 0).toLocaleString()} credits
+                    </span>
+                  </div>
                 </div>
               </div>
             </div>
@@ -921,22 +1024,60 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
                   {pendingPrompt}
                 </div>
               </div>
-              <div className="max-w-xl rounded-2xl border border-[#E5E5E5] dark:border-[#2e2e2e] bg-[#FAFAFA] dark:bg-[#212121] p-4 space-y-2.5">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Loader2 className="w-4 h-4 animate-spin text-amber-500 shrink-0" />
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-[#0D0D0D] dark:text-white truncate">
-                        {generatingMode === 'video' ? 'Generating AI Video' : 'Generating AI Image'}
-                      </p>
-                      <p className="text-[11px] text-[#6B6B6B] dark:text-neutral-400 truncate">
-                        {activeStageText}
-                      </p>
-                    </div>
+              <div className="max-w-xl rounded-2xl border border-[#E5E5E5] dark:border-[#2e2e2e] bg-white dark:bg-[#1e1e1e] overflow-hidden shadow-sm">
+                <div className="px-4 py-2.5 border-b border-[#E5E5E5] dark:border-[#2e2e2e] flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Sparkles className="w-4 h-4 text-amber-500 animate-pulse shrink-0" />
+                    <span className="text-xs font-semibold text-[#0D0D0D] dark:text-white truncate">
+                      {generatingMode === 'video' ? 'Creating AI Video' : 'Creating AI Image'}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 text-[10px] font-semibold">
+                      {generatingMode === 'video' ? videoRatio : imageRatio}
+                    </span>
                   </div>
                   <span className="text-[11px] font-mono tabular-nums text-amber-600 dark:text-amber-300 shrink-0">
                     {formatElapsedTimer(elapsedSeconds)}
                   </span>
+                </div>
+                <div className="p-3 bg-[#0B0F19]">
+                  <div
+                    className={`relative w-full overflow-hidden rounded-xl bg-[#0f1629] border border-white/10 ${
+                      (generatingMode === 'video' ? videoRatio : imageRatio) === '9:16'
+                        ? 'aspect-[9/16] max-h-[340px] mx-auto max-w-[210px]'
+                        : (generatingMode === 'video' ? videoRatio : imageRatio) === '3:4'
+                          ? 'aspect-[3/4] max-h-[320px] mx-auto max-w-[250px]'
+                          : (generatingMode === 'video' ? videoRatio : imageRatio) === '1:1'
+                            ? 'aspect-square max-h-[300px] mx-auto max-w-[300px]'
+                            : 'aspect-video'
+                    }`}
+                  >
+                    {/* ChatGPT / Gemini style glowing aurora color-cloud reveal */}
+                    <div
+                      className="absolute -inset-6 opacity-75 blur-2xl animate-pulse"
+                      style={{
+                        background:
+                          'radial-gradient(circle at 25% 30%, rgba(56,189,248,0.55), transparent 55%), radial-gradient(circle at 75% 35%, rgba(168,85,247,0.55), transparent 55%), radial-gradient(circle at 50% 78%, rgba(245,158,11,0.45), transparent 58%)',
+                      }}
+                    />
+                    <div
+                      className="absolute inset-0 opacity-45"
+                      style={{
+                        background:
+                          'linear-gradient(115deg, transparent 20%, rgba(255,255,255,0.18) 48%, transparent 76%)',
+                        backgroundSize: '200% 100%',
+                        animation: 'sostaShimmerSweep 2.2s ease-in-out infinite',
+                      }}
+                    />
+                    <style>{`@keyframes sostaShimmerSweep { 0% { background-position: 180% 0; } 100% { background-position: -80% 0; } }`}</style>
+                    <div className="relative z-10 h-full flex flex-col items-center justify-center p-4 text-center">
+                      <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-black/45 backdrop-blur-md border border-white/15 shadow-lg">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
+                        <span className="text-xs font-medium text-white/95">
+                          {activeStageText || (generatingMode === 'video' ? 'Rendering video frames...' : 'Painting image details...')}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -974,9 +1115,67 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
         </div>
       </main>
 
-      {/* Bottom Unified Composer Dock (AI Motion Studio Aesthetic — Image + Video in One Bar) */}
+      {/* Bottom Unified Composer Dock */}
       <footer className="shrink-0 px-4 pb-4 pt-2 bg-white dark:bg-[#171717]">
         <div className="max-w-3xl mx-auto rounded-2xl bg-[#FAFAFA] dark:bg-[#212121] border border-[#E5E5E5] dark:border-[#2e2e2e] focus-within:border-amber-500/60 p-3 space-y-2.5 shadow-sm transition">
+          {/* Top Mode Tabs + Live Settings Hint */}
+          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#E5E5E5] dark:border-[#2e2e2e]">
+            {imageEnabled && videoEnabled ? (
+              <div
+                role="tablist"
+                aria-label="Creation type"
+                className="inline-flex items-center gap-1"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveMode === 'image'}
+                  data-testid="media-mode-image"
+                  onClick={() => {
+                    onModeChange('image');
+                    setModelMenuOpen(false);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap transition ${
+                    effectiveMode === 'image'
+                      ? 'bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] shadow-sm'
+                      : 'text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/5'
+                  }`}
+                >
+                  <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                  <span>Image</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveMode === 'video'}
+                  data-testid="media-mode-video"
+                  onClick={() => {
+                    onModeChange('video');
+                    setModelMenuOpen(false);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap transition ${
+                    effectiveMode === 'video'
+                      ? 'bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] shadow-sm'
+                      : 'text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/5'
+                  }`}
+                >
+                  <Clapperboard className="w-3.5 h-3.5 shrink-0" />
+                  <span>Video</span>
+                </button>
+              </div>
+            ) : (
+              <span className="text-xs font-semibold text-[#0D0D0D] dark:text-neutral-200 px-1">
+                {effectiveMode === 'video' ? 'AI Video' : 'AI Image'}
+              </span>
+            )}
+
+            <span className="hidden sm:inline text-[11px] text-[#6B6B6B] dark:text-neutral-400 truncate">
+              {activeModel ? stripProviderTag(activeModel.displayName) : 'Auto'} ·{' '}
+              {effectiveMode === 'video' ? videoRatio : imageRatio} ·{' '}
+              {effectiveMode === 'video' ? videoCameraPreset : imageStylePreset}
+            </span>
+          </div>
+
           {/* Attached Reference / Start Frame Preview Chip */}
           {attachedImage && (
             <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs">
@@ -1028,61 +1227,15 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
           />
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[#E5E5E5] dark:border-[#2e2e2e]">
-            {/* Left Controls: Image/Video Switch + Model Picker + Aspect Ratio + Attach */}
+            {/* Left Controls: Compact Dropdown Pills + Reference */}
             <div className="flex flex-wrap items-center gap-1.5 relative" ref={modelPickerRef}>
-              {/* Unified Image / Video Mode Toggle */}
-              {imageEnabled && videoEnabled && (
-                <div
-                  role="tablist"
-                  aria-label="Creation type"
-                  className="inline-flex items-center rounded-lg bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] p-0.5"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={effectiveMode === 'image'}
-                    data-testid="media-mode-image"
-                    onClick={() => {
-                      onModeChange('image');
-                      setModelMenuOpen(false);
-                    }}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition ${
-                      effectiveMode === 'image'
-                        ? 'bg-amber-500 text-neutral-950 font-semibold'
-                        : 'text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200'
-                    }`}
-                  >
-                    <ImageIcon className="w-3 h-3 shrink-0" />
-                    <span>Image</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={effectiveMode === 'video'}
-                    data-testid="media-mode-video"
-                    onClick={() => {
-                      onModeChange('video');
-                      setModelMenuOpen(false);
-                    }}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition ${
-                      effectiveMode === 'video'
-                        ? 'bg-amber-500 text-neutral-950 font-semibold'
-                        : 'text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200'
-                    }`}
-                  >
-                    <Clapperboard className="w-3 h-3 shrink-0" />
-                    <span>Video</span>
-                  </button>
-                </div>
-              )}
-
               {/* Compact Model Selector */}
               <button
                 type="button"
                 data-testid="media-model-picker-btn"
                 onClick={() => setModelMenuOpen((o) => !o)}
                 aria-expanded={modelMenuOpen}
-                className="inline-flex items-center gap-1.5 max-w-[190px] rounded-lg bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] px-2.5 py-1.5 text-[11px] font-medium text-[#0D0D0D] dark:text-neutral-200 hover:border-amber-500/50 transition"
+                className="inline-flex items-center gap-1.5 max-w-[175px] rounded-lg bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] px-2.5 py-1.5 text-[11px] font-medium text-[#0D0D0D] dark:text-neutral-200 hover:border-amber-500/50 transition"
                 title="Select AI Model"
               >
                 <Cpu className="w-3.5 h-3.5 text-amber-500 shrink-0" />
@@ -1138,133 +1291,117 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
                 </div>
               )}
 
-              {/* Aspect Ratio Selector */}
-              <div className="inline-flex items-center rounded-lg bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] p-0.5">
-                {(effectiveMode === 'video' ? VIDEO_RATIOS : IMAGE_RATIOS).map((r) => {
-                  const active = effectiveMode === 'video' ? videoRatio === r : imageRatio === r;
-                  return (
-                    <button
-                      key={r}
-                      type="button"
-                      onClick={() => {
-                        if (effectiveMode === 'video') {
-                          setVideoRatio(r as '16:9' | '9:16');
-                        } else {
-                          setImageRatio(r as ImageAspectRatio);
-                        }
-                      }}
-                      className={`px-2 py-1 rounded-md text-[11px] font-medium transition ${
-                        active
-                          ? 'bg-amber-500 text-neutral-950 font-semibold'
-                          : 'text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200'
-                      }`}
-                    >
-                      {r}
-                    </button>
-                  );
-                })}
-              </div>
+              {/* Compact Aspect Ratio Dropdown */}
+              <CompactSelectPill
+                value={effectiveMode === 'video' ? videoRatio : imageRatio}
+                options={(effectiveMode === 'video' ? VIDEO_RATIOS : IMAGE_RATIOS).map((r) => ({
+                  value: r,
+                  label: r,
+                  hint:
+                    r === '16:9'
+                      ? 'Widescreen / YouTube'
+                      : r === '9:16'
+                        ? 'Reels / Shorts / TikTok'
+                        : r === '1:1'
+                          ? 'Square Post'
+                          : 'Portrait / 3:4',
+                }))}
+                onChange={(val) => {
+                  if (effectiveMode === 'video') {
+                    setVideoRatio(val as '16:9' | '9:16');
+                  } else {
+                    setImageRatio(val as ImageAspectRatio);
+                  }
+                }}
+                ariaLabel="Aspect Ratio"
+                title="Choose Aspect Ratio"
+                menuWidthClass="w-48"
+              />
 
-              {/* Video Duration (Video Mode) or Resolution (Image Mode when supported) */}
+              {/* Compact Style / Camera Dropdown */}
+              {effectiveMode === 'image' ? (
+                <CompactSelectPill
+                  value={imageStylePreset}
+                  prefix="Style"
+                  icon={<Palette className="w-3.5 h-3.5 text-amber-500" />}
+                  options={[
+                    { value: 'Auto', label: 'Auto', hint: 'Best match for your prompt' },
+                    { value: 'Photorealistic', label: 'Photorealistic', hint: 'DSLR photo look' },
+                    { value: '3D Pixar', label: '3D Pixar', hint: 'Stylized 3D character render' },
+                    { value: 'Anime', label: 'Anime', hint: 'Crisp anime illustration' },
+                    { value: 'Product Ad', label: 'Product Ad', hint: 'Clean commercial studio' },
+                  ]}
+                  onChange={setImageStylePreset}
+                  ariaLabel="Image Style"
+                  title="Choose Visual Style"
+                  menuWidthClass="w-52"
+                />
+              ) : (
+                <CompactSelectPill
+                  value={videoCameraPreset}
+                  prefix="Camera"
+                  icon={<Film className="w-3.5 h-3.5 text-amber-500" />}
+                  options={[
+                    { value: 'Auto', label: 'Auto', hint: 'Natural AI camera motion' },
+                    { value: 'Zoom In', label: 'Zoom In', hint: 'Smooth dramatic push-in' },
+                    { value: 'Orbit', label: 'Orbit', hint: '360° cinematic arc' },
+                    { value: 'Drone Pan', label: 'Drone Pan', hint: 'Wide aerial sweep' },
+                    { value: 'Slow-Mo', label: 'Slow-Mo', hint: 'Silky slow-motion capture' },
+                  ]}
+                  onChange={(cam) => {
+                    setVideoCameraPreset(cam);
+                    if (cam !== 'Auto' && !prompt.toLowerCase().includes(cam.toLowerCase())) {
+                      setPrompt((p) => (p.trim() ? `${p.trim()}, ${cam} camera` : `${cam} camera shot`));
+                    }
+                  }}
+                  ariaLabel="Camera Motion"
+                  title="Choose Camera Movement"
+                  menuWidthClass="w-52"
+                />
+              )}
+
+              {/* Video Duration or Image Resolution */}
               {effectiveMode === 'video' ? (
-                <div className="inline-flex items-center rounded-lg bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] p-0.5">
-                  {VIDEO_DURATIONS.map((d) => (
-                    <button
-                      key={d}
-                      type="button"
-                      onClick={() => setVideoDuration(d)}
-                      className={`px-2 py-1 rounded-md text-[11px] font-medium font-mono transition ${
-                        videoDuration === d
-                          ? 'bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] font-semibold'
-                          : 'text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200'
-                      }`}
-                    >
-                      {d}
-                    </button>
-                  ))}
-                </div>
+                <CompactSelectPill
+                  value={videoDuration}
+                  options={VIDEO_DURATIONS.map((d) => ({ value: d, label: d }))}
+                  onChange={setVideoDuration}
+                  ariaLabel="Video Duration"
+                  title="Video Duration"
+                  menuWidthClass="w-28"
+                />
               ) : (
                 imageCaps.supportsImageSize && (
-                  <div className="inline-flex items-center rounded-lg bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] p-0.5">
-                    {(['1K', '2K', '4K'] as const).map((sz) => (
-                      <button
-                        key={sz}
-                        type="button"
-                        onClick={() => setImageSize(sz)}
-                        className={`px-2 py-1 rounded-md text-[11px] font-medium font-mono transition ${
-                          imageSize === sz
-                            ? 'bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] font-semibold'
-                            : 'text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200'
-                        }`}
-                      >
-                        {sz}
-                      </button>
-                    ))}
-                  </div>
+                  <CompactSelectPill
+                    value={imageSize}
+                    options={(['1K', '2K', '4K'] as const).map((sz) => ({
+                      value: sz,
+                      label: sz,
+                    }))}
+                    onChange={setImageSize}
+                    ariaLabel="Image Resolution"
+                    title="Image Resolution"
+                    menuWidthClass="w-28"
+                  />
                 )
               )}
 
-                {/* Compact Style / Camera / Batch Selector */}
-                <div className="inline-flex items-center rounded-lg bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] p-0.5">
-                  {effectiveMode === 'image'
-                    ? (['Auto', 'Photorealistic', '3D Pixar', 'Anime', 'Product Ad'] as const).map(
-                        (st) => (
-                          <button
-                            key={st}
-                            type="button"
-                            onClick={() => setImageStylePreset(st)}
-                            className={`px-2 py-1 rounded-md text-[10px] font-medium transition ${
-                              imageStylePreset === st
-                                ? 'bg-amber-500 text-neutral-950 font-semibold'
-                                : 'text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200'
-                            }`}
-                          >
-                            {st}
-                          </button>
-                        )
-                      )
-                    : (['Auto', 'Zoom In', 'Orbit', 'Drone Pan', 'Slow-Mo'] as const).map(
-                        (cam) => (
-                          <button
-                            key={cam}
-                            type="button"
-                            onClick={() => {
-                              setVideoCameraPreset(cam);
-                              if (cam !== 'Auto' && !prompt.toLowerCase().includes(cam.toLowerCase())) {
-                                setPrompt((p) => (p.trim() ? `${p.trim()}, ${cam} camera` : `${cam} camera shot`));
-                              }
-                            }}
-                            className={`px-2 py-1 rounded-md text-[10px] font-medium transition ${
-                              videoCameraPreset === cam
-                                ? 'bg-amber-500 text-neutral-950 font-semibold'
-                                : 'text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200'
-                            }`}
-                          >
-                            {cam}
-                          </button>
-                        )
-                      )}
-                </div>
-
-                {effectiveMode === 'image' && !attachedImage && (
-                  <div className="inline-flex items-center rounded-lg bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] p-0.5">
-                    {([1, 2, 4] as const).map((cnt) => (
-                      <button
-                        key={cnt}
-                        type="button"
-                        onClick={() => setBatchCount(cnt)}
-                        className={`px-2 py-1 rounded-md text-[10px] font-mono font-medium transition ${
-                          batchCount === cnt
-                            ? 'bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] font-semibold'
-                            : 'text-[#6B6B6B] dark:text-neutral-400'
-                        }`}
-                        title={`Generate ${cnt} variation(s)`}
-                      >
-                        {cnt}x
-                      </button>
-                    ))}
-                  </div>
-                )}
+              {/* Image Batch Count */}
+              {effectiveMode === 'image' && !attachedImage && (
+                <CompactSelectPill
+                  value={batchCount}
+                  icon={<Layers className="w-3 h-3 text-amber-500" />}
+                  options={([1, 2, 4] as const).map((cnt) => ({
+                    value: cnt,
+                    label: `${cnt}x`,
+                    hint: cnt === 1 ? 'Single image' : `${cnt} variations`,
+                  }))}
+                  onChange={setBatchCount}
+                  ariaLabel="Image Count"
+                  title="Number of variations"
+                  menuWidthClass="w-36"
+                />
+              )}
 
               {/* Attach Reference / Start Frame Image */}
               <button

@@ -62,16 +62,28 @@ export function scheduleMotionSfxCue(
   }
 
   if (cue === 'impact') {
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(135, t);
-    osc.frequency.exponentialRampToValueAtTime(36, t + 0.32);
-    gain.gain.setValueAtTime(volume * 0.9, t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
-    osc.connect(gain).connect(destination);
-    osc.start(t);
-    osc.stop(t + 0.35);
+    // Sub-bass punch + crisp transient click
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(125, t);
+    sub.frequency.exponentialRampToValueAtTime(34, t + 0.34);
+    subGain.gain.setValueAtTime(volume * 0.95, t);
+    subGain.gain.exponentialRampToValueAtTime(0.001, t + 0.36);
+    sub.connect(subGain).connect(destination);
+    sub.start(t);
+    sub.stop(t + 0.38);
+
+    const punch = ctx.createOscillator();
+    const punchGain = ctx.createGain();
+    punch.type = 'triangle';
+    punch.frequency.setValueAtTime(240, t);
+    punch.frequency.exponentialRampToValueAtTime(65, t + 0.08);
+    punchGain.gain.setValueAtTime(volume * 0.5, t);
+    punchGain.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+    punch.connect(punchGain).connect(destination);
+    punch.start(t);
+    punch.stop(t + 0.1);
     return;
   }
 
@@ -123,12 +135,37 @@ export function scheduleMotionSfxCue(
   osc.stop(t + 0.04);
 }
 
-const MOOD_CHORDS: Record<ClaudeMotionBgmMood, number[]> = {
-  'upbeat-cartoon': [261.63, 329.63, 392.0, 523.25],
-  'emotional-story': [220.0, 261.63, 329.63, 440.0],
-  'village-folk': [246.94, 293.66, 369.99, 493.88],
-  'tech-pulse': [196.0, 246.94, 293.66, 392.0],
-  'cinematic-epic': [146.83, 220.0, 293.66, 349.23],
+const MOOD_PROGRESSION: Record<ClaudeMotionBgmMood, number[][]> = {
+  'upbeat-cartoon': [
+    [261.63, 329.63, 392.0],
+    [293.66, 369.99, 440.0],
+    [329.63, 415.3, 493.88],
+    [261.63, 329.63, 392.0],
+  ],
+  'emotional-story': [
+    [220.0, 261.63, 329.63],
+    [174.61, 220.0, 261.63],
+    [196.0, 246.94, 293.66],
+    [220.0, 261.63, 329.63],
+  ],
+  'village-folk': [
+    [246.94, 293.66, 369.99],
+    [220.0, 277.18, 329.63],
+    [196.0, 246.94, 293.66],
+    [246.94, 293.66, 369.99],
+  ],
+  'tech-pulse': [
+    [196.0, 246.94, 293.66],
+    [220.0, 261.63, 329.63],
+    [174.61, 220.0, 261.63],
+    [196.0, 246.94, 293.66],
+  ],
+  'cinematic-epic': [
+    [146.83, 220.0, 293.66],
+    [130.81, 196.0, 261.63],
+    [116.54, 174.61, 233.08],
+    [146.83, 220.0, 293.66],
+  ],
 };
 
 function scheduleAmbientBgm(
@@ -137,21 +174,44 @@ function scheduleAmbientBgm(
   mood: ClaudeMotionBgmMood,
   durationSec: number
 ): void {
-  const notes = MOOD_CHORDS[mood] || MOOD_CHORDS['tech-pulse'];
-  const stepDur = 2.0;
-  for (let t = 0; t < durationSec; t += stepDur) {
-    const freq = notes[Math.floor(t / stepDur) % notes.length];
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = mood === 'tech-pulse' ? 'triangle' : 'sine';
-    osc.frequency.setValueAtTime(freq, t);
-    const end = Math.min(durationSec, t + stepDur + 0.25);
-    gain.gain.setValueAtTime(0.001, t);
-    gain.gain.linearRampToValueAtTime(0.08, t + 0.25);
-    gain.gain.exponentialRampToValueAtTime(0.001, end);
-    osc.connect(gain).connect(destination);
-    osc.start(t);
-    osc.stop(end);
+  const chords = MOOD_PROGRESSION[mood] || MOOD_PROGRESSION['tech-pulse'];
+  const masterFilter = ctx.createBiquadFilter();
+  masterFilter.type = 'lowpass';
+  masterFilter.frequency.value = mood === 'tech-pulse' ? 1100 : 880;
+  masterFilter.connect(destination);
+
+  const chordDur = 2.4;
+  for (let t = 0; t < durationSec; t += chordDur) {
+    const chord = chords[Math.floor(t / chordDur) % chords.length];
+    const end = Math.min(durationSec, t + chordDur + 0.35);
+
+    // Warm 3-note pad chord
+    chord.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = idx === 0 && mood === 'cinematic-epic' ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(idx === 0 ? 0.045 : 0.028, t + 0.38);
+      gain.gain.exponentialRampToValueAtTime(0.001, end);
+      osc.connect(gain).connect(masterFilter);
+      osc.start(t);
+      osc.stop(end);
+    });
+
+    // Subtle rhythmic sub-pulse every 0.6s for energy
+    for (let pt = t; pt < Math.min(durationSec, t + chordDur); pt += 0.6) {
+      const sub = ctx.createOscillator();
+      const subGain = ctx.createGain();
+      sub.type = 'sine';
+      sub.frequency.setValueAtTime(chord[0] * 0.5, pt);
+      subGain.gain.setValueAtTime(0.001, pt);
+      subGain.gain.linearRampToValueAtTime(mood === 'emotional-story' ? 0.02 : 0.042, pt + 0.03);
+      subGain.gain.exponentialRampToValueAtTime(0.001, Math.min(durationSec, pt + 0.42));
+      sub.connect(subGain).connect(masterFilter);
+      sub.start(pt);
+      sub.stop(Math.min(durationSec, pt + 0.45));
+    }
   }
 }
 

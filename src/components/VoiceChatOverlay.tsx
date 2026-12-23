@@ -1058,9 +1058,22 @@ export function VoiceChatOverlay({
             </div>
           </div>
 
-          {/* Center: ChatGPT-style Fluid Glowing Voice Orb */}
-          <div className="flex-1 flex flex-col items-center justify-center px-6 text-center">
+          {/* Center: Fluid Glowing Voice Orb with Concentric Pulse Rings */}
+          <div className="relative flex-1 flex flex-col items-center justify-center px-6 text-center overflow-hidden">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[380px] h-[380px] rounded-full bg-gradient-to-tr from-sky-400/12 via-emerald-400/10 to-blue-500/12 blur-3xl"
+            />
             <div className="relative flex items-center justify-center w-72 h-72 sm:w-80 sm:h-80">
+              <span
+                aria-hidden="true"
+                className="absolute w-64 h-64 sm:w-72 sm:h-72 rounded-full border border-sky-400/20 dark:border-sky-400/15 pointer-events-none"
+              />
+              <span
+                aria-hidden="true"
+                className="absolute w-72 h-72 sm:w-80 sm:h-80 rounded-full border border-emerald-400/15 dark:border-emerald-400/10 pointer-events-none"
+              />
+
               {(phase === 'listening' || phase === 'speaking') && (
                 <span
                   className="absolute rounded-full pointer-events-none transition-transform duration-150"
@@ -1070,15 +1083,15 @@ export function VoiceChatOverlay({
                     transform: `scale(${1 + audioLevel * 0.24})`,
                     background:
                       phase === 'speaking'
-                        ? 'radial-gradient(circle, rgba(37,99,235,0.24) 0%, rgba(56,189,248,0.08) 55%, transparent 74%)'
-                        : 'radial-gradient(circle, rgba(96,165,250,0.24) 0%, rgba(14,165,233,0.06) 55%, transparent 74%)',
+                        ? 'radial-gradient(circle, rgba(16,185,129,0.22) 0%, rgba(56,189,248,0.10) 55%, transparent 74%)'
+                        : 'radial-gradient(circle, rgba(56,189,248,0.24) 0%, rgba(16,185,129,0.08) 55%, transparent 74%)',
                   }}
                 />
               )}
 
               {(phase === 'thinking' || phase === 'transcribing') && (
                 <span
-                  className="absolute w-64 h-64 rounded-full border-2 border-transparent border-t-[#2563EB] border-r-[#60A5FA]/70 animate-spin pointer-events-none"
+                  className="absolute w-64 h-64 rounded-full border-2 border-transparent border-t-[#10B981] border-r-[#38BDF8]/70 animate-spin pointer-events-none"
                   style={{ animationDuration: '1.3s' }}
                 />
               )}
@@ -1101,11 +1114,11 @@ export function VoiceChatOverlay({
                   background:
                     phase === 'muted'
                       ? 'radial-gradient(circle at 35% 30%, #F1F5F9 0%, #CBD5E1 48%, #94A3B8 100%)'
-                      : 'radial-gradient(circle at 32% 28%, #FFFFFF 0%, #E0F2FE 26%, #7DD3FC 55%, #3B82F6 82%, #1D4ED8 100%)',
+                      : 'radial-gradient(circle at 30% 26%, #FFFFFF 0%, #E0F2FE 24%, #67E8F9 52%, #3B82F6 78%, #10B981 100%)',
                   boxShadow:
                     phase === 'muted'
                       ? '0 24px 60px rgba(100,116,139,0.22), inset 0 -16px 32px rgba(15,23,42,0.12)'
-                      : '0 28px 72px rgba(37,99,235,0.34), inset 0 14px 28px rgba(255,255,255,0.65), inset 0 -18px 36px rgba(29,78,216,0.35)',
+                      : '0 28px 72px rgba(14,165,233,0.30), inset 0 14px 28px rgba(255,255,255,0.7), inset 0 -18px 36px rgba(16,185,129,0.28)',
                 }}
               >
                 <span
@@ -1120,60 +1133,64 @@ export function VoiceChatOverlay({
               </button>
             </div>
 
-            <p className="mt-4 text-sm font-medium tracking-wide text-[#5C5C5C] dark:text-[#A1A1AA]">
+            <p className="relative mt-4 text-sm font-medium tracking-wide text-[#5C5C5C] dark:text-[#A1A1AA]">
               {phaseLabel}
             </p>
 
             {showCaptions && activeCaptionText && (
-              <p className="mt-3 max-w-lg text-[15px] leading-relaxed text-[#1F1F1F] dark:text-[#E5E5E5] line-clamp-3">
-                {activeCaptionText}
-              </p>
+              <div className="relative mt-3 max-w-lg rounded-2xl bg-white/85 dark:bg-[#19191D]/85 border border-[#E5E5E5] dark:border-[#2C2C32] shadow-sm px-4 py-2.5 backdrop-blur-md">
+                <p className="text-[14.5px] leading-relaxed text-[#1F1F1F] dark:text-[#E5E5E5] line-clamp-3">
+                  {activeCaptionText}
+                </p>
+              </div>
             )}
 
             {statusNotice && (
-              <p className="mt-3 max-w-md text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/25 rounded-full px-4 py-1.5">
+              <p className="relative mt-3 max-w-md text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/25 rounded-full px-4 py-1.5">
                 {statusNotice}
               </p>
             )}
           </div>
 
-          {/* ChatGPT-style Bottom Voice Controls Dock */}
-          <div className="w-full pb-[max(2.5rem,env(safe-area-inset-bottom))] pt-4 flex items-center justify-center gap-6">
-            <button
-              type="button"
-              onClick={handleToggleMic}
-              aria-label={micMuted ? 'Unmute microphone' : 'Mute microphone'}
-              title={micMuted ? 'Unmute microphone' : 'Mute microphone'}
-              className={`w-14 h-14 rounded-full inline-flex items-center justify-center transition-all shadow-sm active:scale-95 ${
-                micMuted
-                  ? 'bg-red-500/15 text-red-600 dark:text-red-400 hover:bg-red-500/25'
-                  : 'bg-[#F0F0F2] dark:bg-[#222226] text-[#0D0D0D] dark:text-white hover:bg-[#E4E4E7] dark:hover:bg-[#2E2E34]'
-              }`}
-            >
-              {micMuted ? <MicOff className="w-6 h-6" /> : <Mic className="w-6 h-6" />}
-            </button>
-
-            {phase === 'listening' && hasSpeechActivity && (
+          {/* Floating Bottom Voice Controls Dock */}
+          <div className="w-full pb-[max(2.25rem,env(safe-area-inset-bottom))] pt-3 flex items-center justify-center">
+            <div className="inline-flex items-center gap-3 rounded-full bg-[#FAFAFA]/90 dark:bg-[#18181B]/90 border border-[#E5E5E5] dark:border-[#2A2A30] shadow-lg px-3 py-2 backdrop-blur-md">
               <button
                 type="button"
-                onClick={() => void commitRecordedTurn()}
-                aria-label="Send spoken message"
-                title="Send now"
-                className="w-14 h-14 rounded-full inline-flex items-center justify-center bg-[#2563EB] hover:bg-[#1D4ED8] active:scale-95 text-white transition-all shadow-md"
+                onClick={handleToggleMic}
+                aria-label={micMuted ? 'Unmute microphone' : 'Mute microphone'}
+                title={micMuted ? 'Unmute microphone' : 'Mute microphone'}
+                className={`w-12 h-12 rounded-full inline-flex items-center justify-center transition-all active:scale-95 ${
+                  micMuted
+                    ? 'bg-red-500/15 text-red-600 dark:text-red-400 hover:bg-red-500/25'
+                    : 'bg-[#F0F0F2] dark:bg-[#242429] text-[#0D0D0D] dark:text-white hover:bg-[#E4E4E7] dark:hover:bg-[#2E2E34]'
+                }`}
               >
-                <Send className="w-5 h-5" />
+                {micMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={handleEndVoice}
-              aria-label="End voice chat"
-              title="End voice chat"
-              className="w-14 h-14 rounded-full inline-flex items-center justify-center bg-[#EF4444] hover:bg-[#DC2626] active:scale-95 text-white transition-all duration-150 shadow-md"
-            >
-              <X className="w-6 h-6 stroke-[2.2]" />
-            </button>
+              {phase === 'listening' && hasSpeechActivity && (
+                <button
+                  type="button"
+                  onClick={() => void commitRecordedTurn()}
+                  aria-label="Send spoken message"
+                  title="Send now"
+                  className="w-12 h-12 rounded-full inline-flex items-center justify-center bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white transition-all shadow-md"
+                >
+                  <Send className="w-5 h-5" />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleEndVoice}
+                aria-label="End voice chat"
+                title="End voice chat"
+                className="w-12 h-12 rounded-full inline-flex items-center justify-center bg-[#EF4444] hover:bg-[#DC2626] active:scale-95 text-white transition-all duration-150 shadow-md"
+              >
+                <X className="w-5 h-5 stroke-[2.2]" />
+              </button>
+            </div>
           </div>
         </motion.div>
       )}

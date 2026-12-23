@@ -1318,7 +1318,9 @@ export function getVoiceProviderReadiness(): {
 } {
   return {
     cartesia: isProviderEnvConfigured('CARTESIA_API_KEY'),
-    elevenlabs: isProviderEnvConfigured('ELEVENLABS_API_KEY'),
+    elevenlabs:
+      isProviderEnvConfigured('ELEVENLABS_API_KEY') ||
+      isProviderEnvConfigured('OPENROUTER_API_KEY'),
     gemini: isProviderEnvConfigured('GEMINI_API_KEY'),
     openai: isProviderEnvConfigured('OPENAI_API_KEY'),
   };
@@ -1439,29 +1441,82 @@ async function synthesizeClipWithElevenLabsTts(params: {
   signal?: AbortSignal;
 }): Promise<{ audioDataUrl: string; audioDurationSec: number }> {
   const apiKey = resolveProviderApiKey('ELEVENLABS_API_KEY');
-  if (!apiKey) throw new Error('ELEVENLABS_API_KEY not configured');
+  const openRouterKey = resolveProviderApiKey('OPENROUTER_API_KEY');
   const voiceId =
     resolveProviderApiKey('ELEVENLABS_VOICE_ID') ||
     (process.env.ELEVENLABS_VOICE_ID || '').trim() ||
     mapMotionVoiceToElevenLabsId(params.voiceName);
-  const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`, {
-    method: 'POST',
-    headers: {
-      'xi-api-key': apiKey,
-      'Content-Type': 'application/json',
-      Accept: 'audio/mpeg',
-    },
-    body: JSON.stringify({
-      text: params.text,
-      model_id: 'eleven_multilingual_v2',
-    }),
-    signal: params.signal,
-  });
-  if (!res.ok) {
+
+  if (!apiKey && openRouterKey) {
+    const orModels = ['elevenlabs/eleven-v4-turbo', 'elevenlabs/eleven-v3'];
+    let orRes: Response | null = null;
+    for (const orModel of orModels) {
+      orRes = await fetch('https://openrouter.ai/api/v1/audio/speech', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${openRouterKey}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': process.env.APP_URL || 'http://localhost:3000',
+          'X-Title': 'SostaAI',
+        },
+        body: JSON.stringify({
+          model: orModel,
+          input: params.text,
+          voice: voiceId,
+        }),
+        signal: params.signal,
+      });
+      if (orRes.ok) break;
+    }
+    if (!orRes || !orRes.ok) {
+      throw new Error(`OpenRouter ElevenLabs TTS status ${orRes?.status ?? 'error'}`);
+    }
+    const contentType = (orRes.headers.get('content-type') || '').toLowerCase();
+    const arr = Buffer.from(await orRes.arrayBuffer());
+    if (contentType.includes('mpeg') || contentType.includes('mp3')) {
+      const words = params.text.split(/\s+/).filter(Boolean).length;
+      const estDuration = Math.max(1.8, Number((words / 2.4).toFixed(2)));
+      return {
+        audioDataUrl: `data:audio/mpeg;base64,${arr.toString('base64')}`,
+        audioDurationSec: estDuration,
+      };
+    }
+    const { wavBase64, durationSec } = ensureWavBufferAndDuration(arr.toString('base64'));
+    return {
+      audioDataUrl: `data:audio/wav;base64,${wavBase64}`,
+      audioDurationSec: durationSec,
+    };
+  }
+
+  if (!apiKey) throw new Error('ELEVENLABS_API_KEY not configured');
+  const hasBangla = /[\u0980-\u09FF]/.test(params.text);
+  const candidateModels = hasBangla
+    ? ['eleven_v3', 'eleven_multilingual_v2']
+    : ['eleven_multilingual_v2', 'eleven_v3'];
+
+  let res: Response | null = null;
+  for (const modelId of candidateModels) {
+    res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`, {
+      method: 'POST',
+      headers: {
+        'xi-api-key': apiKey,
+        'Content-Type': 'application/json',
+        Accept: 'audio/mpeg',
+      },
+      body: JSON.stringify({
+        text: params.text,
+        model_id: modelId,
+      }),
+      signal: params.signal,
+    });
+    if (res.ok) break;
     if (res.status === 401 || res.status === 402 || res.status === 403) {
       markTtsKeyRejected('elevenlabs', apiKey);
+      throw new Error(`ElevenLabs TTS status ${res.status}`);
     }
-    throw new Error(`ElevenLabs TTS status ${res.status}`);
+  }
+  if (!res || !res.ok) {
+    throw new Error(`ElevenLabs TTS status ${res?.status ?? 'error'}`);
   }
   const arr = Buffer.from(await res.arrayBuffer());
   const words = params.text.split(/\s+/).filter(Boolean).length;
@@ -2004,7 +2059,11 @@ export async function synthesizeMotionTtsClip(params: {
 
     if (provider === 'elevenlabs') {
       const elevenLabsKey = resolveProviderApiKey('ELEVENLABS_API_KEY');
-      if (elevenLabsKey && !isTtsKeyRejected('elevenlabs', elevenLabsKey)) {
+      const canUseElevenViaOr = !elevenLabsKey && isProviderEnvConfigured('OPENROUTER_API_KEY');
+      if (
+        (elevenLabsKey && !isTtsKeyRejected('elevenlabs', elevenLabsKey)) ||
+        canUseElevenViaOr
+      ) {
         try {
           const eleven = await synthesizeClipWithElevenLabsTts({
             text: clean,

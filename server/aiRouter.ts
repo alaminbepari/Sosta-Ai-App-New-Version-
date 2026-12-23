@@ -818,7 +818,7 @@ export function normalizeDirectGeminiTextModel(modelKey: string): string {
 }
 
 const REASONING_MODEL_KEY_REGEX =
-  /(nemotron|thinking|reason|qwq|qwen3|deepseek-r1|deepseek\/r1|\bo1\b|\bo3\b|\bo4\b|gpt-5|gpt-6|gemini-2\.5|gemini-3|gemini-4|claude-(3\.7|4|5)|grok-4|glm-4\.5|glm-5|minimax-m)/i;
+  /(nemotron|thinking|reason|qwq|qwen3|deepseek-r1|deepseek\/r1|\bo1\b|\bo3\b|\bo4\b|gpt-5|gpt-6|gemini-2\.5|gemini-3|gemini-4|claude-(?:(?:haiku|sonnet|opus|fable|mythos)-)?(3\.7|4|5)|grok-4|glm-4\.5|glm-5|minimax-m)/i;
 
 export function isReasoningCapableModelKey(modelKey: string): boolean {
   return REASONING_MODEL_KEY_REGEX.test((modelKey || '').trim());
@@ -2071,6 +2071,14 @@ async function streamOpenAICompatible(
     ) {
       reasoningOpt = { ...reasoningOpt, effort: 'high' };
       response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
+    } else if (
+      reasoningOpt &&
+      'enabled' in reasoningOpt &&
+      reasoningOpt.enabled === false &&
+      /mandatory|cannot be disabled/i.test(errText)
+    ) {
+      reasoningOpt = { effort: 'low', exclude: true };
+      response = await sendCompletionRequest(currentMaxTokens, reasoningOpt);
     } else if (reasoningOpt && /reasoning/i.test(errText)) {
       reasoningOpt = false;
       response = await sendCompletionRequest(currentMaxTokens, false);
@@ -2920,6 +2928,66 @@ export async function routeImageGeneration(params: {
       },
     };
 
+    const invokeImagesEndpoint = async () => {
+      const imgRes = await fetch(`${baseUrl}/images/generations`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+          'HTTP-Referer': process.env.APP_URL || 'http://localhost:3000',
+          'X-Title': 'SostaAI',
+        },
+        body: JSON.stringify({
+          model: params.modelKey,
+          prompt: params.prompt,
+          aspect_ratio: normalized.aspectRatio,
+        }),
+      });
+      if (!imgRes.ok) {
+        const txt = await imgRes.text().catch(() => '');
+        throw new Error(parseFriendlyProviderError(txt || `OpenRouter Image error (${imgRes.status})`, 'image'));
+      }
+      const imgJson = (await imgRes.json()) as {
+        data?: Array<{ b64_json?: string; url?: string; revised_prompt?: string }>;
+        usage?: { cost?: number };
+      };
+      const first = imgJson.data?.[0];
+      let imageDataUrl = '';
+      if (first?.b64_json) {
+        const b64 = first.b64_json.trim();
+        const mime = b64.startsWith('UklGR')
+          ? 'image/webp'
+          : b64.startsWith('/9j/')
+          ? 'image/jpeg'
+          : 'image/png';
+        imageDataUrl = `data:${mime};base64,${b64}`;
+      } else if (first?.url) {
+        imageDataUrl = first.url;
+      }
+      if (!imageDataUrl) {
+        throw new Error(
+          'OpenRouter model did not return image bytes. Verify that your OpenRouter account has credit balance and the selected model supports image output.'
+        );
+      }
+      const rawCost = imgJson?.usage?.cost;
+      const providerCostUsd =
+        typeof rawCost === 'number' && Number.isFinite(rawCost) && rawCost > 0 ? rawCost : undefined;
+      return {
+        imageDataUrl,
+        revisedPrompt: first?.revised_prompt,
+        providerCostUsd,
+      };
+    };
+
+    if (
+      /^(meta\/muse-image|recraft\/|black-forest-labs\/|bytedance-seed\/|sourceful\/|krea\/|microsoft\/mai-image|tencent\/|qwen\/qwen-image|openai\/gpt-image-2|x-ai\/grok-imagine)/i.test(
+        params.modelKey
+      ) &&
+      !params.referenceImage
+    ) {
+      return await invokeImagesEndpoint();
+    }
+
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
@@ -2933,6 +3001,9 @@ export async function routeImageGeneration(params: {
 
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
+      if (res.status === 404 && /\/api\/v1\/images/i.test(txt)) {
+        return await invokeImagesEndpoint();
+      }
       throw new Error(parseFriendlyProviderError(txt || `OpenRouter Image error (${res.status})`, 'image'));
     }
 
@@ -2991,25 +3062,6 @@ export async function routeVideoGeneration(params: {
     const baseUrl = (params.baseUrl || 'https://openrouter.ai/api/v1').replace(/\/$/, '');
 
     if (openRouterKey) {
-      const contentParts: Array<
-        { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
-      > = [];
-      if (params.referenceImage) {
-        contentParts.push({
-          type: 'image_url',
-          image_url: {
-            url: `data:${params.referenceImage.mimeType};base64,${params.referenceImage.dataBase64}`,
-          },
-        });
-      }
-      if (params.endFrameImage) {
-        contentParts.push({
-          type: 'image_url',
-          image_url: {
-            url: `data:${params.endFrameImage.mimeType};base64,${params.endFrameImage.dataBase64}`,
-          },
-        });
-      }
       const frameGuidance =
         hasStart && hasEnd
           ? 'Use the first image as the opening frame and smoothly transition to the second image as the final frame. '
@@ -3017,13 +3069,67 @@ export async function routeVideoGeneration(params: {
           ? 'Build the motion smoothly so the clip finishes on the provided ending frame. '
           : '';
       const promptText = `${frameGuidance}${params.prompt}`.trim();
-      contentParts.push({
-        type: 'text',
-        text: promptText,
-      });
+      const rawDuration = Number.parseInt(effectiveDuration, 10) || 5;
+      const lowerModelKey = params.modelKey.toLowerCase();
+
+      const pickNearest = (target: number, allowed: number[]): number =>
+        allowed.reduce((best, cur) =>
+          Math.abs(cur - target) < Math.abs(best - target) ? cur : best
+        );
+
+      let resolvedDuration = rawDuration;
+      let resolvedResolution: string = params.resolution;
+      if (lowerModelKey.includes('mischief')) {
+        resolvedResolution = '768p';
+        resolvedDuration = pickNearest(rawDuration, [5, 10, 15]);
+      } else if (lowerModelKey.includes('veo-3')) {
+        resolvedResolution = params.resolution === '1080p' ? '1080p' : '720p';
+        resolvedDuration = pickNearest(rawDuration, [4, 6, 8]);
+      } else if (lowerModelKey.includes('seedance')) {
+        resolvedResolution = params.resolution === '1080p' ? '1080p' : '720p';
+        resolvedDuration = Math.max(4, Math.min(30, rawDuration));
+      } else if (lowerModelKey.includes('muse-video')) {
+        resolvedResolution = '720p';
+        resolvedDuration = Math.max(4, Math.min(30, rawDuration));
+      }
+
+      const frameImages: Array<{
+        type: 'image_url';
+        image_url: { url: string };
+        frame_type: 'first_frame' | 'last_frame';
+      }> = [];
+      if (params.referenceImage) {
+        frameImages.push({
+          type: 'image_url',
+          image_url: {
+            url: `data:${params.referenceImage.mimeType};base64,${params.referenceImage.dataBase64}`,
+          },
+          frame_type: 'first_frame',
+        });
+      }
+      if (params.endFrameImage) {
+        frameImages.push({
+          type: 'image_url',
+          image_url: {
+            url: `data:${params.endFrameImage.mimeType};base64,${params.endFrameImage.dataBase64}`,
+          },
+          frame_type: 'last_frame',
+        });
+      }
 
       try {
-        const res = await fetch(`${baseUrl}/chat/completions`, {
+        const submitPayload: Record<string, unknown> = {
+          model: params.modelKey,
+          prompt: promptText,
+          aspect_ratio: params.aspectRatio,
+          duration: resolvedDuration,
+          resolution: resolvedResolution,
+        };
+        if (frameImages.length > 0) {
+          submitPayload.frame_images = frameImages;
+        }
+
+        const submitRes = await fetch(`${baseUrl}/videos`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -3031,104 +3137,100 @@ export async function routeVideoGeneration(params: {
             'HTTP-Referer': process.env.APP_URL || 'http://localhost:3000',
             'X-Title': 'SostaAI',
           },
-          body: JSON.stringify({
-            model: params.modelKey,
-            modalities: ['video', 'text'],
-            usage: { include: true },
-            messages: [
-              {
-                role: 'user',
-                content: contentParts.length > 1 ? contentParts : promptText,
-              },
-            ],
-            video_config: {
-              aspect_ratio: params.aspectRatio,
-              duration: effectiveDuration,
-              resolution: params.resolution,
-            },
-          }),
+          body: JSON.stringify(submitPayload),
           signal: params.signal,
         });
 
-        if (res.ok) {
-          const json = (await res.json()) as {
-            id?: string;
-            usage?: { cost?: number };
-            choices?: Array<{
-              message?: {
-                videos?: Array<{ video_url?: { url?: string } | string; url?: string; data?: string; mime_type?: string }>;
-                content?:
-                  | string
-                  | Array<{
-                      type?: string;
-                      video_url?: { url?: string } | string;
-                      inline_data?: { mime_type?: string; data?: string };
-                    }>;
-              };
-            }>;
-          };
-          const msg = json.choices?.[0]?.message;
-          let videoUrl: string | null = null;
-          let mimeType = 'video/mp4';
-
-          if (Array.isArray(msg?.videos)) {
-            for (const v of msg.videos) {
-              if (v.data) {
-                mimeType = v.mime_type || 'video/mp4';
-                videoUrl = `data:${mimeType};base64,${v.data}`;
-                break;
-              }
-              const rawUrl =
-                typeof v.video_url === 'string' ? v.video_url : v.video_url?.url || v.url;
-              if (rawUrl) {
-                videoUrl = rawUrl;
-                break;
-              }
-            }
-          }
-
-          if (!videoUrl && Array.isArray(msg?.content)) {
-            for (const part of msg.content) {
-              if (part.inline_data?.data) {
-                mimeType = part.inline_data.mime_type || 'video/mp4';
-                videoUrl = `data:${mimeType};base64,${part.inline_data.data}`;
-                break;
-              }
-              const rawUrl =
-                typeof part.video_url === 'string' ? part.video_url : part.video_url?.url;
-              if (rawUrl) {
-                videoUrl = rawUrl;
-                break;
-              }
-            }
-          }
-
-          if (videoUrl) {
-            if (videoUrl.startsWith('http://') || videoUrl.startsWith('https://')) {
-              const dlRes = await fetch(videoUrl, { signal: params.signal });
-              if (dlRes.ok) {
-                const buf = Buffer.from(await dlRes.arrayBuffer());
-                mimeType = dlRes.headers.get('content-type') || 'video/mp4';
-                videoUrl = `data:${mimeType};base64,${buf.toString('base64')}`;
-              }
-            }
-            const rawCost = json?.usage?.cost;
-            const providerCostUsd =
-              typeof rawCost === 'number' && Number.isFinite(rawCost) && rawCost > 0
-                ? rawCost
-                : undefined;
-            return {
-              videoDataUrl: videoUrl,
-              mimeType,
-              interactionId: json.id || '',
-              duration: effectiveDuration,
-              providerCostUsd,
-            };
-          }
-        } else if (!geminiKey) {
-          const txt = await res.text().catch(() => '');
-          throw new Error(parseFriendlyProviderError(txt || `OpenRouter Video error (${res.status})`, 'video'));
+        if (!submitRes.ok) {
+          const txt = await submitRes.text().catch(() => '');
+          throw new Error(
+            parseFriendlyProviderError(txt || `OpenRouter Video error (${submitRes.status})`, 'video')
+          );
         }
+
+        const submitJson = (await submitRes.json()) as {
+          id?: string;
+          generation_id?: string;
+          polling_url?: string;
+          status?: string;
+          urls?: string[];
+          unsigned_urls?: string[];
+          usage?: { cost?: number };
+          error?: { message?: string };
+        };
+
+        const jobId = submitJson.id || submitJson.generation_id || '';
+        const pollUrl = submitJson.polling_url || (jobId ? `${baseUrl}/videos/${jobId}` : '');
+        let finalJson = submitJson;
+
+        if (pollUrl && finalJson.status !== 'completed') {
+          const deadline = Date.now() + 5 * 60 * 1000;
+          while (Date.now() < deadline) {
+            if (params.signal?.aborted) {
+              throw new Error('Video generation aborted.');
+            }
+            await new Promise((resolve) => setTimeout(resolve, 3000));
+            const pollRes = await fetch(pollUrl, {
+              headers: {
+                Authorization: `Bearer ${openRouterKey}`,
+              },
+              signal: params.signal,
+            });
+            if (!pollRes.ok) {
+              const txt = await pollRes.text().catch(() => '');
+              throw new Error(
+                parseFriendlyProviderError(txt || `OpenRouter Video poll error (${pollRes.status})`, 'video')
+              );
+            }
+            finalJson = (await pollRes.json()) as typeof submitJson;
+            if (finalJson.status === 'completed') {
+              break;
+            }
+            if (finalJson.status === 'failed' || finalJson.status === 'error') {
+              throw new Error(
+                parseFriendlyProviderError(
+                  finalJson.error?.message || 'OpenRouter video generation failed.',
+                  'video'
+                )
+              );
+            }
+          }
+        }
+
+        if (finalJson.status && finalJson.status !== 'completed') {
+          throw new Error('Video generation timed out. Please try a shorter duration.');
+        }
+
+        const downloadUrl = finalJson.urls?.[0] || finalJson.unsigned_urls?.[0];
+        if (!downloadUrl) {
+          throw new Error('OpenRouter completed the video job without returning a video URL.');
+        }
+
+        const dlRes = await fetch(downloadUrl, {
+          headers: downloadUrl.includes('/content')
+            ? { Authorization: `Bearer ${openRouterKey}` }
+            : undefined,
+          signal: params.signal,
+        });
+        if (!dlRes.ok) {
+          throw new Error(`Failed to download generated video (${dlRes.status}).`);
+        }
+        const buf = Buffer.from(await dlRes.arrayBuffer());
+        const mimeType = dlRes.headers.get('content-type') || 'video/mp4';
+        const videoDataUrl = `data:${mimeType};base64,${buf.toString('base64')}`;
+        const rawCost = finalJson.usage?.cost;
+        const providerCostUsd =
+          typeof rawCost === 'number' && Number.isFinite(rawCost) && rawCost > 0
+            ? rawCost
+            : undefined;
+
+        return {
+          videoDataUrl,
+          mimeType,
+          interactionId: jobId,
+          duration: effectiveDuration,
+          providerCostUsd,
+        };
       } catch (err) {
         if (!geminiKey || params.signal?.aborted) {
           throw err instanceof Error ? err : new Error(formatProviderError(err));

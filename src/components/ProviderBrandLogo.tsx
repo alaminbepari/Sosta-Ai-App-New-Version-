@@ -224,7 +224,45 @@ export function ProviderBrandLogo({
     );
   }
 
-  // Dynamic brand monogram for auto-added AI providers (DeepSeek, Meta Llama, Qwen, Mistral, etc.)
+  if (family === 'deepseek') {
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        fill="currentColor"
+        aria-hidden="true"
+        className={`${dim} shrink-0 text-[#4D6BFE] ${className}`}
+      >
+        <path d="M21.45 10.65c-.36-.22-.85-.06-1.28.25-.43.31-.88.78-1.41.93-.24.07-.52.04-.72-.11-.19-.14-.26-.41-.34-.64-.46-1.38-1.4-2.63-2.68-3.41-1.38-.84-3.11-1.08-4.74-.86-.63.09-1.26.25-1.84.51-.29-.75-.84-1.41-1.57-1.79-.58-.31-1.26-.42-1.91-.32-.27.04-.41.36-.24.57.33.42.73.81.94 1.3.13.31.17.66.1 1-.68.47-1.31 1.04-1.81 1.71-.91 1.21-1.37 2.75-1.29 4.27.09 1.67.84 3.29 2.09 4.41 1.27 1.13 2.98 1.74 4.69 1.74 1.98 0 3.92-.78 5.38-2.12.97-.89 1.74-2.01 2.24-3.23.22-.53.39-1.09.61-1.61.26-.62.63-1.2 1.12-1.67.27-.26.68-.59.65-1.01-.01-.15-.1-.28-.24-.36zm-10.37 4.41c-.56 0-1.02-.46-1.02-1.02s.46-1.02 1.02-1.02 1.02.46 1.02 1.02-.46 1.02-1.02 1.02z" />
+      </svg>
+    );
+  }
+
+  const lowerFam = String(family).toLowerCase();
+  if (
+    lowerFam === 'meta-llama' ||
+    lowerFam === 'meta' ||
+    lowerFam === 'muse' ||
+    lowerFam === 'muse-ai'
+  ) {
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden="true"
+        className={`${dim} shrink-0 text-[#0668E1] ${className}`}
+      >
+        <path
+          d="M6.89 17.5c-2.08 0-3.39-1.56-3.39-3.95 0-3.07 2.01-7.05 4.94-7.05 1.62 0 2.75.99 3.56 2.15.81-1.16 1.94-2.15 3.56-2.15 2.93 0 4.94 3.98 4.94 7.05 0 2.39-1.31 3.95-3.39 3.95-1.71 0-2.86-1.12-4.29-3.44l-.82-1.35-.82 1.35C9.75 16.38 8.6 17.5 6.89 17.5Z"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+
+  // Dynamic brand monogram for auto-added AI providers (Qwen, Mistral, etc.)
   const words = meta.shortLabel.split(/\s+/).filter(Boolean);
   const initials =
     words.length >= 2

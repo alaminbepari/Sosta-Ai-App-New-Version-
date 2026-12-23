@@ -2230,6 +2230,75 @@ export const api = {
 
   adminCloudSnapshot: () => requestJson<AdminCloudSnapshot>('/api/admin/cloud-snapshot'),
 
+  adminGuardianReport: () =>
+    requestJson<{
+      report: {
+        generatedAt: string;
+        safetyScore: number;
+        metrics: {
+          totalUsers: number;
+          newUsers24h: number;
+          totalRequests24h: number;
+          errorRequests24h: number;
+          pendingPayments: number;
+          failedLogins24h: number;
+          securityEvents24h: number;
+          activeModelsCount: number;
+          newMarketModelsCount: number;
+        };
+        alerts: Array<{
+          id: string;
+          severity: 'critical' | 'warning' | 'info' | 'opportunity';
+          category: 'safety' | 'user-issue' | 'market' | 'upgrade';
+          title: string;
+          detail: string;
+          actionHint?: string;
+        }>;
+        userIssues: Array<{
+          mode: string;
+          modelId: string;
+          errorCount: number;
+          lastErrorAt: string;
+        }>;
+        marketModels: Array<{
+          modelKey: string;
+          name: string;
+          kind: 'chat' | 'image' | 'video';
+          description: string;
+          pricingLabel: string;
+        }>;
+        upgradeSuggestions: string[];
+      };
+    }>('/api/admin/guardian/report'),
+
+  adminGuardianScan: () =>
+    requestJson<{
+      report: Awaited<ReturnType<typeof api.adminGuardianReport>>['report'];
+    }>('/api/admin/guardian/scan', { method: 'POST' }),
+
+  adminGuardianChat: (payload: {
+    message: string;
+    history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+  }) =>
+    requestJson<{ reply: string; modelUsed: string }>('/api/admin/guardian/chat', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adminGuardianAddModel: (payload: {
+    modelKey: string;
+    name: string;
+    kind: 'chat' | 'image' | 'video';
+    description?: string;
+  }) =>
+    requestJson<{ ok: boolean; id: string; displayName: string }>(
+      '/api/admin/guardian/add-model',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
   adminCloudRestore: (payload: CloudRestorePayload) =>
     requestJson<{
       ok: boolean;

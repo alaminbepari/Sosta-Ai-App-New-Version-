@@ -84,7 +84,7 @@ test('User custom instructions, persistent memories, and Project RAG work end-to
 });
 
 test('compactMessagesIfNeeded summarizes older turns while preserving recent messages', () => {
-  const msgs = Array.from({ length: 24 }, (_, i) => ({
+  const msgs = Array.from({ length: 66 }, (_, i) => ({
     role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
     content: `Turn ${i + 1}: Discussing architecture details and benchmarks.`,
   }));

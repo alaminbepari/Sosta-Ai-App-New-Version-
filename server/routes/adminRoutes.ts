@@ -2,6 +2,11 @@ import crypto from 'node:crypto';
 import { Router, type RequestHandler } from 'express';
 import { z } from 'zod';
 import {
+  addMarketModelToCatalog,
+  chatWithAiGuardian,
+  generateGuardianReport,
+} from '../aiGuardianService';
+import {
   db,
   getFileStudioConfig,
   getCreditPacks,
@@ -91,6 +96,7 @@ import {
   OFFICIAL_PROVIDER_PRESETS,
   probeProviderLiveConnection,
   searchHubDiscoveredModels,
+  syncConfiguredEnvProviders,
   type HubProviderRow,
 } from '../providerModelHub';
 import { isProviderEnvConfigured } from '../aiRouter';
@@ -700,8 +706,9 @@ adminRouter.get('/users/:id/usage', (req, res) => {
 
 // 3. AI Providers (Environment-based server credentials only — no UI secret inputs)
 adminRouter.get('/providers', (_req, res) => {
+  syncConfiguredEnvProviders(db);
   const rows = db
-    .prepare("SELECT * FROM ai_providers WHERE slug = 'openrouter' ORDER BY is_active DESC, name ASC")
+    .prepare('SELECT * FROM ai_providers ORDER BY is_active DESC, name ASC')
     .all() as Array<Record<string, unknown>>;
   const existingSlugs = new Set(rows.map((p) => String(p.slug).toLowerCase()));
   res.json({
@@ -771,10 +778,6 @@ adminRouter.post('/providers', async (req, res) => {
 
   if ('presetSlug' in parsed.data) {
     const presetSlug = parsed.data.presetSlug.trim().toLowerCase();
-    if (presetSlug !== 'openrouter') {
-      res.status(400).json({ error: 'Only the OpenRouter API provider is enabled in this app.' });
-      return;
-    }
     const preset = OFFICIAL_PROVIDER_PRESETS.find((p) => p.slug === presetSlug);
     if (!preset) {
       res.status(404).json({ error: `Unknown official provider preset "${presetSlug}".` });
@@ -790,10 +793,6 @@ adminRouter.post('/providers', async (req, res) => {
     runLiveTest = parsed.data.runLiveTest ?? true;
   } else {
     slug = parsed.data.slug.trim().toLowerCase();
-    if (slug !== 'openrouter') {
-      res.status(400).json({ error: 'Only the OpenRouter API provider is enabled in this app.' });
-      return;
-    }
     const urlCheck = isAllowedProviderBaseUrl(parsed.data.baseUrl);
     if (!urlCheck.valid) {
       res.status(400).json({ error: urlCheck.error || 'Invalid provider HTTPS Base URL.' });
@@ -981,8 +980,9 @@ adminRouter.get('/model-hub', async (req, res) => {
   const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, Math.floor(limitRaw))) : 80;
   const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
 
+  syncConfiguredEnvProviders(db);
   const providerRows = db
-    .prepare("SELECT * FROM ai_providers WHERE slug = 'openrouter' ORDER BY name ASC")
+    .prepare('SELECT * FROM ai_providers ORDER BY name ASC')
     .all() as Array<Record<string, unknown>>;
 
   const providers: HubProviderRow[] = providerRows.map((p) => ({
@@ -3579,4 +3579,92 @@ adminRouter.post('/cloud-restore', (req, res) => {
     sections: result.sections,
     snapshot: exportAdminCloudSnapshot(),
   });
+});
+
+// ============================================================================
+// AI Guardian & Growth Copilot
+// ============================================================================
+
+adminRouter.get('/guardian/report', async (_req, res) => {
+  try {
+    const report = await generateGuardianReport({ forceRefresh: false });
+    res.json({ report });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to load AI Guardian report.',
+    });
+  }
+});
+
+adminRouter.post('/guardian/scan', async (_req, res) => {
+  try {
+    const report = await generateGuardianReport({ forceRefresh: true });
+    res.json({ report });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to run AI Guardian scan.',
+    });
+  }
+});
+
+const guardianChatSchema = z.object({
+  message: z.string().trim().min(1).max(2000),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant']),
+        text: z.string().max(4000),
+      })
+    )
+    .max(12)
+    .optional(),
+});
+
+adminRouter.post('/guardian/chat', async (req, res) => {
+  const parsed = guardianChatSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid chat payload.' });
+    return;
+  }
+  try {
+    const result = await chatWithAiGuardian({
+      message: parsed.data.message,
+      history: parsed.data.history,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'AI Guardian chat failed.',
+    });
+  }
+});
+
+const guardianAddModelSchema = z.object({
+  modelKey: z.string().trim().min(3).max(160),
+  name: z.string().trim().min(2).max(120),
+  kind: z.enum(['chat', 'image', 'video']),
+  description: z.string().max(400).optional(),
+});
+
+adminRouter.post('/guardian/add-model', (req, res) => {
+  const parsed = guardianAddModelSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid model payload.' });
+    return;
+  }
+  try {
+    const added = addMarketModelToCatalog(parsed.data);
+    logAdminActivity({
+      adminUserId: req.authUser!.id,
+      action: 'guardian_add_model',
+      targetType: 'ai_models',
+      targetId: added.id,
+      details: parsed.data,
+    });
+    res.json({ ok: true, ...added });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to add model.',
+    });
+  }
 });

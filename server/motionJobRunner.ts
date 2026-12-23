@@ -268,7 +268,12 @@ async function executeMotionVideoJob(jobId: string): Promise<void> {
     const rawContinuity = row.continuity_context || '';
     const refMatch = rawContinuity.match(/\[REF_URL:([^\]]+)\]/);
     const referenceUrl = refMatch?.[1]?.trim() || undefined;
-    const cleanContinuity = rawContinuity.replace(/\[REF_URL:[^\]]+\]/g, '').trim();
+    const styleMatch = rawContinuity.match(/\[Style:\s*([^\]]+)\]/i);
+    const resolvedStyle = (styleMatch?.[1]?.trim() || 'auto') as import('../shared/claudeMotionArtifact').ClaudeMotionStyle;
+    const cleanContinuity = rawContinuity
+      .replace(/\[REF_URL:[^\]]+\]/g, '')
+      .replace(/\[Style:\s*[^\]]+\]/gi, '')
+      .trim();
     const effectivePrompt = cleanContinuity
       ? `${row.prompt}\n${cleanContinuity}`
       : row.prompt;
@@ -281,37 +286,14 @@ async function executeMotionVideoJob(jobId: string): Promise<void> {
       'Step 1/4 · Autonomous Agent is writing your story script & scene plan...'
     );
 
-    let gptOut;
-    try {
-      gptOut = await directScriptAndPlanWithGPT({
-        prompt: effectivePrompt,
-        aspectRatio,
-        style: 'auto',
-        referenceUrl,
-        modelId: row.story_model_id || 'auto',
-        signal: controller.signal,
-      });
-    } catch (firstErr) {
-      if (checkCanceled()) return;
-      if (row.story_model_id && row.story_model_id !== 'auto') {
-        updateJobProgress(
-          jobId,
-          'planning',
-          24,
-          'Step 1/4 · Switching to automatic Story AI backup...'
-        );
-        gptOut = await directScriptAndPlanWithGPT({
-          prompt: effectivePrompt,
-          aspectRatio,
-          style: 'auto',
-          referenceUrl,
-          modelId: 'auto',
-          signal: controller.signal,
-        });
-      } else {
-        throw firstErr;
-      }
-    }
+    const gptOut = await directScriptAndPlanWithGPT({
+      prompt: effectivePrompt,
+      aspectRatio,
+      style: resolvedStyle,
+      referenceUrl,
+      modelId: row.story_model_id || 'auto',
+      signal: controller.signal,
+    });
 
     if (checkCanceled()) return;
 
@@ -321,7 +303,7 @@ async function executeMotionVideoJob(jobId: string): Promise<void> {
     logAutonomousUsage({
       userId: row.user_id,
       modelId: row.story_model_id || 'gpt-director',
-      providerSlug: 'openai',
+      providerSlug: 'openrouter',
       inputTokens: gptOut.inputTokens,
       outputTokens: gptOut.outputTokens,
       latencyMs: Date.now() - startedAt,
@@ -383,48 +365,23 @@ async function executeMotionVideoJob(jobId: string): Promise<void> {
     );
 
     const animStart = Date.now();
-    let claudeOut;
-    try {
-      claudeOut = await generateClaudeMotionArtifact({
-        script: finalScript,
-        durationInSeconds,
-        aspectRatio,
-        style: 'auto',
-        directorPlan,
-        referenceUrl,
-        modelId: row.animation_model_id || 'auto',
-        signal: controller.signal,
-      });
-    } catch (firstAnimErr) {
-      if (checkCanceled()) return;
-      if (row.animation_model_id && row.animation_model_id !== 'auto') {
-        updateJobProgress(
-          jobId,
-          'animating',
-          82,
-          'Step 3/4 · Switching to automatic Animation AI backup...'
-        );
-        claudeOut = await generateClaudeMotionArtifact({
-          script: finalScript,
-          durationInSeconds,
-          aspectRatio,
-          style: 'auto',
-          directorPlan,
-          referenceUrl,
-          modelId: 'auto',
-          signal: controller.signal,
-        });
-      } else {
-        throw firstAnimErr;
-      }
-    }
+    const claudeOut = await generateClaudeMotionArtifact({
+      script: finalScript,
+      durationInSeconds,
+      aspectRatio,
+      style: resolvedStyle,
+      directorPlan,
+      referenceUrl,
+      modelId: row.animation_model_id || 'auto',
+      signal: controller.signal,
+    });
 
     if (checkCanceled()) return;
 
     logAutonomousUsage({
       userId: row.user_id,
       modelId: row.animation_model_id || 'claude-artifact',
-      providerSlug: 'anthropic',
+      providerSlug: 'openrouter',
       inputTokens: claudeOut.inputTokens,
       outputTokens: claudeOut.outputTokens,
       latencyMs: Date.now() - animStart,
@@ -438,10 +395,15 @@ async function executeMotionVideoJob(jobId: string): Promise<void> {
       'Step 4/4 · Verifying frames, subtitles & MP4 export readiness...'
     );
 
+    const totalInputTokens = (gptOut.inputTokens || 0) + (claudeOut.inputTokens || 0);
+    const totalOutputTokens = (gptOut.outputTokens || 0) + (claudeOut.outputTokens || 0);
     let artifact: ClaudeMotionArtifact = {
       ...claudeOut.artifact,
       gptModelUsed: gptOut.gptModelUsed,
       claudeModelUsed: claudeOut.claudeModelUsed,
+      inputTokens: totalInputTokens,
+      outputTokens: totalOutputTokens,
+      totalTokens: totalInputTokens + totalOutputTokens,
     };
 
     const html = artifact.htmlCode || '';

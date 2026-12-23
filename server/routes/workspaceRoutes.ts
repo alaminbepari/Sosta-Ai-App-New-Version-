@@ -1132,8 +1132,15 @@ workspaceRouter.get('/models', requireAuth, (req, res) => {
     )
     .all() as Array<Record<string, unknown>>;
 
+  const isAdmin = req.authUser?.role === 'admin';
   const visibleModels = modelRows
-    .map((r) => mapModelRow(r, plan))
+    .map((r) => {
+      const m = mapModelRow(r, plan);
+      if (isAdmin && m.isActive) {
+        m.accessibleOnCurrentPlan = true;
+      }
+      return m;
+    })
     .filter((m) => isModelVisibleForFamilySettings(m, runtime.providerFamilyVisibility));
 
   res.json({ models: visibleModels });
@@ -1644,10 +1651,12 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
     return;
   }
 
-  const access = canAccessModel(plan, model);
-  if (!access.allowed) {
-    res.status(403).json({ error: access.reason });
-    return;
+  if (req.authUser?.role !== 'admin') {
+    const access = canAccessModel(plan, model);
+    if (!access.allowed) {
+      res.status(403).json({ error: access.reason });
+      return;
+    }
   }
 
   // Validate conversation and project ownership BEFORE reserving credits so invalid requests never lose credits
@@ -3489,10 +3498,12 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
     return;
   }
 
-  const access = canAccessModel(plan, model);
-  if (!access.allowed) {
-    res.status(403).json({ error: access.reason });
-    return;
+  if (req.authUser?.role !== 'admin') {
+    const access = canAccessModel(plan, model);
+    if (!access.allowed) {
+      res.status(403).json({ error: access.reason });
+      return;
+    }
   }
 
   const imageWeight = getImageQuotaWeight({
@@ -3799,10 +3810,12 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
     return;
   }
 
-  const access = canAccessModel(plan, model);
-  if (!access.allowed) {
-    res.status(403).json({ error: access.reason });
-    return;
+  if (req.authUser?.role !== 'admin') {
+    const access = canAccessModel(plan, model);
+    if (!access.allowed) {
+      res.status(403).json({ error: access.reason });
+      return;
+    }
   }
 
   const videoQuotaCheck = checkUserQuotaBeforeAction({
@@ -5704,18 +5717,18 @@ workspaceRouter.get('/motion-video/config', requireAuth, (req, res) => {
         }
       }
 
-      // Route each Admin-enabled model to Story (GPT), Animation (Claude), or BOTH (other families like Gemini/DeepSeek/Grok)
+      // Route each Admin-enabled model: Story (DeepSeek + GPT) vs Animation & Motion (Claude + Gemini)
       for (const row of enabledRows) {
         const combined = `${row.display_name} ${row.model_key}`;
-        const isClaude = /\b(claude|anthropic)\b/i.test(combined);
-        const isGpt =
-          /\b(gpt|openai|o1|o3|o4)\b/i.test(combined) &&
+        const isClaudeOrGemini = /\b(claude|anthropic|gemini)\b/i.test(combined);
+        const isGptOrDeepSeek =
+          /\b(gpt|openai|deepseek|o1|o3|o4)\b/i.test(combined) &&
           !/image|tts|whisper|embed/i.test(combined);
 
         pushUnique(adminModels, row.id, row.display_name || row.model_key);
-        if (isGpt) {
+        if (isGptOrDeepSeek) {
           pushUnique(duoStoryModels, row.id, row.display_name || row.model_key);
-        } else if (isClaude) {
+        } else if (isClaudeOrGemini) {
           pushUnique(duoAnimationModels, row.id, row.display_name || row.model_key);
         } else {
           pushUnique(duoStoryModels, row.id, row.display_name || row.model_key);
@@ -5767,15 +5780,25 @@ workspaceRouter.get('/motion-video/config', requireAuth, (req, res) => {
       }
     }
 
-    // 3) Populate GPT/OpenAI story models & Claude/Anthropic animation models from active site models
+    // 3) Populate GPT/OpenAI, Claude, Gemini, DeepSeek, Grok & Muse chat/reasoning models for Duo AI
     for (const row of pool) {
       const combined = `${row.display_name} ${row.model_key}`;
-      if (/\b(gpt|openai|o1|o3|o4)\b/i.test(combined) && !/image|tts|whisper|embed/i.test(combined)) {
+      if (/image|video|omni|tts|whisper|embed|lyria|audio/i.test(combined)) continue;
+      if (/\b(gpt|openai|o1|o3|o4)\b/i.test(combined)) {
         pushUnique(duoStoryModels, row.id, row.display_name || row.model_key);
-      }
-      if (/\b(claude|anthropic)\b/i.test(combined)) {
+      } else if (/\b(claude|anthropic)\b/i.test(combined)) {
+        pushUnique(duoAnimationModels, row.id, row.display_name || row.model_key);
+      } else {
+        pushUnique(duoStoryModels, row.id, row.display_name || row.model_key);
         pushUnique(duoAnimationModels, row.id, row.display_name || row.model_key);
       }
+    }
+    // Also allow GPT models in animation and Claude models in story so any model works on either stage
+    for (const row of pool) {
+      const combined = `${row.display_name} ${row.model_key}`;
+      if (/image|video|omni|tts|whisper|embed|lyria|audio/i.test(combined)) continue;
+      pushUnique(duoStoryModels, row.id, row.display_name || row.model_key);
+      pushUnique(duoAnimationModels, row.id, row.display_name || row.model_key);
     }
   }
 
@@ -6588,7 +6611,7 @@ workspaceRouter.post('/motion-video/claude-artifact/generate', requireAuth, aiRa
     logMotionStudioUsage({
       userId: req.authUser!.id,
       modelId: modelId || 'claude-artifact',
-      providerSlug: 'anthropic',
+      providerSlug: 'openrouter',
       inputTokens: out.inputTokens,
       outputTokens: out.outputTokens,
       latencyMs: Date.now() - t0,
@@ -6638,7 +6661,7 @@ workspaceRouter.post('/motion-video/claude-artifact/edit', requireAuth, aiRateLi
     logMotionStudioUsage({
       userId: req.authUser!.id,
       modelId: modelId || 'claude-artifact-edit',
-      providerSlug: 'anthropic',
+      providerSlug: 'openrouter',
       inputTokens: out.inputTokens,
       outputTokens: out.outputTokens,
       latencyMs: Date.now() - t0,
@@ -6687,7 +6710,7 @@ workspaceRouter.post(
       logMotionStudioUsage({
         userId: req.authUser!.id,
         modelId: parsed.data.animationModelId || parsed.data.storyModelId || 'duo-facetalk',
-        providerSlug: 'anthropic',
+        providerSlug: 'openrouter',
         inputTokens: out.inputTokens,
         outputTokens: out.outputTokens,
         latencyMs: Date.now() - t0,

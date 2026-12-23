@@ -10,6 +10,7 @@ import {
   Link2,
   Loader2,
   Mic,
+  RefreshCw,
   RotateCcw,
   Sparkles,
   Square,
@@ -17,9 +18,14 @@ import {
   X,
 } from 'lucide-react';
 import type { FacetalkAspectRatio } from '../../../shared/facetalk';
+import type { ClaudeMotionStyle } from '../../../shared/claudeMotionArtifact';
 import { useAppVoiceEngine } from '../../hooks/useAppVoiceEngine';
 import { MOTION_JOB_STARTED_EVENT } from '../../hooks/useMotionJobSync';
 import { api } from '../../lib/api';
+import {
+  getDynamicMotionSuggestions,
+  recordMotionActivity,
+} from '../../lib/dynamicPromptSuggestions';
 import {
   MOTION_SESSIONS_UPDATED_EVENT,
   createEmptyMotionSession,
@@ -30,6 +36,7 @@ import {
   type MotionChatSession,
 } from '../../lib/motionSessions';
 import { ClaudeMotionPlayer } from './ClaudeMotionPlayer';
+import { MotionStylePicker } from './MotionStylePicker';
 import { RawFootageFaceTalkCard } from './RawFootageFaceTalkCard';
 import { RemotionVideoCard } from './RemotionVideoCard';
 import { VoiceCard } from './VoiceCard';
@@ -65,12 +72,6 @@ interface AttachedRawFootage {
 
 const RATIOS: FacetalkAspectRatio[] = ['9:16', '16:9', '1:1'];
 const MAX_RAW_FOOTAGE_BYTES = 500 * 1024 * 1024; // 500MB safe local browser compositing cap
-
-const EXAMPLE_PROMPTS = [
-  'আমার অনলাইন দোকানের জন্য ঈদ অফারের একটা মজার ২ডি কার্টুন ভিডিও বানাও',
-  'আধুনিক AI দিয়ে কীভাবে সময় বাঁচানো যায় তা নিয়ে একটা শর্টস অ্যানিমেশন বানাও',
-  'Create an energetic 2D cartoon promo explaining how smart automation saves 10 hours a week',
-];
 
 export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   adminModels,
@@ -118,6 +119,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [stoppingJobId, setStoppingJobId] = useState<string | null>(null);
 
   const [aspectRatio, setAspectRatio] = useState<FacetalkAspectRatio>('9:16');
+  const [selectedStyle, setSelectedStyle] = useState<ClaudeMotionStyle>('auto');
+  const [composerMode, setComposerMode] = useState<'motion' | 'voice' | 'headtalk'>('motion');
+  const [suggestionSeed, setSuggestionSeed] = useState(0);
   const [referenceUrl, setReferenceUrl] = useState('');
   const [showRefInput, setShowRefInput] = useState(false);
   const [attachedFootage, setAttachedFootage] = useState<AttachedRawFootage | null>(null);
@@ -381,6 +385,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         width: vw,
         height: vh,
       });
+      setComposerMode('headtalk');
     };
     probe.onerror = () => {
       URL.revokeObjectURL(url);
@@ -443,6 +448,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const handleGenerateVoice = async () => {
     const prompt = inputText.trim();
     if (!prompt || voiceLoading || creatingVideoId || statusStep) return;
+    recordMotionActivity(prompt);
     setErrorMsg(null);
 
     const targetSessionId = activeSession?.id || activeSessionId;
@@ -486,6 +492,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const handleGenerateCartoonStory = async () => {
     const prompt = inputText.trim();
     if (!prompt || voiceLoading || creatingVideoId || statusStep) return;
+    recordMotionActivity(prompt);
     setErrorMsg(null);
 
     const targetSessionId = activeSession?.id || activeSessionId;
@@ -563,7 +570,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         script: card.script,
         durationInSeconds: card.durationInSeconds,
         aspectRatio,
-        style: 'auto',
+        style: selectedStyle,
         modelId: selectedAnimationModelId,
       });
       updateSessionMessages(targetSessionId, (prev) => [
@@ -665,15 +672,21 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const rawPrompt = inputText.trim();
     const prompt = rawPrompt || (refUrl ? `Create a motion video matching the style and topic of this reference video: ${refUrl}` : '');
     if (!prompt || voiceLoading || creatingVideoId || statusStep) return;
+    if (rawPrompt) recordMotionActivity(rawPrompt);
     setErrorMsg(null);
 
     const targetSessionId = activeSession?.id || activeSessionId;
     const prevClaudeVideos = messages.filter((m) => m.role === 'claude-video');
     const lastVideo = prevClaudeVideos[prevClaudeVideos.length - 1];
-    const continuityContext =
+    const styleTag = selectedStyle !== 'auto' ? `[Style: ${selectedStyle}]` : '';
+    const continuityContext = [
+      styleTag,
       lastVideo && lastVideo.role === 'claude-video'
         ? `(Context: This is video #${prevClaudeVideos.length + 1} in the same chat after "${lastVideo.artifact.title}".)`
-        : undefined;
+        : '',
+    ]
+      .filter(Boolean)
+      .join(' ') || undefined;
 
     setCreatingVideoId('direct');
     try {
@@ -746,16 +759,32 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 </p>
               </div>
               <div className="grid grid-cols-1 gap-2 max-w-xl mx-auto pt-1">
-                {EXAMPLE_PROMPTS.map((ex, i) => (
+                {getDynamicMotionSuggestions(
+                  sessions.map((s) => s.title).filter(Boolean),
+                  suggestionSeed
+                ).map((ex, i) => (
                   <button
-                    key={i}
+                    key={`${suggestionSeed}-${i}`}
                     type="button"
-                    onClick={() => setInputText(ex)}
-                    className="text-left px-3.5 py-2.5 rounded-xl bg-[#FAFAFA] dark:bg-[#212121] hover:bg-[#F3F3F3] dark:hover:bg-[#262626] border border-[#E5E5E5] dark:border-[#2e2e2e] text-xs text-[#262626] dark:text-neutral-300 transition"
+                    onClick={() => setInputText(ex.text)}
+                    className="text-left px-3.5 py-2.5 rounded-xl bg-[#FAFAFA] dark:bg-[#212121] hover:bg-[#F3F3F3] dark:hover:bg-[#262626] border border-[#E5E5E5] dark:border-[#2e2e2e] text-[13px] text-[#262626] dark:text-neutral-300 transition flex items-center justify-between gap-2.5"
                   >
-                    “{ex}”
+                    <span className="leading-snug">“{ex.text}”</span>
+                    <span className="shrink-0 text-[10px] font-medium px-2 py-0.5 rounded-full bg-amber-500/12 text-amber-700 dark:text-amber-300">
+                      {ex.badge}
+                    </span>
                   </button>
                 ))}
+                <div className="flex justify-center pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setSuggestionSeed((s) => s + 1)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/5 transition"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>New story ideas</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -997,11 +1026,55 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </div>
       </main>
 
-      {/* Bottom Input Dock with Duo Switch & Raw Footage Face Talk */}
+      {/* Bottom Input Dock with Mode Tabs, Duo Switch & Raw Footage Face Talk */}
       <footer className="shrink-0 px-4 pb-4 pt-2 bg-white dark:bg-[#171717]">
         <div className="max-w-3xl mx-auto rounded-2xl bg-[#FAFAFA] dark:bg-[#212121] border border-[#E5E5E5] dark:border-[#2e2e2e] focus-within:border-amber-500/60 p-3 space-y-2.5 shadow-sm transition">
+          {/* Mode Switcher Tabs: Motion Video | AI Voice | Head Talk */}
+          <div className="flex items-center gap-1.5 pb-1.5 border-b border-[#E5E5E5] dark:border-[#2e2e2e]">
+            <button
+              type="button"
+              onClick={() => setComposerMode('motion')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium transition ${
+                composerMode === 'motion'
+                  ? 'bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] shadow-sm'
+                  : 'text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/5'
+              }`}
+            >
+              <Video className="w-3.5 h-3.5" />
+              <span>Motion Video</span>
+            </button>
+
+            {voiceoverEnabled && (
+              <button
+                type="button"
+                onClick={() => setComposerMode('voice')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium transition ${
+                  composerMode === 'voice'
+                    ? 'bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] shadow-sm'
+                    : 'text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/5'
+                }`}
+              >
+                <Mic className="w-3.5 h-3.5" />
+                <span>AI Voice</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setComposerMode('headtalk')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium transition ${
+                composerMode === 'headtalk'
+                  ? 'bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] shadow-sm'
+                  : 'text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/5'
+              }`}
+            >
+              <Clapperboard className="w-3.5 h-3.5" />
+              <span>Head Talk</span>
+            </button>
+          </div>
+
           {/* Attached Raw Footage Chip */}
-          {attachedFootage && (
+          {composerMode === 'headtalk' && attachedFootage && (
             <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs">
               <div className="flex items-center gap-2 min-w-0">
                 <Clapperboard className="w-4 h-4 text-amber-500 shrink-0" />
@@ -1064,17 +1137,21 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
-                if (attachedFootage) {
+                if (composerMode === 'headtalk' && attachedFootage) {
                   void handleCreateRawFootageFaceTalk();
+                } else if (composerMode === 'voice') {
+                  void handleGenerateVoice();
                 } else {
                   void handleDirectCreateVideo();
                 }
               }
             }}
             placeholder={
-              attachedFootage
+              composerMode === 'headtalk'
                 ? 'Write what you speak in this clip or caption instructions (Bengali or English)...'
-                : 'Write a topic, story idea, or dialogue in Bengali or English...'
+                : composerMode === 'voice'
+                  ? 'Write your topic or script in Bengali, English, or Arabic to generate AI Voiceover...'
+                  : 'Describe your motion video topic, scenes, or dialogue in Bengali or English...'
             }
             className="w-full bg-transparent text-sm text-[#0D0D0D] dark:text-neutral-100 placeholder:text-[#8E8E93] dark:placeholder:text-neutral-500 outline-none resize-none"
           />
@@ -1165,99 +1242,75 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 </div>
               )}
 
-              {/* Aspect Ratio */}
-              <div className="inline-flex items-center rounded-lg bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] p-0.5">
-                {RATIOS.map((r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    onClick={() => setAspectRatio(r)}
-                    className={`px-2 py-1 rounded-md text-[11px] font-medium transition ${
-                      aspectRatio === r
-                        ? 'bg-amber-500 text-neutral-950 font-semibold'
-                        : 'text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200'
-                    }`}
-                  >
-                    {r}
-                  </button>
-                ))}
-              </div>
+              {composerMode !== 'voice' && (
+                <div className="inline-flex items-center rounded-lg bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] p-0.5">
+                  {RATIOS.map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      onClick={() => setAspectRatio(r)}
+                      className={`px-2 py-1 rounded-md text-[11px] font-medium transition ${
+                        aspectRatio === r
+                          ? 'bg-amber-500 text-neutral-950 font-semibold'
+                          : 'text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200'
+                      }`}
+                    >
+                      {r}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Motion Style Preset Selector (Custom Dropdown) */}
+              {composerMode === 'motion' && (
+                <MotionStylePicker
+                  value={selectedStyle}
+                  onChange={setSelectedStyle}
+                  direction="up"
+                  disabled={Boolean(creatingVideoId) || Boolean(statusStep) || Boolean(activeSessionJob)}
+                />
+              )}
 
               {/* Raw Footage Head Talk Upload Button */}
-              <button
-                type="button"
-                data-testid="motion-head-talk-btn"
-                onClick={() => footageInputRef.current?.click()}
-                disabled={Boolean(creatingVideoId) || Boolean(statusStep) || Boolean(activeSessionJob)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition disabled:opacity-45 ${
-                  attachedFootage
-                    ? 'bg-amber-500/15 border-amber-500/50 text-amber-700 dark:text-amber-300'
-                    : 'bg-white dark:bg-[#171717] border-[#E5E5E5] dark:border-[#2e2e2e] text-[#0D0D0D] dark:text-neutral-200 hover:border-amber-500/50'
-                }`}
-                title="Upload your raw footage to make a Head Talk Clip with kinetic captions & zooms"
-              >
-                <Clapperboard className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                <span>Head Talk Clip</span>
-              </button>
+              {composerMode === 'headtalk' && (
+                <button
+                  type="button"
+                  data-testid="motion-head-talk-btn"
+                  onClick={() => footageInputRef.current?.click()}
+                  disabled={Boolean(creatingVideoId) || Boolean(statusStep) || Boolean(activeSessionJob)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition disabled:opacity-45 ${
+                    attachedFootage
+                      ? 'bg-amber-500/15 border-amber-500/50 text-amber-700 dark:text-amber-300'
+                      : 'bg-white dark:bg-[#171717] border-[#E5E5E5] dark:border-[#2e2e2e] text-[#0D0D0D] dark:text-neutral-200 hover:border-amber-500/50'
+                  }`}
+                  title="Upload your raw footage to make a Head Talk Clip with kinetic captions & zooms"
+                >
+                  <Clapperboard className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  <span>{attachedFootage ? 'Change Footage' : 'Upload Footage'}</span>
+                </button>
+              )}
 
               {/* Reference Video Link Button */}
-              <button
-                type="button"
-                onClick={() => setShowRefInput((s) => !s)}
-                disabled={Boolean(creatingVideoId) || Boolean(statusStep) || Boolean(activeSessionJob)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition disabled:opacity-45 ${
-                  showRefInput || referenceUrl.trim()
-                    ? 'bg-amber-500/15 border-amber-500/50 text-amber-700 dark:text-amber-300'
-                    : 'bg-white dark:bg-[#171717] border-[#E5E5E5] dark:border-[#2e2e2e] text-[#0D0D0D] dark:text-neutral-200 hover:border-amber-500/50'
-                }`}
-                title="Paste a reference video link to analyze & match its style"
-              >
-                <Link2 className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                <span>Ref Video</span>
-              </button>
+              {composerMode === 'motion' && (
+                <button
+                  type="button"
+                  onClick={() => setShowRefInput((s) => !s)}
+                  disabled={Boolean(creatingVideoId) || Boolean(statusStep) || Boolean(activeSessionJob)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition disabled:opacity-45 ${
+                    showRefInput || referenceUrl.trim()
+                      ? 'bg-amber-500/15 border-amber-500/50 text-amber-700 dark:text-amber-300'
+                      : 'bg-white dark:bg-[#171717] border-[#E5E5E5] dark:border-[#2e2e2e] text-[#0D0D0D] dark:text-neutral-200 hover:border-amber-500/50'
+                  }`}
+                  title="Paste a reference video link to analyze & match its style"
+                >
+                  <Link2 className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  <span>Ref Link</span>
+                </button>
+              )}
             </div>
 
             {/* Right Action Buttons */}
             <div className="flex items-center gap-2">
-              {false && !attachedFootage && !activeSessionJob && (
-                <button
-                  type="button"
-                  onClick={() => void handleGenerateCartoonStory()}
-                  disabled={
-                    !inputText.trim() ||
-                    voiceLoading ||
-                    Boolean(creatingVideoId) ||
-                    Boolean(statusStep)
-                  }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-xs font-medium text-amber-700 dark:text-amber-300 disabled:opacity-45 transition"
-                  title="Generate a multi-character animated Cartoon Story video"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                  <span>Cartoon Story</span>
-                </button>
-              )}
-
-              {!attachedFootage && voiceoverEnabled && !activeSessionJob && (
-                <button
-                  type="button"
-                  onClick={() => void handleGenerateVoice()}
-                  disabled={
-                    !inputText.trim() ||
-                    voiceLoading ||
-                    Boolean(creatingVideoId) ||
-                    Boolean(statusStep)
-                  }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-[#171717] hover:bg-[#F3F3F3] dark:hover:bg-[#2a2a2a] border border-[#E5E5E5] dark:border-[#2e2e2e] text-xs font-medium text-[#0D0D0D] dark:text-neutral-200 disabled:opacity-45 transition"
-                >
-                  {voiceLoading && !creatingVideoId ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500" />
-                  ) : (
-                    <Mic className="w-3.5 h-3.5 text-amber-500" />
-                  )}
-                  <span>Generate Voice</span>
-                </button>
-              )}
-
               {activeSessionJob ? (
                 <button
                   type="button"
@@ -1274,27 +1327,65 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   )}
                   <span>{stoppingJobId ? 'Stopping...' : 'Stop'}</span>
                 </button>
-              ) : (
+              ) : composerMode === 'voice' && voiceoverEnabled ? (
                 <button
                   type="button"
-                  data-testid="motion-create-video-btn"
-                  onClick={() => void handleDirectCreateVideo()}
+                  onClick={() => void handleGenerateVoice()}
                   disabled={
-                    (!attachedFootage && !inputText.trim() && !referenceUrl.trim()) ||
+                    !inputText.trim() ||
                     voiceLoading ||
                     Boolean(creatingVideoId) ||
                     Boolean(statusStep)
                   }
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-semibold disabled:opacity-45 transition"
                 >
-                  {creatingVideoId === 'direct' || creatingVideoId === 'raw-facetalk' ? (
+                  {voiceLoading && !creatingVideoId ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : attachedFootage ? (
+                  ) : (
+                    <Mic className="w-3.5 h-3.5" />
+                  )}
+                  <span>Generate Voice</span>
+                </button>
+              ) : composerMode === 'headtalk' ? (
+                <button
+                  type="button"
+                  data-testid="motion-create-video-btn"
+                  onClick={() => {
+                    if (attachedFootage) {
+                      void handleCreateRawFootageFaceTalk();
+                    } else {
+                      footageInputRef.current?.click();
+                    }
+                  }}
+                  disabled={voiceLoading || Boolean(creatingVideoId) || Boolean(statusStep)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-semibold disabled:opacity-45 transition"
+                >
+                  {creatingVideoId === 'raw-facetalk' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
                     <Film className="w-3.5 h-3.5" />
+                  )}
+                  <span>{attachedFootage ? 'Create Head Talk' : 'Select Video Clip'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="motion-create-video-btn"
+                  onClick={() => void handleDirectCreateVideo()}
+                  disabled={
+                    (!inputText.trim() && !referenceUrl.trim()) ||
+                    voiceLoading ||
+                    Boolean(creatingVideoId) ||
+                    Boolean(statusStep)
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-semibold disabled:opacity-45 transition"
+                >
+                  {creatingVideoId === 'direct' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
                     <Video className="w-3.5 h-3.5" />
                   )}
-                  <span>{attachedFootage ? 'Create Head Talk' : 'Create Video'}</span>
+                  <span>Create Video</span>
                 </button>
               )}
             </div>

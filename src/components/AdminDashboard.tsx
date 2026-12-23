@@ -15,6 +15,7 @@ import { AdminTrioAgentPanel } from './AdminTrioAgentPanel';
 import { AdminMcpPanel } from './AdminMcpPanel';
 import { AdminMotionVideoPanel } from './AdminMotionVideoPanel';
 import { AdminFileStudioPanel } from './AdminFileStudioPanel';
+import { AdminGuardianTab } from './AdminGuardianTab';
 import { AdminLiveModelPicker, type LiveModelSuggestionItem } from './AdminLiveModelPicker';
 import {
   CREDITS_PER_USD,
@@ -182,6 +183,7 @@ function toDatetimeLocalValue(iso: string | null | undefined): string {
 
 type AdminTab =
   | 'overview'
+  | 'guardian'
   | 'users'
   | 'providers'
   | 'model-hub'
@@ -1526,6 +1528,7 @@ export function AdminDashboard({
 
   const navItems: Array<{ id: AdminTab; group: string; label: string; icon: typeof BarChart3 }> = [
     { id: 'overview', group: 'Overview', label: 'Dashboard & Analytics', icon: BarChart3 },
+    { id: 'guardian', group: 'Overview', label: 'AI Guardian Agent', icon: ShieldCheck },
     { id: 'users', group: 'Users', label: 'User Management', icon: Users },
     { id: 'providers', group: 'AI Router', label: 'AI Providers', icon: Server },
     { id: 'model-hub', group: 'AI Router', label: 'API & Model Hub', icon: PlugZap },
@@ -2012,6 +2015,8 @@ export function AdminDashboard({
               className="space-y-6 will-change-transform"
             >
             {/* OVERVIEW TAB */}
+            {tab === 'guardian' && <AdminGuardianTab />}
+
             {tab === 'overview' && kpis && (
               <>
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

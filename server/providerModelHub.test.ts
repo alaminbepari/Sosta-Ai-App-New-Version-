@@ -4,17 +4,75 @@ import {
   OFFICIAL_PROVIDER_PRESETS,
   probeProviderLiveConnection,
   searchHubDiscoveredModels,
+  syncConfiguredEnvProviders,
   type HubDiscoveredModel,
 } from './providerModelHub';
 import { classifyModelProviderFamily } from '../shared/providerFamilies';
 
-test('OFFICIAL_PROVIDER_PRESETS keeps only OpenRouter as the active AI API provider', () => {
+test('OFFICIAL_PROVIDER_PRESETS includes OpenRouter and future direct API providers', () => {
   const slugs = OFFICIAL_PROVIDER_PRESETS.map((p) => p.slug);
-  assert.deepEqual(slugs, ['openrouter']);
+  for (const expected of ['openrouter', 'google', 'openai', 'anthropic', 'groq', 'deepseek']) {
+    assert.ok(slugs.includes(expected), `Expected preset "${expected}"`);
+  }
 
   const openrouter = OFFICIAL_PROVIDER_PRESETS.find((p) => p.slug === 'openrouter');
   assert.equal(openrouter?.baseUrl, 'https://openrouter.ai/api/v1');
   assert.equal(openrouter?.envKeyName, 'OPENROUTER_API_KEY');
+});
+
+test('syncConfiguredEnvProviders auto-registers configured providers and skips unconfigured ones', () => {
+  const providers = new Map<string, { id: string; slug: string; is_active: number }>();
+  const models: Array<{ id: string; provider_id: string }> = [];
+
+  const mockDb = {
+    prepare(sql: string) {
+      if (sql.includes('SELECT id, is_active FROM ai_providers')) {
+        return {
+          get: (id: unknown) => providers.get(String(id)),
+          run: () => ({}),
+        };
+      }
+      if (sql.includes('INSERT INTO ai_providers')) {
+        return {
+          get: () => undefined,
+          run: (id: unknown, slug: unknown) => {
+            providers.set(String(id), { id: String(id), slug: String(slug), is_active: 1 });
+            return { changes: 1 };
+          },
+        };
+      }
+      if (sql.includes('SELECT COUNT(*) as c FROM ai_models')) {
+        return {
+          get: (providerId: unknown) => ({
+            c: models.filter((m) => m.provider_id === String(providerId)).length,
+          }),
+          run: () => ({}),
+        };
+      }
+      if (sql.includes('INSERT OR IGNORE INTO ai_models')) {
+        return {
+          get: () => undefined,
+          run: (id: unknown, providerId: unknown) => {
+            models.push({ id: String(id), provider_id: String(providerId) });
+            return { changes: 1 };
+          },
+        };
+      }
+      return { get: () => undefined, run: () => ({}) };
+    },
+  };
+
+  const res = syncConfiguredEnvProviders(mockDb, {
+    OPENROUTER_API_KEY: 'sk-or-v1-validtestkey123',
+    GEMINI_API_KEY: 'AIzaSyValidTestKey123456',
+    OPENAI_API_KEY: '',
+  });
+
+  assert.deepEqual(res.syncedSlugs, ['openrouter', 'google']);
+  assert.ok(providers.has('prov-openrouter'));
+  assert.ok(providers.has('prov-google'));
+  assert.equal(providers.has('prov-openai'), false);
+  assert.ok(res.addedModelsCount > 0);
 });
 
 test('searchHubDiscoveredModels filters and ranks multi-route models accurately', () => {

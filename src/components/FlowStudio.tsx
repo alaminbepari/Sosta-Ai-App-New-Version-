@@ -1,7 +1,7 @@
 import { Lock } from 'lucide-react';
 import type { AIModelRecord, UserProfile } from '../../shared/types';
 import type { UserQuotaStatus } from '../../shared/quotaPolicy';
-import { UnifiedMediaStudio } from './UnifiedMediaStudio';
+import { UnifiedMediaStudio, type MediaNavigationRequest } from './UnifiedMediaStudio';
 
 export type FlowStudioTab = 'images' | 'videos';
 
@@ -12,6 +12,8 @@ interface FlowStudioProps {
   videoEnabled: boolean;
   user: UserProfile | null;
   models: AIModelRecord[];
+  mediaRequest?: MediaNavigationRequest;
+  onActiveSessionChange?: (sessionId: string | null) => void;
   onCreditsUpdated: (newBalance: number, quotaStatus?: UserQuotaStatus) => void;
   onOpenUpgrade: () => void;
   onOpenAuth: (mode?: 'login' | 'register', reason?: string) => void;
@@ -24,6 +26,8 @@ export function FlowStudio({
   videoEnabled,
   user,
   models,
+  mediaRequest,
+  onActiveSessionChange,
   onCreditsUpdated,
   onOpenUpgrade,
   onOpenAuth,
@@ -72,6 +76,8 @@ export function FlowStudio({
       videoEnabled={videoEnabled}
       user={user}
       models={models}
+      mediaRequest={mediaRequest}
+      onActiveSessionChange={onActiveSessionChange}
       onCreditsUpdated={onCreditsUpdated}
       onOpenUpgrade={onOpenUpgrade}
       onOpenAuth={onOpenAuth}

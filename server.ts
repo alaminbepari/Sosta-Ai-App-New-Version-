@@ -3,9 +3,11 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
-import { initDatabase } from './server/db';
+import { initDatabase, db } from './server/db';
+import { syncConfiguredEnvProviders } from './server/providerModelHub';
 import { hydrateAppStateFromFirestore } from './server/cloudPersistence';
 import { resumeInterruptedMotionJobs } from './server/motionJobRunner';
+import { startAiGuardianScheduler } from './server/aiGuardianService';
 import { authRouter } from './server/routes/authRoutes';
 import { handleMcpOAuthCallback, workspaceRouter } from './server/routes/workspaceRoutes';
 import { powerRouter } from './server/routes/powerRoutes';
@@ -31,6 +33,12 @@ async function startServer() {
       err instanceof Error ? err.message : err
     );
   });
+  const envSync = syncConfiguredEnvProviders(db);
+  if (envSync.syncedSlugs.length > 0) {
+    console.log(
+      `[ProviderSync] Auto-synced configured providers from .env: [${envSync.syncedSlugs.join(', ')}] (+${envSync.addedModelsCount} starter models).`
+    );
+  }
   const app = express();
   app.set('trust proxy', true);
   const isCloudRun = Boolean(
@@ -312,6 +320,7 @@ export function injectQuery(url) {
 
   const httpServer = app.listen(port, '0.0.0.0', () => {
     console.log(`SostaAI server listening on http://localhost:${port}`);
+    startAiGuardianScheduler();
   });
   httpServer.on('error', (err: NodeJS.ErrnoException) => {
     if (err.code === 'EADDRINUSE' && port !== 3000) {

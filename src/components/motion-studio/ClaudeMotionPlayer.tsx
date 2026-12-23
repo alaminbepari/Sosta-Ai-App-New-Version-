@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
   Download,
   Loader2,
   Mic,
@@ -47,6 +50,10 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
   const [playing, setPlaying] = useState(false);
   const [showKaraokeCaptions, setShowKaraokeCaptions] = useState(true);
   const [captionStyleMode, setCaptionStyleMode] = useState<'auto' | 0 | 1 | 2 | 3>('auto');
+  const [captionStyleOpen, setCaptionStyleOpen] = useState(false);
+  const [sceneMenuOpen, setSceneMenuOpen] = useState(false);
+  const captionMenuRef = useRef<HTMLDivElement | null>(null);
+  const sceneMenuRef = useRef<HTMLDivElement | null>(null);
   const sfxCtxRef = useRef<AudioContext | null>(null);
   const lastSfxSceneIdxRef = useRef<number>(-1);
   const [currentTime, setCurrentTime] = useState(0);
@@ -86,8 +93,55 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [liveBgmUrl, setLiveBgmUrl] = useState<string | null>(null);
   const rafRef = useRef<number | null>(null);
   const lastTickRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!captionStyleOpen && !sceneMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        captionStyleOpen &&
+        captionMenuRef.current &&
+        !captionMenuRef.current.contains(e.target as Node)
+      ) {
+        setCaptionStyleOpen(false);
+      }
+      if (
+        sceneMenuOpen &&
+        sceneMenuRef.current &&
+        !sceneMenuRef.current.contains(e.target as Node)
+      ) {
+        setSceneMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [captionStyleOpen, sceneMenuOpen]);
+
+  const activeSceneIdx = useMemo(() => {
+    if (!artifact.scenes.length) return 0;
+    const found = artifact.scenes.findIndex(
+      (sc) => currentTime >= sc.startSec && currentTime <= sc.endSec
+    );
+    return found >= 0 ? found : Math.min(selectedSceneIdx, artifact.scenes.length - 1);
+  }, [artifact.scenes, currentTime, selectedSceneIdx]);
+
+  const activeScene = artifact.scenes[activeSceneIdx];
+
+  const unlockSfxContext = () => {
+    try {
+      if (!sfxCtxRef.current) {
+        sfxCtxRef.current = new AudioContext();
+      }
+      if (sfxCtxRef.current.state === 'suspended') {
+        void sfxCtxRef.current.resume();
+      }
+    } catch {
+      // Ignore AudioContext restriction errors
+    }
+  };
 
   useEffect(() => {
     setArtifact(initialArtifact);
@@ -111,8 +165,67 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
 
   const duration = Math.max(2, Number(artifact.durationInSeconds) || 10);
 
+  // Synthesize lightweight live BGM track matching artifact.bgmMood for preview playback
+  useEffect(() => {
+    let active = true;
+    let revokeUrl: (() => void) | null = null;
+    void mixMotionAudioTracksToWavUrl({
+      durationSec: duration,
+      bgmMood: artifact.bgmMood,
+      sfxEvents: [],
+    })
+      .then((res) => {
+        if (!active) {
+          res.revoke();
+          return;
+        }
+        revokeUrl = res.revoke;
+        setLiveBgmUrl(res.audioUrl);
+      })
+      .catch(() => {
+        if (active) setLiveBgmUrl(null);
+      });
+    return () => {
+      active = false;
+      revokeUrl?.();
+      setLiveBgmUrl(null);
+    };
+  }, [artifact.id, artifact.bgmMood, duration]);
+
+  const syncIframeSubtitleVisibility = () => {
+    try {
+      const doc = iframeRef.current?.contentDocument;
+      if (!doc || !doc.head) return;
+      const styleId = 'sosta-hide-inner-subtitles';
+      if (!doc.getElementById(styleId)) {
+        const style = doc.createElement('style');
+        style.id = styleId;
+        style.textContent = `
+          .subtitle-bar, #subtitle-pill,
+          [id*="sub" i]:not(svg):not(g),
+          [class*="sub" i]:not(svg):not(g),
+          [id*="caption" i]:not(svg):not(g),
+          [class*="caption" i]:not(svg):not(g) {
+            opacity: 0 !important;
+            visibility: hidden !important;
+            pointer-events: none !important;
+          }
+        `;
+        doc.head.appendChild(style);
+      }
+    } catch {
+      // Ignore cross-origin iframe errors
+    }
+  };
+
   const postSeekToIframe = (timeSec: number, isPlaying: boolean) => {
     try {
+      const win = iframeRef.current?.contentWindow as
+        | (Window & { __motionRender?: (t: number) => void })
+        | null;
+      if (win && typeof win.__motionRender === 'function') {
+        win.__motionRender(timeSec);
+      }
       iframeRef.current?.contentWindow?.postMessage(
         { type: 'motion-seek', timeSec, playing: isPlaying },
         '*'
@@ -130,6 +243,9 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
       if (audioRef.current && !audioRef.current.paused) {
         audioRef.current.pause();
       }
+      if (bgmAudioRef.current && !bgmAudioRef.current.paused) {
+        bgmAudioRef.current.pause();
+      }
       postSeekToIframe(currentTime, false);
       return;
     }
@@ -141,8 +257,16 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
       }
       void audioRef.current.play().catch(() => {});
     }
+    if (liveBgmUrl && bgmAudioRef.current) {
+      bgmAudioRef.current.muted = muted;
+      bgmAudioRef.current.volume = 0.22;
+      if (Math.abs(bgmAudioRef.current.currentTime - currentTime) > 0.35) {
+        bgmAudioRef.current.currentTime = Math.min(duration, Math.max(0, currentTime));
+      }
+      void bgmAudioRef.current.play().catch(() => {});
+    }
 
-    postSeekToIframe(currentTime, true);
+    postSeekToIframe(currentTime, false);
 
     const step = (ts: number) => {
       if (lastTickRef.current === null) lastTickRef.current = ts;
@@ -161,9 +285,15 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
             audioRef.current.pause();
             audioRef.current.currentTime = 0;
           }
+          if (bgmAudioRef.current) {
+            bgmAudioRef.current.pause();
+            bgmAudioRef.current.currentTime = 0;
+          }
           postSeekToIframe(0, false);
           return 0;
         }
+        // Frame-accurate sync: drive iframe animation directly from the audio master clock
+        postSeekToIframe(next, false);
         if (!muted && artifact.scenes.length > 0) {
           const activeIdx = artifact.scenes.findIndex(
             (s) => next >= s.startSec && next < s.endSec
@@ -173,19 +303,16 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
             const cue = artifact.scenes[activeIdx]?.sfxCue;
             if (cue && cue !== 'none') {
               try {
-                if (!sfxCtxRef.current) {
-                  sfxCtxRef.current = new AudioContext();
+                unlockSfxContext();
+                if (sfxCtxRef.current) {
+                  scheduleMotionSfxCue(
+                    sfxCtxRef.current,
+                    sfxCtxRef.current.destination,
+                    cue,
+                    sfxCtxRef.current.currentTime,
+                    0.42
+                  );
                 }
-                if (sfxCtxRef.current.state === 'suspended') {
-                  void sfxCtxRef.current.resume();
-                }
-                scheduleMotionSfxCue(
-                  sfxCtxRef.current,
-                  sfxCtxRef.current.destination,
-                  cue,
-                  sfxCtxRef.current.currentTime,
-                  0.38
-                );
               } catch {
                 // Ignore WebAudio autoplay restrictions
               }
@@ -207,6 +334,9 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
     if (audioRef.current) {
       audioRef.current.muted = muted;
     }
+    if (bgmAudioRef.current) {
+      bgmAudioRef.current.muted = muted;
+    }
     try {
       iframeRef.current?.contentWindow?.postMessage({ type: 'motion-mute', muted }, '*');
     } catch {
@@ -220,29 +350,48 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
     if (audioRef.current) {
       audioRef.current.currentTime = clamped;
     }
-    postSeekToIframe(clamped, playing);
+    if (bgmAudioRef.current) {
+      bgmAudioRef.current.currentTime = clamped;
+    }
+    postSeekToIframe(clamped, false);
   };
 
   const handleTogglePlay = () => {
     setPlaying((p) => {
       const next = !p;
-      if (next && audioUrl && audioRef.current) {
-        audioRef.current.muted = muted;
-        void audioRef.current.play().catch(() => {});
+      if (next) {
+        unlockSfxContext();
+        if (audioUrl && audioRef.current) {
+          audioRef.current.muted = muted;
+          void audioRef.current.play().catch(() => {});
+        }
+        if (liveBgmUrl && bgmAudioRef.current) {
+          bgmAudioRef.current.muted = muted;
+          bgmAudioRef.current.volume = 0.22;
+          void bgmAudioRef.current.play().catch(() => {});
+        }
       }
       return next;
     });
   };
 
   const handleRestart = () => {
+    unlockSfxContext();
+    lastSfxSceneIdxRef.current = -1;
     setCurrentTime(0);
     if (audioRef.current) {
       audioRef.current.currentTime = 0;
       audioRef.current.muted = muted;
       void audioRef.current.play().catch(() => {});
     }
+    if (bgmAudioRef.current) {
+      bgmAudioRef.current.currentTime = 0;
+      bgmAudioRef.current.muted = muted;
+      bgmAudioRef.current.volume = 0.22;
+      void bgmAudioRef.current.play().catch(() => {});
+    }
     setPlaying(true);
-    postSeekToIframe(0, true);
+    postSeekToIframe(0, false);
   };
 
   const handleEditWithClaude = async (opts?: {
@@ -404,6 +553,30 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
     }
   };
 
+  const stageBoxRef = useRef<HTMLDivElement | null>(null);
+  const [stageScale, setStageScale] = useState(1);
+  const nativeWidth = Math.max(320, Number(artifact.width) || (artifact.aspectRatio === '9:16' ? 720 : artifact.aspectRatio === '1:1' ? 1080 : 1280));
+  const nativeHeight = Math.max(320, Number(artifact.height) || (artifact.aspectRatio === '9:16' ? 1280 : artifact.aspectRatio === '1:1' ? 1080 : 720));
+
+  useEffect(() => {
+    const el = stageBoxRef.current;
+    if (!el) return;
+    const updateScale = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setStageScale(Math.min(rect.width / nativeWidth, rect.height / nativeHeight));
+      }
+    };
+    updateScale();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateScale);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', updateScale);
+    return () => window.removeEventListener('resize', updateScale);
+  }, [nativeWidth, nativeHeight]);
+
   const aspectBoxClass = useMemo(() => {
     if (artifact.aspectRatio === '9:16') return 'aspect-[9/16] max-h-[520px] mx-auto';
     if (artifact.aspectRatio === '1:1') return 'aspect-square max-h-[460px] mx-auto';
@@ -413,6 +586,7 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
   return (
     <div className="rounded-2xl border border-[#E5E5E5] dark:border-[#2e2e2e] bg-[#FAFAFA] dark:bg-[#1e1e1e] overflow-hidden shadow-sm">
       {audioUrl && <audio ref={audioRef} src={audioUrl} preload="auto" className="hidden" />}
+      {liveBgmUrl && <audio ref={bgmAudioRef} src={liveBgmUrl} preload="auto" loop className="hidden" />}
 
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[#E5E5E5] dark:border-[#2e2e2e] bg-white dark:bg-[#212121]">
@@ -432,6 +606,14 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
             </span>
             <span>·</span>
             <span>{Math.round(duration)}s</span>
+            {typeof artifact.totalTokens === 'number' && artifact.totalTokens > 0 && (
+              <>
+                <span>·</span>
+                <span className="font-mono tabular-nums">
+                  {artifact.totalTokens.toLocaleString()} tokens
+                </span>
+              </>
+            )}
           </div>
         </div>
 
@@ -456,14 +638,26 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
 
       {/* Video Stage */}
       <div className="p-4 bg-[#0B0F19]">
-        <div className={`relative rounded-xl overflow-hidden bg-black border border-white/10 shadow-2xl ${aspectBoxClass}`}>
+        <div
+          ref={stageBoxRef}
+          className={`relative rounded-xl overflow-hidden bg-black border border-white/10 shadow-2xl ${aspectBoxClass}`}
+        >
           <iframe
             ref={iframeRef}
             title={artifact.title}
             srcDoc={artifact.htmlCode}
             sandbox="allow-scripts allow-same-origin"
-            onLoad={() => postSeekToIframe(currentTime, playing)}
-            className="w-full h-full border-0 block"
+            onLoad={() => {
+              syncIframeSubtitleVisibility();
+              postSeekToIframe(currentTime, playing);
+            }}
+            style={{
+              width: `${nativeWidth}px`,
+              height: `${nativeHeight}px`,
+              transform: `scale(${stageScale})`,
+              transformOrigin: 'top left',
+            }}
+            className="border-0 block"
           />
           {activeKaraokeWords && (() => {
             const styleSeed = (artifact.id || artifact.title || '')
@@ -570,26 +764,58 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
             CC
           </button>
           {showKaraokeCaptions && (
-            <button
-              type="button"
-              onClick={() =>
-                setCaptionStyleMode((prev) =>
-                  prev === 'auto' ? 0 : prev === 0 ? 1 : prev === 1 ? 2 : prev === 2 ? 3 : 'auto'
-                )
-              }
-              className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-neutral-200 text-[10px] font-medium transition"
-              title="Cycle subtitle style (Auto rotates per scene)"
-            >
-              {captionStyleMode === 'auto'
-                ? 'Style: Auto'
-                : captionStyleMode === 0
-                  ? 'Style: Minimal'
-                  : captionStyleMode === 1
-                    ? 'Style: Glass'
-                    : captionStyleMode === 2
-                      ? 'Style: Emerald'
-                      : 'Style: Amber'}
-            </button>
+            <div ref={captionMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setCaptionStyleOpen((o) => !o)}
+                aria-expanded={captionStyleOpen}
+                className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-neutral-200 text-[10px] font-medium transition"
+                title="Choose subtitle style"
+              >
+                {captionStyleMode === 'auto'
+                  ? 'Style: Auto'
+                  : captionStyleMode === 0
+                    ? 'Style: Minimal'
+                    : captionStyleMode === 1
+                      ? 'Style: Glass'
+                      : captionStyleMode === 2
+                        ? 'Style: Emerald'
+                        : 'Style: Amber'}
+              </button>
+              {captionStyleOpen && (
+                <div className="absolute bottom-full mb-2 right-0 z-50 w-44 rounded-xl bg-neutral-900 border border-white/15 shadow-2xl p-1 space-y-0.5">
+                  {(
+                    [
+                      { key: 'auto', label: 'Auto (Per Scene)' },
+                      { key: 0, label: 'Minimal' },
+                      { key: 1, label: 'Glass Pill' },
+                      { key: 2, label: 'Emerald Accent' },
+                      { key: 3, label: 'Amber Highlight' },
+                    ] as const
+                  ).map((item) => {
+                    const isActive = captionStyleMode === item.key;
+                    return (
+                      <button
+                        key={String(item.key)}
+                        type="button"
+                        onClick={() => {
+                          setCaptionStyleMode(item.key);
+                          setCaptionStyleOpen(false);
+                        }}
+                        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[11px] text-left transition ${
+                          isActive
+                            ? 'bg-amber-500/20 text-amber-300 font-semibold'
+                            : 'text-neutral-200 hover:bg-white/10'
+                        }`}
+                      >
+                        <span>{item.label}</span>
+                        {isActive && <Check className="w-3 h-3 text-amber-400" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           )}
           <button
             type="button"
@@ -626,39 +852,99 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
           )}
         </div>
 
-        {/* Scene Jump Pills & Edit Scene Panel (with Voiceover Script + Design Editor) */}
+        {/* Compact Scene Stepper & Edit Scene Panel */}
         <div className="mt-3 space-y-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {artifact.scenes.map((sc, idx) => {
-              const isActive = currentTime >= sc.startSec && currentTime <= sc.endSec;
-              const isSelected = showSceneEditor && selectedSceneIdx === idx;
-              return (
+          <div className="flex items-center justify-between gap-2">
+            {artifact.scenes.length > 0 && (
+              <div ref={sceneMenuRef} className="relative flex items-center gap-1">
                 <button
-                  key={sc.id || idx}
                   type="button"
                   onClick={() => {
-                    setSelectedSceneIdx(idx);
-                    setShowSceneEditor(true);
-                    handleSeek(sc.startSec + 0.05);
+                    const prevIdx = Math.max(0, activeSceneIdx - 1);
+                    setSelectedSceneIdx(prevIdx);
+                    handleSeek(artifact.scenes[prevIdx].startSec + 0.05);
                   }}
-                  className={`px-2 py-1 rounded-md text-[10px] font-medium transition ${
-                    isSelected
-                      ? 'bg-amber-400 text-neutral-950 font-semibold ring-2 ring-amber-300/60'
-                      : isActive
-                      ? 'bg-amber-500 text-neutral-950 font-semibold'
-                      : 'bg-white/10 hover:bg-white/15 text-neutral-300'
-                  }`}
+                  disabled={activeSceneIdx <= 0}
+                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-neutral-200 disabled:opacity-35 transition"
+                  title="Previous Scene"
+                  aria-label="Previous Scene"
                 >
-                  {idx + 1}. {sc.title}
+                  <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
-              );
-            })}
+
+                <button
+                  type="button"
+                  onClick={() => setSceneMenuOpen((o) => !o)}
+                  aria-expanded={sceneMenuOpen}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-medium text-neutral-200 transition max-w-[220px]"
+                  title="Click to jump to any scene"
+                >
+                  <span className="text-amber-400 font-semibold tabular-nums shrink-0">
+                    Scene {activeSceneIdx + 1} / {artifact.scenes.length}
+                  </span>
+                  {activeScene?.title && (
+                    <span className="text-neutral-400 truncate hidden sm:inline">
+                      · {activeScene.title}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextIdx = Math.min(artifact.scenes.length - 1, activeSceneIdx + 1);
+                    setSelectedSceneIdx(nextIdx);
+                    handleSeek(artifact.scenes[nextIdx].startSec + 0.05);
+                  }}
+                  disabled={activeSceneIdx >= artifact.scenes.length - 1}
+                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-neutral-200 disabled:opacity-35 transition"
+                  title="Next Scene"
+                  aria-label="Next Scene"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+
+                {sceneMenuOpen && (
+                  <div className="absolute bottom-full mb-2 left-0 z-50 w-64 max-h-60 overflow-y-auto rounded-xl bg-neutral-900 border border-white/15 shadow-2xl p-1.5 space-y-0.5">
+                    {artifact.scenes.map((sc, idx) => {
+                      const isCurrent = idx === activeSceneIdx;
+                      return (
+                        <button
+                          key={sc.id || idx}
+                          type="button"
+                          onClick={() => {
+                            setSelectedSceneIdx(idx);
+                            handleSeek(sc.startSec + 0.05);
+                            setSceneMenuOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[11px] text-left transition ${
+                            isCurrent
+                              ? 'bg-amber-500/20 text-amber-300 font-semibold'
+                              : 'text-neutral-200 hover:bg-white/10'
+                          }`}
+                        >
+                          <span className="truncate">
+                            {idx + 1}. {sc.title}
+                          </span>
+                          <span className="text-[10px] text-neutral-400 font-mono tabular-nums shrink-0">
+                            {sc.startSec.toFixed(0)}s
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             <button
               type="button"
               data-testid="motion-edit-scene-btn"
-              onClick={() => setShowSceneEditor((s) => !s)}
-              className={`ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-semibold transition ${
+              onClick={() => {
+                setSelectedSceneIdx(activeSceneIdx);
+                setShowSceneEditor((s) => !s);
+              }}
+              className={`ml-auto inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition ${
                 showSceneEditor
                   ? 'bg-amber-500 text-neutral-950'
                   : 'bg-white/10 hover:bg-white/20 text-amber-300'

@@ -74,6 +74,9 @@ export interface ClaudeMotionArtifact {
   claudeModelUsed?: string;
   directorNotes?: string;
   usedFallback?: boolean;
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
 }
 
 export function getClaudeMotionDimensions(aspectRatio: ClaudeMotionAspectRatio): {

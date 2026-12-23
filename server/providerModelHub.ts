@@ -10,6 +10,7 @@ import {
 } from '../shared/providerFamilies';
 import type { ModelCapability } from '../shared/types';
 import {
+  isProviderEnvConfigured,
   normalizeProviderBaseUrl,
   resolveFreeModelApiKeyChain,
   resolveProviderApiKey,
@@ -41,6 +42,114 @@ export const OFFICIAL_PROVIDER_PRESETS: readonly ProviderPreset[] = [
     defaultTimeoutMs: 90000,
     defaultRateLimitRpm: 120,
     protocol: 'openrouter',
+  },
+  {
+    id: 'prov-google',
+    slug: 'google',
+    name: 'Google Gemini',
+    shortDescription: 'Official Google Gemini 2.5 Pro/Flash, Imagen 3 & Veo 2 direct API',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    envKeyName: 'GEMINI_API_KEY',
+    defaultFamilyId: 'gemini',
+    defaultTimeoutMs: 60000,
+    defaultRateLimitRpm: 120,
+    protocol: 'google',
+  },
+  {
+    id: 'prov-openai',
+    slug: 'openai',
+    name: 'OpenAI',
+    shortDescription: 'Official GPT-5, GPT-4.1, GPT-4o, o3/o4-mini & GPT Image 1 direct API',
+    baseUrl: 'https://api.openai.com/v1',
+    envKeyName: 'OPENAI_API_KEY',
+    defaultFamilyId: 'chatgpt',
+    defaultTimeoutMs: 60000,
+    defaultRateLimitRpm: 90,
+    protocol: 'openai',
+  },
+  {
+    id: 'prov-anthropic',
+    slug: 'anthropic',
+    name: 'Anthropic (Claude)',
+    shortDescription: 'Official Claude Opus 4.1, Sonnet 4.5 & Haiku direct Anthropic API',
+    baseUrl: 'https://api.anthropic.com/v1',
+    envKeyName: 'ANTHROPIC_API_KEY',
+    defaultFamilyId: 'claude',
+    defaultTimeoutMs: 90000,
+    defaultRateLimitRpm: 60,
+    protocol: 'anthropic',
+  },
+  {
+    id: 'prov-groq',
+    slug: 'groq',
+    name: 'Groq (Ultra-Fast)',
+    shortDescription: 'Ultra-low-latency Llama, Qwen, DeepSeek & Mixtral inference via Groq',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    envKeyName: 'GROQ_API_KEY',
+    defaultFamilyId: 'chatgpt',
+    defaultTimeoutMs: 45000,
+    defaultRateLimitRpm: 120,
+    protocol: 'openai_compatible',
+  },
+  {
+    id: 'prov-deepseek',
+    slug: 'deepseek',
+    name: 'DeepSeek',
+    shortDescription: 'Official DeepSeek Chat & DeepSeek R1 reasoning API',
+    baseUrl: 'https://api.deepseek.com/v1',
+    envKeyName: 'DEEPSEEK_API_KEY',
+    defaultFamilyId: 'chatgpt',
+    defaultTimeoutMs: 60000,
+    defaultRateLimitRpm: 90,
+    protocol: 'openai_compatible',
+  },
+  {
+    id: 'prov-mistral',
+    slug: 'mistral',
+    name: 'Mistral AI',
+    shortDescription: 'Official Mistral Large, Codestral & Pixtral models',
+    baseUrl: 'https://api.mistral.ai/v1',
+    envKeyName: 'MISTRAL_API_KEY',
+    defaultFamilyId: 'chatgpt',
+    defaultTimeoutMs: 60000,
+    defaultRateLimitRpm: 90,
+    protocol: 'openai_compatible',
+  },
+  {
+    id: 'prov-xai',
+    slug: 'xai',
+    name: 'xAI (Grok)',
+    shortDescription: 'Official Grok frontier reasoning & vision API',
+    baseUrl: 'https://api.x.ai/v1',
+    envKeyName: 'XAI_API_KEY',
+    defaultFamilyId: 'grok',
+    defaultTimeoutMs: 60000,
+    defaultRateLimitRpm: 90,
+    protocol: 'openai_compatible',
+  },
+  {
+    id: 'prov-together',
+    slug: 'together',
+    name: 'Together AI',
+    shortDescription: 'Open-weights Llama, Qwen, DeepSeek & FLUX models on Together AI',
+    baseUrl: 'https://api.together.xyz/v1',
+    envKeyName: 'TOGETHER_API_KEY',
+    defaultFamilyId: 'chatgpt',
+    defaultTimeoutMs: 60000,
+    defaultRateLimitRpm: 90,
+    protocol: 'openai_compatible',
+  },
+  {
+    id: 'prov-perplexity',
+    slug: 'perplexity',
+    name: 'Perplexity Sonar',
+    shortDescription: 'Real-time web-grounded Sonar search & research models',
+    baseUrl: 'https://api.perplexity.ai',
+    envKeyName: 'PERPLEXITY_API_KEY',
+    defaultFamilyId: 'chatgpt',
+    defaultTimeoutMs: 60000,
+    defaultRateLimitRpm: 60,
+    protocol: 'openai_compatible',
   },
 ];
 
@@ -1180,4 +1289,112 @@ export function clearProviderRouteCache(providerId?: string): void {
   } else {
     routeCache.clear();
   }
+}
+
+export interface ProviderSyncDatabaseLike {
+  prepare: (sql: string) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    get: (...args: any[]) => unknown;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    run: (...args: any[]) => unknown;
+  };
+}
+
+/**
+ * Automatically registers and activates any official provider whose API key is
+ * configured in `.env` / `process.env`, and seeds starter models if none exist yet.
+ * Unconfigured providers are left untouched so the Admin Dashboard stays clean.
+ */
+export function syncConfiguredEnvProviders(
+  dbInstance: ProviderSyncDatabaseLike,
+  env: Record<string, string | undefined> = process.env
+): { syncedSlugs: string[]; addedModelsCount: number } {
+  const nowIso = new Date().toISOString();
+  const syncedSlugs: string[] = [];
+  let addedModelsCount = 0;
+
+  const selectProviderStmt = dbInstance.prepare('SELECT id, is_active FROM ai_providers WHERE id = ?');
+  const upsertProviderStmt = dbInstance.prepare(`
+    INSERT INTO ai_providers (
+      id, slug, name, base_url, env_key_name, is_active, timeout_ms, max_retries, rate_limit_rpm, updated_at
+    ) VALUES (?, ?, ?, ?, ?, 1, ?, 2, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      is_active = 1,
+      updated_at = excluded.updated_at
+  `);
+  const countModelsStmt = dbInstance.prepare('SELECT COUNT(*) as c FROM ai_models WHERE provider_id = ?');
+  const insertModelStmt = dbInstance.prepare(`
+    INSERT OR IGNORE INTO ai_models (
+      id, provider_id, model_key, display_name, description, capabilities_json,
+      provider_input_cost_per_1m, provider_output_cost_per_1m,
+      credit_cost_base, credit_cost_per_1k_tokens,
+      max_input_tokens, max_output_tokens, min_plan_tier, is_active, assigned_family_id, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+  `);
+
+  for (const preset of OFFICIAL_PROVIDER_PRESETS) {
+    const keyVal = env[preset.envKeyName]?.trim();
+    const isConfigured =
+      env === process.env
+        ? isProviderEnvConfigured(preset.envKeyName)
+        : Boolean(keyVal && keyVal.length >= 8 && !keyVal.startsWith('MY_'));
+
+    if (!isConfigured) continue;
+
+    const existing = selectProviderStmt.get(preset.id) as { id: string; is_active: number } | undefined;
+    if (!existing || !existing.is_active) {
+      upsertProviderStmt.run(
+        preset.id,
+        preset.slug,
+        preset.name,
+        preset.baseUrl,
+        preset.envKeyName,
+        preset.defaultTimeoutMs,
+        preset.defaultRateLimitRpm,
+        nowIso
+      );
+      syncedSlugs.push(preset.slug);
+    }
+
+    const modelCountRow = countModelsStmt.get(preset.id) as { c: number } | undefined;
+    if ((modelCountRow?.c ?? 0) === 0) {
+      const curated = getCuratedCatalogForProvider({
+        id: preset.id,
+        slug: preset.slug,
+        name: preset.name,
+        baseUrl: preset.baseUrl,
+        envKeyName: preset.envKeyName,
+        isActive: true,
+      });
+      for (const m of curated) {
+        const cleanKeySlug = m.modelKey
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 48);
+        const modelId = `mdl-${preset.slug}-${cleanKeySlug}`;
+        insertModelStmt.run(
+          modelId,
+          preset.id,
+          m.modelKey,
+          m.displayName,
+          m.description,
+          JSON.stringify(m.capabilities),
+          m.providerInputCostPer1m,
+          m.providerOutputCostPer1m,
+          m.creditCostBase,
+          m.creditCostPer1kTokens,
+          m.maxInputTokens,
+          m.maxOutputTokens,
+          m.minPlanTier,
+          m.vendorFamilyId || preset.defaultFamilyId,
+          nowIso,
+          nowIso
+        );
+        addedModelsCount++;
+      }
+    }
+  }
+
+  return { syncedSlugs, addedModelsCount };
 }

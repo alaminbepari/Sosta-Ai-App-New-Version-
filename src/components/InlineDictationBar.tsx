@@ -400,13 +400,17 @@ export function InlineDictationBar({
               className="flex-1 h-7 flex items-center justify-between gap-[3px] overflow-hidden"
               aria-hidden="true"
             >
-              {levels.map((lvl, idx) => (
-                <span
-                  key={idx}
-                  className="w-[2.5px] rounded-full bg-[#1F1F1F] dark:bg-[#ECECEC] transition-[height] duration-75"
-                  style={{ height: `${Math.round(Math.max(4, lvl * 26))}px` }}
-                />
-              ))}
+              {levels.map((lvl, idx) => {
+                const waveFloor = 6 + ((idx * 7) % 9);
+                const barHeight = Math.min(26, Math.round(Math.max(waveFloor, lvl * 26)));
+                return (
+                  <span
+                    key={idx}
+                    className="w-[3px] rounded-full bg-emerald-500/85 dark:bg-emerald-400/90 transition-[height] duration-75"
+                    style={{ height: `${barHeight}px` }}
+                  />
+                );
+              })}
             </div>
             <span className="text-[12.5px] font-mono tabular-nums text-[#6B6B6B] dark:text-[#A1A1AA] shrink-0">
               {formatRecordingDuration(elapsedSeconds)}
@@ -421,7 +425,7 @@ export function InlineDictationBar({
         disabled={isTranscribing}
         aria-label="Transcribe voice input"
         title="Done"
-        className="w-10 h-10 rounded-full shrink-0 inline-flex items-center justify-center bg-[#0D0D0D] hover:bg-[#262626] dark:bg-white dark:text-[#0D0D0D] text-white active:scale-95 transition-all disabled:opacity-50"
+        className="w-10 h-10 rounded-full shrink-0 inline-flex items-center justify-center bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm active:scale-95 transition-all disabled:opacity-50"
       >
         {isTranscribing ? (
           <Loader2 className="w-[17px] h-[17px] animate-spin" />
