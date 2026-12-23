@@ -213,10 +213,10 @@ export function ModelSelectorDropdown({
         open ? 'bg-[#F2F2F2] dark:bg-[#2F2F2F]' : 'hover:bg-[#F4F4F4] dark:hover:bg-[#2C2C2C]'
       }`
     : isComposer
-    ? `group inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-[36px] px-2.5 rounded-full text-[12.5px] sm:text-[13px] font-medium tracking-[-0.005em] text-[#262626] dark:text-[#E5E5E5] transition-all duration-150 max-w-full sm:max-w-[240px] md:max-w-[270px] min-w-0 cursor-pointer select-none active:scale-[0.98] disabled:opacity-50 disabled:cursor-default ${
+    ? `group inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full text-[11.5px] font-medium tracking-[-0.005em] border border-[#E4E4E7] dark:border-[#3F3F46] text-[#262626] dark:text-[#E5E5E5] transition-all duration-150 max-w-[150px] sm:max-w-[220px] md:max-w-[260px] min-w-0 cursor-pointer select-none active:scale-[0.98] disabled:opacity-50 disabled:cursor-default ${
         open
           ? 'bg-[#EAEAEA] dark:bg-[#3A3A3A] text-[#0D0D0D] dark:text-white'
-          : 'bg-[#F4F4F6] dark:bg-[#343436] sm:bg-transparent sm:dark:bg-transparent hover:bg-[#EFEFEF] dark:hover:bg-[#383838]'
+          : 'bg-[#F4F4F5] dark:bg-[#2F2F2F] hover:bg-[#EAEAEB] dark:hover:bg-[#383838]'
       }`
     : `w-full min-h-[42px] flex items-center justify-between gap-2 rounded-xl border border-[#DCDCDC] dark:border-[#3A3A3A] bg-white dark:bg-[#262626] px-3.5 py-2 text-[13.5px] font-medium text-[#0D0D0D] dark:text-[#ECECEC] hover:border-[#BDBDBD] dark:hover:border-[#525252] focus:outline-none focus:ring-2 focus:ring-[#0D0D0D]/15 dark:focus:ring-white/20 transition-all duration-200 cursor-pointer text-left`;
 
@@ -263,12 +263,12 @@ export function ModelSelectorDropdown({
         )}
         <span className="truncate">{triggerText}</span>
         {isAutoSelected && resolvedAutoModel && isComposer && (
-          <span className="hidden sm:inline text-[11px] font-normal text-[#737373] dark:text-[#A1A1AA] truncate">
+          <span className="hidden md:inline text-[10.5px] font-normal text-[#737373] dark:text-[#A1A1AA] truncate">
             · {resolvedAutoModel.displayName}
           </span>
         )}
         <ChevronDown
-          className={`w-3.5 h-3.5 shrink-0 text-[#737373] dark:text-[#A1A1AA] transition-transform duration-200 ease-out ${
+          className={`${isComposer ? 'w-3 h-3 opacity-60' : 'w-3.5 h-3.5'} shrink-0 text-[#737373] dark:text-[#A1A1AA] transition-transform duration-200 ease-out ${
             open ? 'rotate-180 text-[#0D0D0D] dark:text-white' : ''
           }`}
         />

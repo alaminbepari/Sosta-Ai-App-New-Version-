@@ -2779,7 +2779,7 @@ export function ChatInterface({
                                 : 'Medium'
                           } (click to change or turn off)`
                     }
-                    className={`h-8 px-2.5 rounded-full inline-flex items-center gap-1.5 text-xs font-medium shrink-0 transition-all active:scale-95 disabled:opacity-40 ${
+                    className={`w-8 h-8 rounded-full inline-flex items-center justify-center shrink-0 transition-all active:scale-95 disabled:opacity-40 ${
                       reasoningEffort === 'off'
                         ? 'bg-[#F4F4F5] dark:bg-[#2F2F2F] text-[#52525B] dark:text-[#A1A1AA] border border-[#E4E4E7] dark:border-[#3F3F46] hover:bg-[#EAEAEB] dark:hover:bg-[#383838]'
                         : reasoningEffort === 'xhigh'
@@ -2789,23 +2789,7 @@ export function ChatInterface({
                             : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/30 hover:bg-amber-500/15'
                     }`}
                   >
-                    <Brain className="w-3.5 h-3.5 shrink-0" />
-                    <span className="text-[11px] font-medium">
-                      {reasoningEffort === 'off'
-                        ? 'Auto'
-                        : reasoningEffort === 'low'
-                          ? 'Fast'
-                          : reasoningEffort === 'xhigh'
-                            ? 'Max'
-                            : reasoningEffort === 'high'
-                              ? 'High'
-                              : 'Med'}
-                    </span>
-                    <ChevronDown
-                      className={`w-3 h-3 opacity-60 transition-transform duration-150 ${
-                        thinkingMenuOpen ? 'rotate-180' : ''
-                      }`}
-                    />
+                    <Brain className="w-4 h-4 shrink-0" />
                   </button>
 
                   <AnimatePresence>
@@ -2891,7 +2875,7 @@ export function ChatInterface({
                 </div>
 
                 {/* Inline Model Switcher (filtered strictly by top-bar AI provider selection) */}
-                <div className="min-w-0 flex-1 @[480px]:flex-initial">
+                <div className="min-w-0 shrink">
                   <ModelSelectorDropdown
                     models={familyModels}
                     selectedModelId={activeModel?.id || ''}
@@ -2978,37 +2962,7 @@ export function ChatInterface({
                     >
                       <ArrowUp className="w-[18px] h-[18px] stroke-[2.3]" />
                     </motion.button>
-                  ) : false && voiceChatEnabled ? (
-                    <motion.button
-                      key="action-voice"
-                      variants={composerActionVariants}
-                      initial="initial"
-                      animate="animate"
-                      exit="exit"
-                      type="button"
-                      onClick={handleOpenVoiceChat}
-                      aria-label="Start live voice chat"
-                      title="Live Voice (Auto language)"
-                      className="w-9 h-9 rounded-full shrink-0 inline-flex items-center justify-center bg-amber-500 hover:bg-amber-400 text-neutral-950 shadow-[0_2px_10px_rgba(37,99,235,0.32)] active:scale-95 transition-colors duration-150"
-                    >
-                      <AudioLines className="w-[19px] h-[19px] stroke-[2.1]" />
-                    </motion.button>
-                  ) : (
-                    <motion.button
-                      key="action-disabled"
-                      variants={composerActionVariants}
-                      initial="initial"
-                      animate="animate"
-                      exit="exit"
-                      type="button"
-                      onClick={handleSend}
-                      disabled
-                      aria-label="Send message"
-                      className="w-9 h-9 rounded-full shrink-0 inline-flex items-center justify-center bg-[#A3BCF7] dark:bg-[#2F4B85] text-white/95 transition-colors duration-150 disabled:cursor-default"
-                    >
-                      <ArrowUp className="w-[18px] h-[18px] stroke-[2.3]" />
-                    </motion.button>
-                  )}
+                  ) : null}
                 </AnimatePresence>
               </div>
             </div>
