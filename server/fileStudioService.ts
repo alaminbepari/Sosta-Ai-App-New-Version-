@@ -476,6 +476,167 @@ export function shouldPreferBuiltInDesign(
   return false;
 }
 
+function extractDesignHtmlDocument(raw: string, width: number, height: number): string | null {
+  let text = (raw || '').trim();
+  const fenceMatch = text.match(/```(?:html)?\s*([\s\S]*?)```/i);
+  if (fenceMatch && fenceMatch[1]) {
+    text = fenceMatch[1].trim();
+  } else {
+    text = text.replace(/^```(?:html)?\s*/i, '').replace(/```\s*$/i, '').trim();
+  }
+  const docIdx = text.search(/<!doctype\s+html/i);
+  const htmlIdx = text.search(/<html[\s>]/i);
+  const startIdx = docIdx !== -1 ? docIdx : htmlIdx;
+  if (startIdx !== -1) {
+    let extracted = text.slice(startIdx);
+    const endIdx = extracted.search(/<\/html\s*>/i);
+    if (endIdx !== -1) {
+      extracted = extracted.slice(0, endIdx + 7);
+    } else if (extracted.length >= 200) {
+      if (!/<\/body\s*>/i.test(extracted)) extracted += '\n</body>';
+      extracted += '\n</html>';
+    }
+    if (extracted.length >= 200) {
+      return extracted;
+    }
+  }
+  // If the model returned a raw <svg> or fragment, wrap it in a crisp full-bleed HTML shell
+  if (/<svg[\s>]/i.test(text) || /<div[\s>]/i.test(text)) {
+    return `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: ${width}px; height: ${height}px; overflow: hidden; background: #090d16; font-family: 'Inter', 'Noto Sans Bengali', 'Noto Serif Bengali', 'Nirmala UI', system-ui, sans-serif; }
+</style>
+</head>
+<body>${text}</body>
+</html>`;
+  }
+  return null;
+}
+
+async function renderHtmlToHdPngBuffer(
+  html: string,
+  width: number,
+  height: number
+): Promise<Buffer | null> {
+  const executablePath = resolvePlaywrightChromiumExecutable();
+  if (!executablePath) return null;
+
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | null = null;
+  try {
+    browser = await chromium.launch({
+      executablePath,
+      headless: true,
+      timeout: 15_000,
+      args: [
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--disable-dev-shm-usage',
+        '--disable-gpu',
+      ],
+    });
+    const context = await browser.newContext({
+      viewport: { width, height },
+      deviceScaleFactor: 2,
+    });
+    const page = await context.newPage();
+    // Self-contained lifetime guarantee: block external network calls so renders never hang or fail offline
+    await page.route('**/*', (route) => {
+      const url = route.request().url();
+      if (url.startsWith('data:') || url.startsWith('blob:') || url === 'about:blank') {
+        return route.continue();
+      }
+      return route.abort();
+    });
+    await page.setContent(html, { waitUntil: 'load', timeout: 12_000 });
+    await page.evaluate(async () => {
+      if (document.fonts && document.fonts.ready) {
+        await document.fonts.ready;
+      }
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    });
+    const pngUint8 = await page.screenshot({
+      type: 'png',
+      fullPage: false,
+      clip: { x: 0, y: 0, width, height },
+    });
+    const buf = Buffer.from(pngUint8);
+    return buf.length > 500 ? buf : null;
+  } catch (err) {
+    console.warn(
+      '[FileStudio] Built-in HD PNG render failed, falling back to SVG:',
+      err instanceof Error ? err.message : err
+    );
+    return null;
+  } finally {
+    if (browser) {
+      await browser.close().catch(() => {});
+    }
+  }
+}
+
+async function generateBuiltInHdStudioPng(params: {
+  prompt: string;
+  aspectRatio: FileStudioAspectRatio;
+  style: FileStudioImageStyle;
+  preferredModelId?: string;
+  reasoningEffort?: ReasoningEffortLevel;
+  attachments?: AttachmentPayload[];
+  signal?: AbortSignal;
+}): Promise<{ png: Buffer | null; svgFallback: string; modelDisplayName: string }> {
+  const { width, height } = getDimensionsForAspectRatio(params.aspectRatio);
+  const systemInstruction = `You are an elite Creative Director & Visual Designer at a world-class design studio.
+Create a 100% self-contained, agency-grade HTML5 + CSS3 + inline SVG visual artwork sized EXACTLY to ${width}px × ${height}px.
+This will be rendered at 2x Retina resolution to a crisp HD PNG image — design it like a $5,000 commercial poster, social banner, YouTube thumbnail, product showcase, or editorial infographic!
+
+STRICT DESIGN & TECHNICAL RULES:
+1. Viewport: html, body MUST be \`width: ${width}px; height: ${height}px; margin: 0; overflow: hidden; position: relative;\`.
+2. Zero External Assets: NEVER use external image URLs, external CSS/JS CDNs, or \`<script>\` network fetches. Build all illustrations, icons, charts, lighting, mesh gradients, grain textures, 3D-like depth cards, and badges purely with CSS3 + layered inline \`<svg>\`.
+3. Rich Visual Depth: Use multi-stop radial/linear mesh gradients, soft ambient glow orbs, subtle SVG noise/grid/halftone texture, glassmorphic cards (\`backdrop-filter: blur(...)\`), crisp drop-shadows, and high-contrast focal hierarchy.
+4. Typography (Bangla & English): Use \`font-family: 'Noto Sans Bengali', 'Noto Serif Bengali', 'Nirmala UI', 'Inter', system-ui, -apple-system, sans-serif;\` with bold display headlines, clean sub-copy, generous padding (no clipped text!), and zero overlapping words.
+5. Style Preference: ${params.style}. Match the mood, color palette, and composition to this style and the user's prompt.
+6. Output ONLY raw HTML starting with \`<!DOCTYPE html>\` and ending with \`</html>\`. No markdown explanations.`;
+
+  try {
+    const out = await runFileStudioLlm({
+      systemInstruction,
+      userPrompt: `Design a studio-grade ${width}x${height} (${params.aspectRatio}) visual artwork for:\n${params.prompt}`,
+      maxOutputTokens: 6144,
+      preferredModelId: params.preferredModelId,
+      reasoningEffort: params.reasoningEffort,
+      attachments: params.attachments,
+      signal: params.signal,
+    });
+    const html = extractDesignHtmlDocument(out.text, width, height);
+    if (html) {
+      const png = await renderHtmlToHdPngBuffer(html, width, height);
+      if (png) {
+        return {
+          png,
+          svgFallback: '',
+          modelDisplayName: out.modelDisplayName,
+        };
+      }
+    }
+    // If HTML->PNG failed (e.g. Chromium unavailable), gracefully fall back to SVG
+    const svgFallback = sanitizeGeneratedSvg(out.text, width, height);
+    return {
+      png: null,
+      svgFallback,
+      modelDisplayName: out.modelDisplayName,
+    };
+  } catch {
+    return {
+      png: null,
+      svgFallback: buildFallbackSvgGraphic(params.prompt, width, height),
+      modelDisplayName: 'Built-in Vector Fallback',
+    };
+  }
+}
+
 async function generateBuiltInDesignSvg(params: {
   prompt: string;
   aspectRatio: FileStudioAspectRatio;
@@ -610,7 +771,7 @@ export async function generateHybridImage(params: {
     }
 
     if (tier === 'design' && canDesign) {
-      const { svg, modelDisplayName } = await generateBuiltInDesignSvg({
+      const hdRes = await generateBuiltInHdStudioPng({
         prompt: cleanPrompt,
         aspectRatio: params.aspectRatio,
         style: params.style,
@@ -619,16 +780,29 @@ export async function generateHybridImage(params: {
         attachments: params.attachments,
         signal: params.signal,
       });
-      const buf = Buffer.from(svg, 'utf8');
+      if (hdRes.png) {
+        return {
+          title,
+          format: 'image',
+          mimeType: 'image/png',
+          fileName: sanitizeFileStudioFileName(title, '.png'),
+          sizeBytes: hdRes.png.length,
+          engineLabel: `Built-in HD Studio Engine · ${hdRes.modelDisplayName}`,
+          previewKind: 'image',
+          binaryBase64: hdRes.png.toString('base64'),
+          aspectRatio: params.aspectRatio,
+        };
+      }
+      const buf = Buffer.from(hdRes.svgFallback, 'utf8');
       return {
         title,
         format: 'image',
         mimeType: 'image/svg+xml',
-        fileName: sanitizeFileStudioFileName(title, '.png'),
+        fileName: sanitizeFileStudioFileName(title, '.svg'),
         sizeBytes: buf.length,
-        engineLabel: `Built-in Design Engine · ${modelDisplayName}`,
+        engineLabel: `Built-in Design Engine · ${hdRes.modelDisplayName}`,
         previewKind: 'svg',
-        previewText: svg,
+        previewText: hdRes.svgFallback,
         binaryBase64: buf.toString('base64'),
         aspectRatio: params.aspectRatio,
       };

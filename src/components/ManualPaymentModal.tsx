@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -83,8 +83,19 @@ export function ManualPaymentModal({
   const manualBkashEnabled = Boolean(config?.enabled && config.bkashEnabled);
   const manualNagadEnabled = Boolean(config?.enabled && config.nagadEnabled);
 
+  const prevOpenKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      prevOpenKeyRef.current = null;
+      return;
+    }
+    const openKey = `${plan?.id || ''}:${creditPack?.id || ''}:${initialMethod}`;
+    if (prevOpenKeyRef.current === openKey) {
+      return;
+    }
+    prevOpenKeyRef.current = openKey;
+
     setError(null);
     setSubmitting(false);
     setCopiedField(null);
@@ -109,7 +120,7 @@ export function ManualPaymentModal({
       return;
     }
     setSelection(initialMethod);
-  }, [open, initialMethod, config, manualBkashEnabled, manualNagadEnabled]);
+  }, [open, plan?.id, creditPack?.id, initialMethod, config, manualBkashEnabled, manualNagadEnabled]);
 
   useEffect(() => {
     if (!open) return;

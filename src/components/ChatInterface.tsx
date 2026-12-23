@@ -2978,7 +2978,7 @@ export function ChatInterface({
                     >
                       <ArrowUp className="w-[18px] h-[18px] stroke-[2.3]" />
                     </motion.button>
-                  ) : voiceChatEnabled ? (
+                  ) : false && voiceChatEnabled ? (
                     <motion.button
                       key="action-voice"
                       variants={composerActionVariants}

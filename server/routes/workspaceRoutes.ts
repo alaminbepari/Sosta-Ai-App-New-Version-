@@ -2913,7 +2913,18 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
     const creditsUsed = billing.creditsUsed;
     const estimatedCostUsd = billing.providerCostUsd;
 
-    const finalBalance = userRow.credits_balance;
+    let finalBalance = userRow.credits_balance;
+    if (creditsUsed > 0) {
+      const deductRes = deductCreditsAtomic({
+        userId,
+        amount: creditsUsed,
+        description: `Chat: ${effectiveModel.displayName}`,
+        idempotencyKey: `chat:${idempotencyKey}`,
+      });
+      if (deductRes.ok) {
+        finalBalance = deductRes.balanceAfter;
+      }
+    }
     const totalCharged = creditsUsed;
 
     const assistantMsgId = 'msg-' + crypto.randomUUID();
@@ -3557,11 +3568,22 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
       retailMultiplierOverride: MEDIA_RETAIL_MULTIPLIER,
     });
     const finalCreditsUsed = finalImageBilling.creditsUsed;
-    const finalBalance = userRow.credits_balance;
+    const galleryId = 'img-' + crypto.randomUUID();
+    let finalBalance = userRow.credits_balance;
+    if (finalCreditsUsed > 0) {
+      const deductRes = deductCreditsAtomic({
+        userId,
+        amount: finalCreditsUsed,
+        description: `Image: ${model.displayName}`,
+        idempotencyKey: `img:${galleryId}`,
+      });
+      if (deductRes.ok) {
+        finalBalance = deductRes.balanceAfter;
+      }
+    }
 
     const latencyMs = Date.now() - startedAt;
     const nowIso = new Date().toISOString();
-    const galleryId = 'img-' + crypto.randomUUID();
     const mimeMatch = /^data:([^;]+);base64,/i.exec(generated.imageDataUrl);
     const mimeType = mimeMatch?.[1] || 'image/png';
     const storedMediaValue =
@@ -3872,11 +3894,22 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
       retailMultiplierOverride: MEDIA_RETAIL_MULTIPLIER,
     });
     const finalCreditsUsed = finalVideoBilling.creditsUsed;
-    const finalBalance = userRow.credits_balance;
+    const galleryId = 'vid-' + crypto.randomUUID();
+    let finalBalance = userRow.credits_balance;
+    if (finalCreditsUsed > 0) {
+      const deductRes = deductCreditsAtomic({
+        userId,
+        amount: finalCreditsUsed,
+        description: `Video: ${model.displayName}`,
+        idempotencyKey: `vid:${galleryId}`,
+      });
+      if (deductRes.ok) {
+        finalBalance = deductRes.balanceAfter;
+      }
+    }
 
     const latencyMs = Date.now() - startedAt;
     const nowIso = new Date().toISOString();
-    const galleryId = 'vid-' + crypto.randomUUID();
     const storedVideoValue =
       (await uploadDataUrlToObjectStorage({
         objectKey: buildMediaObjectKey({

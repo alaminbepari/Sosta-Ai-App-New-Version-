@@ -3005,11 +3005,23 @@ export function UserWorkspace({
                             const tags = m.capabilities
                               .filter((c) => ['reasoning', 'coding', 'vision', 'image', 'video'].includes(c))
                               .slice(0, 3);
+                            const isPlanLocked = !user
+                              ? m.minPlanTier > 0 || m.accessibleOnCurrentPlan === false
+                              : m.accessibleOnCurrentPlan === false;
+                            const isVideoModel = m.capabilities.includes('video');
+                            const isImageModel = m.capabilities.includes('image');
+                            const isMediaLocked =
+                              (isVideoModel && !canUseVideos) || (isImageModel && !canUseImages);
+                            const isLocked = isPlanLocked || isMediaLocked;
                             return (
                               <motion.div
                                 key={m.id}
                                 variants={staggerItemVariants}
-                                className="zelora-interactive-card rounded-2xl border border-[#E5E5E5] dark:border-[#323232] bg-white dark:bg-[#1B1B1B] hover:border-[#CFCFCF] dark:hover:border-[#4A4A4A] hover:shadow-sm p-5 flex flex-col justify-between gap-4"
+                                className={`zelora-interactive-card rounded-2xl border bg-white dark:bg-[#1B1B1B] p-5 flex flex-col justify-between gap-4 ${
+                                  isLocked
+                                    ? 'border-[#E5E5E5]/80 dark:border-[#2A2A2E] opacity-90'
+                                    : 'border-[#E5E5E5] dark:border-[#323232] hover:border-[#CFCFCF] dark:hover:border-[#4A4A4A] hover:shadow-sm'
+                                }`}
                               >
                                 <div>
                                   <div className="flex items-start gap-3">
@@ -3017,9 +3029,25 @@ export function UserWorkspace({
                                       <ProviderBrandLogo family={fam} size="md" logoUrl={m.logoUrl} />
                                     </span>
                                     <div className="min-w-0 flex-1">
-                                      <h3 className="font-display text-sm font-semibold text-[#0D0D0D] dark:text-white truncate">
-                                        {m.displayName}
-                                      </h3>
+                                      <div className="flex items-center justify-between gap-2">
+                                        <h3 className="font-display text-sm font-semibold text-[#0D0D0D] dark:text-white truncate">
+                                          {m.displayName}
+                                        </h3>
+                                        {isLocked && (
+                                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/12 border border-amber-500/25 text-[10px] font-semibold text-amber-600 dark:text-amber-400 shrink-0">
+                                            <Lock className="w-2.5 h-2.5" />
+                                            <span>
+                                              {m.minPlanTier >= 3
+                                                ? 'Studio'
+                                                : m.minPlanTier === 2
+                                                ? 'Pro'
+                                                : m.minPlanTier === 1
+                                                ? 'Starter'
+                                                : 'Upgrade'}
+                                            </span>
+                                          </span>
+                                        )}
+                                      </div>
                                       <span className="text-[11px] font-medium text-[#6B6B6B] dark:text-[#A1A1AA]">
                                         {m.providerName}
                                       </span>
@@ -3046,34 +3074,39 @@ export function UserWorkspace({
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    if (m.capabilities.includes('video')) {
-                                      if (!canUseVideos) {
-                                        setSection('subscription');
-                                        return;
-                                      }
+                                    if (isLocked) {
+                                      setSection('subscription');
+                                      return;
+                                    }
+                                    if (isVideoModel) {
                                       setSection('videos');
-                                    } else if (m.capabilities.includes('image')) {
-                                      if (!canUseImages) {
-                                        setSection('subscription');
-                                        return;
-                                      }
+                                    } else if (isImageModel) {
                                       setSection('images');
                                     } else {
                                       handleSelectModel(m.id);
                                       handleNewChat('chat');
                                     }
                                   }}
-                                  className="w-full py-2 px-3 rounded-full border border-[#DCDCDC] dark:border-[#3A3A3A] text-xs font-medium text-[#0D0D0D] dark:text-white hover:bg-[#F3F3F3] dark:hover:bg-[#2A2A2A] transition-colors"
+                                  className={`w-full py-2 px-3 rounded-full border text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors ${
+                                    isLocked
+                                      ? 'border-amber-500/30 bg-amber-500/8 text-amber-700 dark:text-amber-300 hover:bg-amber-500/15'
+                                      : 'border-[#DCDCDC] dark:border-[#3A3A3A] text-[#0D0D0D] dark:text-white hover:bg-[#F3F3F3] dark:hover:bg-[#2A2A2A]'
+                                  }`}
                                 >
-                                  {m.capabilities.includes('video')
-                                    ? canUseVideos
-                                      ? 'Open Video Studio'
-                                      : 'Upgrade for Media Studio'
-                                    : m.capabilities.includes('image')
-                                    ? canUseImages
-                                      ? 'Open Image Studio'
-                                      : 'Upgrade for Media Studio'
-                                    : 'Start chat'}
+                                  {isLocked ? (
+                                    <>
+                                      <Lock className="w-3.5 h-3.5 text-[#F59E0B]" />
+                                      <span>
+                                        {isMediaLocked ? 'Upgrade for Media Studio' : 'Upgrade Plan to Unlock'}
+                                      </span>
+                                    </>
+                                  ) : isVideoModel ? (
+                                    'Open Video Studio'
+                                  ) : isImageModel ? (
+                                    'Open Image Studio'
+                                  ) : (
+                                    'Start chat'
+                                  )}
                                 </button>
                               </motion.div>
                             );
