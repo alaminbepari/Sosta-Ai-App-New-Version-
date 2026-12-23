@@ -17,6 +17,10 @@ interface CompactSelectPillProps<T extends string | number> {
   title?: string;
   disabled?: boolean;
   menuWidthClass?: string;
+  menuPlacement?: 'top' | 'bottom';
+  menuAlign?: 'left' | 'right';
+  maxMenuHeightClass?: string;
+  buttonClassName?: string;
 }
 
 export function CompactSelectPill<T extends string | number>({
@@ -29,6 +33,10 @@ export function CompactSelectPill<T extends string | number>({
   title,
   disabled = false,
   menuWidthClass = 'w-44',
+  menuPlacement = 'top',
+  menuAlign = 'left',
+  maxMenuHeightClass = 'max-h-64 overflow-y-auto',
+  buttonClassName = '',
 }: CompactSelectPillProps<T>) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -63,11 +71,11 @@ export function CompactSelectPill<T extends string | number>({
         aria-expanded={open}
         aria-label={ariaLabel}
         title={title}
-        className={`inline-flex items-center gap-1.5 rounded-lg bg-white dark:bg-[#171717] border px-2.5 py-1.5 text-[11px] font-medium transition disabled:opacity-45 whitespace-nowrap ${
+        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-45 whitespace-nowrap cursor-pointer border ${
           open
-            ? 'border-amber-500 text-[#0D0D0D] dark:text-white ring-2 ring-amber-500/15'
-            : 'border-[#E5E5E5] dark:border-[#2e2e2e] text-[#0D0D0D] dark:text-neutral-200 hover:border-amber-500/50'
-        }`}
+            ? 'bg-black/[0.07] dark:bg-white/[0.12] border-amber-500/50 text-[#0D0D0D] dark:text-white'
+            : 'bg-black/[0.04] dark:bg-white/[0.06] border-transparent text-[#0D0D0D] dark:text-neutral-200 hover:bg-black/[0.08] dark:hover:bg-white/[0.1]'
+        } ${buttonClassName}`}
       >
         {icon && <span className="shrink-0 flex items-center">{icon}</span>}
         <span>
@@ -85,7 +93,11 @@ export function CompactSelectPill<T extends string | number>({
         <div
           role="listbox"
           aria-label={ariaLabel}
-          className={`absolute bottom-full mb-2 left-0 z-50 ${menuWidthClass} rounded-2xl bg-white dark:bg-[#212121] border border-[#E5E5E5] dark:border-[#2e2e2e] shadow-2xl p-1.5 space-y-0.5`}
+          className={`absolute ${
+            menuPlacement === 'bottom' ? 'top-full mt-1.5' : 'bottom-full mb-2'
+          } ${
+            menuAlign === 'right' ? 'right-0' : 'left-0'
+          } z-50 ${menuWidthClass} ${maxMenuHeightClass} rounded-2xl bg-white dark:bg-[#212121] border border-[#E5E5E5] dark:border-[#2e2e2e] shadow-2xl p-1.5 space-y-0.5`}
         >
           {options.map((opt) => {
             const isSelected = opt.value === value;

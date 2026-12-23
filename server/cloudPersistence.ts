@@ -1292,6 +1292,8 @@ export function restoreFromCloudSnapshot(
         `);
         for (const item of payload.usage!.usageLogs!) {
           if (!item || !item.id || !item.userId || !item.modelId) continue;
+          const pSlug = String(item.providerSlug || '').trim().toLowerCase();
+          if (!pSlug || pSlug === 'unknown' || pSlug === 'freemodel') continue;
           const uid = resolveTargetUserId(String(item.userId), item.userEmail);
           if (!uid) continue;
           const status = ['success', 'error', 'aborted'].includes(String(item.status))

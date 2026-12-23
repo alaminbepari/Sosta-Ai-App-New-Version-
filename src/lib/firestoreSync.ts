@@ -1754,6 +1754,7 @@ export async function reconcileAdminCloudState(params: {
       const localDeletedEmails = new Set(
         (localSnapshot.accounts?.deletedUserEmails || []).map((e) => e.trim().toLowerCase())
       );
+      const localSubIds = new Set((localSnapshot.accounts?.subscriptions || []).map((s) => s.id));
       const localLogIds = new Set((localSnapshot.usage?.usageLogs || []).map((l) => l.id));
       const localTxIds = new Set((localSnapshot.usage?.creditTransactions || []).map((t) => t.id));
       const localRollupKeys = new Set(
@@ -1767,6 +1768,7 @@ export async function reconcileAdminCloudState(params: {
           const em = String(u.email || '').trim().toLowerCase();
           return em && !localEmails.has(em) && (!localDeletedEmails.has(em) || isOwnerAdminEmail(em));
         }) ||
+        (cloudBackup.accounts?.subscriptions || []).some((s) => s.id && !localSubIds.has(s.id)) ||
         (cloudBackup.usage?.usageLogs || []).some((l) => l.id && !localLogIds.has(l.id)) ||
         (cloudBackup.usage?.creditTransactions || []).some((t) => t.id && !localTxIds.has(t.id)) ||
         (cloudBackup.usage?.usageRollups || []).some(
@@ -1799,11 +1801,13 @@ export async function reconcileAdminCloudState(params: {
       const cloudEmailsSet = new Set(
         (cloudBackup.accounts?.users || []).map((u) => String(u.email || '').trim().toLowerCase())
       );
+      const cloudSubIdsSet = new Set((cloudBackup.accounts?.subscriptions || []).map((s) => s.id));
       const cloudLogIdsSet = new Set((cloudBackup.usage?.usageLogs || []).map((l) => l.id));
       const hasLocalOnlyUsersOrUsage =
         (workingSnapshot.accounts?.users || []).some(
           (u) => !cloudEmailsSet.has(String(u.email || '').trim().toLowerCase())
         ) ||
+        (workingSnapshot.accounts?.subscriptions || []).some((s) => !cloudSubIdsSet.has(s.id)) ||
         (workingSnapshot.usage?.usageLogs || []).some((l) => !cloudLogIdsSet.has(l.id));
 
       const missingVaultInCloud =

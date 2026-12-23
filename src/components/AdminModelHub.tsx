@@ -10,11 +10,13 @@ import {
   RefreshCw,
   Search,
   Server,
+  SlidersHorizontal,
   Wifi,
   X,
 } from 'lucide-react';
 import type { AIModelRecord, ModelCapability } from '../../shared/types';
 import { api } from '../lib/api';
+import { CompactSelectPill } from './CompactSelectPill';
 import { ProviderBrandLogo } from './ProviderBrandLogo';
 import type { AIProviderFamilyId } from '../lib/providerFamilyUtils';
 
@@ -388,11 +390,23 @@ export function AdminModelHub({
   };
 
   return (
-    <div className="space-y-5" data-testid="admin-model-hub">
+    <div className="space-y-4" data-testid="admin-model-hub">
       {/* Top Action & Summary Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-xs text-slate-600 dark:text-slate-400">
+      <div className="rounded-2xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-2xs">
+        <div className="min-w-0 space-y-1.5">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h2 className="font-display text-base font-semibold text-slate-950 dark:text-white tracking-tight">
+              API &amp; Model Hub
+            </h2>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 dark:bg-[#181E2E] text-slate-700 dark:text-slate-300 font-mono tabular-nums">
+              {totalDiscoveredAll} OpenRouter models
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-mono tabular-nums">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+              {totalLiveAll} live on site
+            </span>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
             Discover live models from OpenRouter and assign them to any brand family in{' '}
             <button
               type="button"
@@ -403,18 +417,14 @@ export function AdminModelHub({
             </button>
             .
           </p>
-          <p className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-1">
-            {totalDiscoveredAll} OpenRouter models available · {totalLiveAll} live on site
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-
           <button
             type="button"
             disabled={refreshing}
             onClick={() => void loadHub({ routeId: selectedRouteId, q: debouncedQuery, refresh: true })}
-            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-xs font-medium border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#10131C] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#161B29] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-2 h-9 px-4 rounded-xl text-xs font-semibold border border-slate-200 dark:border-[#242B3E] bg-slate-50 dark:bg-[#151A28] text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#1B2234] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer transition-colors shadow-2xs"
           >
             <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${refreshing ? 'animate-spin' : ''}`} />
             <span>{refreshing ? 'Syncing...' : 'Sync Live Models'}</span>
@@ -655,7 +665,7 @@ export function AdminModelHub({
       <div
         role="tablist"
         aria-label="Filter models by API route"
-        className="flex items-center gap-1.5 overflow-x-auto pb-1"
+        className="flex items-center gap-2 overflow-x-auto pb-0.5"
       >
         <button
           type="button"
@@ -663,15 +673,21 @@ export function AdminModelHub({
           aria-selected={selectedRouteId === 'all'}
           data-testid="hub-route-tab-all"
           onClick={() => setSelectedRouteId('all')}
-          className={`inline-flex items-center gap-2 h-9 px-3.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
+          className={`inline-flex items-center gap-2 h-9 px-3.5 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer border ${
             selectedRouteId === 'all'
-              ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-950 dark:border-white'
+              ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-950 dark:border-white shadow-xs'
               : 'bg-white dark:bg-[#10131C] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-[#1E2436] hover:bg-slate-50 dark:hover:bg-[#161B29]'
           }`}
         >
           <Server className="w-3.5 h-3.5 shrink-0" />
           <span>All API Routes</span>
-          <span className="font-mono tabular-nums text-[11px] opacity-75">
+          <span
+            className={`px-1.5 py-0.5 rounded-md font-mono tabular-nums text-[10px] ${
+              selectedRouteId === 'all'
+                ? 'bg-white/15 text-white dark:bg-slate-900/10 dark:text-slate-900'
+                : 'bg-slate-100 dark:bg-[#181E2E] text-slate-500 dark:text-slate-400'
+            }`}
+          >
             {totalDiscoveredAll}
           </span>
         </button>
@@ -686,25 +702,36 @@ export function AdminModelHub({
               aria-selected={isSelected}
               data-testid={`hub-route-tab-${route.slug}`}
               onClick={() => setSelectedRouteId(route.id)}
-              className={`inline-flex items-center gap-2 h-9 px-3.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
+              className={`inline-flex items-center gap-2 h-9 px-3.5 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer border ${
                 isSelected
-                  ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-950 dark:border-white'
+                  ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-950 dark:border-white shadow-xs'
                   : 'bg-white dark:bg-[#10131C] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-[#1E2436] hover:bg-slate-50 dark:hover:bg-[#161B29]'
               }`}
             >
               <span>{route.name}</span>
-              <span className="font-mono tabular-nums text-[11px] opacity-75">
+              <span
+                className={`px-1.5 py-0.5 rounded-md font-mono tabular-nums text-[10px] ${
+                  isSelected
+                    ? 'bg-white/15 text-white dark:bg-slate-900/10 dark:text-slate-900'
+                    : 'bg-slate-100 dark:bg-[#181E2E] text-slate-500 dark:text-slate-400'
+                }`}
+              >
                 {route.totalDiscoveredCount}
               </span>
               <span
-                className={`text-[10px] font-medium ${
+                className={`inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${
                   isSelected
-                    ? 'opacity-80'
+                    ? 'bg-emerald-500/20 text-emerald-300 dark:text-emerald-700'
                     : route.isConfigured
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : 'text-amber-600 dark:text-amber-400'
+                      ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                      : 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
                 }`}
               >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    route.isConfigured ? 'bg-emerald-500' : 'bg-amber-500'
+                  }`}
+                />
                 {route.isConfigured ? 'API OK' : 'Catalog'}
               </span>
             </button>
@@ -787,12 +814,12 @@ export function AdminModelHub({
       )}
 
       {/* Search + Live Suggestions + Status/Capability Filters */}
-      <div className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] overflow-hidden">
-        <div className="p-4 border-b border-slate-200 dark:border-[#1B2030] flex flex-col lg:flex-row lg:items-center gap-3">
+      <div className="rounded-2xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] shadow-2xs">
+        <div className="p-4 border-b border-slate-200 dark:border-[#1B2030] flex flex-col lg:flex-row lg:items-center gap-3 bg-slate-50/60 dark:bg-[#0D111A] rounded-t-2xl">
           {/* Live Search Input with Instant Suggestions Popover */}
           <div ref={searchWrapRef} className="relative flex-1 min-w-0">
             <Search
-              className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
               aria-hidden="true"
             />
             <input
@@ -804,15 +831,25 @@ export function AdminModelHub({
                 setSearchQuery(e.target.value);
                 setSearchFocused(true);
               }}
-              placeholder="Search live models across OpenRouter, Gemini, GPT, Claude (e.g. gemini-2.5, gpt-4o, claude, deepseek)..."
+              placeholder="Search live models (e.g. gemini-2.5, gpt-4o, claude, deepseek)..."
               aria-label="Search live API models"
-              className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#4F6BFF]/30"
+              className="w-full h-9 pl-10 pr-8 rounded-xl border border-slate-200 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#4F6BFF]/25 focus:border-[#4F6BFF] transition"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
 
             {quickSuggestions.length > 0 && (
               <div
                 data-testid="hub-live-suggestions"
-                className="absolute left-0 right-0 top-full mt-1 z-30 rounded-lg border border-slate-200 dark:border-[#242B3E] bg-white dark:bg-[#10131C] shadow-lg divide-y divide-slate-100 dark:divide-[#1B2030] overflow-hidden"
+                className="absolute left-0 right-0 top-full mt-1.5 z-40 rounded-xl border border-slate-200 dark:border-[#242B3E] bg-white dark:bg-[#10131C] shadow-xl divide-y divide-slate-100 dark:divide-[#1B2030] overflow-hidden"
               >
                 {quickSuggestions.map((s) => (
                   <button
@@ -822,7 +859,7 @@ export function AdminModelHub({
                       setSearchQuery(s.modelKey);
                       setSearchFocused(false);
                     }}
-                    className="w-full px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-[#161C2C] flex items-center justify-between gap-3 cursor-pointer"
+                    className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 dark:hover:bg-[#161C2C] flex items-center justify-between gap-3 cursor-pointer"
                   >
                     <div className="min-w-0">
                       <p className="text-xs font-medium text-slate-900 dark:text-white truncate">
@@ -847,7 +884,7 @@ export function AdminModelHub({
 
           {/* Interactive Filter Controls */}
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#0B0E17] border border-slate-200 dark:border-[#1E2436]">
+            <div className="inline-flex items-center h-9 p-1 rounded-xl bg-slate-200/60 dark:bg-[#151A28] border border-slate-200/80 dark:border-[#1E2436]">
               {(
                 [
                   { id: 'all', label: 'All' },
@@ -860,9 +897,9 @@ export function AdminModelHub({
                   key={f.id}
                   type="button"
                   onClick={() => setStatusFilter(f.id)}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold transition-all whitespace-nowrap cursor-pointer ${
                     statusFilter === f.id
-                      ? 'bg-white dark:bg-[#171D2E] text-slate-950 dark:text-white shadow-xs'
+                      ? 'bg-white dark:bg-[#232B42] text-slate-950 dark:text-white shadow-2xs'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
@@ -871,20 +908,25 @@ export function AdminModelHub({
               ))}
             </div>
 
-            <select
-              aria-label="Filter by capability"
+            <CompactSelectPill<'all' | ModelCapability>
+              ariaLabel="Filter by capability"
               value={capabilityFilter}
-              onChange={(e) => setCapabilityFilter(e.target.value as 'all' | ModelCapability)}
-              className="h-9 px-2.5 rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] text-xs text-slate-700 dark:text-slate-200 cursor-pointer"
-            >
-              <option value="all">All Types</option>
-              <option value="chat">Chat</option>
-              <option value="coding">Coding</option>
-              <option value="vision">Vision</option>
-              <option value="reasoning">Reasoning</option>
-              <option value="image">Image</option>
-              <option value="video">Video</option>
-            </select>
+              onChange={setCapabilityFilter}
+              icon={<SlidersHorizontal className="w-3.5 h-3.5 text-slate-500" />}
+              menuPlacement="bottom"
+              menuAlign="right"
+              menuWidthClass="w-40"
+              buttonClassName="h-9 px-3 rounded-xl text-xs border-slate-200 dark:border-[#242B3E] dark:bg-[#0B0E17]"
+              options={[
+                { value: 'all', label: 'All Types' },
+                { value: 'chat', label: 'Chat' },
+                { value: 'coding', label: 'Coding' },
+                { value: 'vision', label: 'Vision' },
+                { value: 'reasoning', label: 'Reasoning' },
+                { value: 'image', label: 'Image' },
+                { value: 'video', label: 'Video' },
+              ]}
+            />
           </div>
         </div>
 
@@ -916,7 +958,7 @@ export function AdminModelHub({
             </button>
           </div>
         ) : (
-          <div className="divide-y divide-slate-200 dark:divide-[#1B2030]">
+          <div className="divide-y divide-slate-100 dark:divide-[#1B2030]">
             {filteredModels.map((model) => {
               const rowKey = `${model.providerId}::${model.modelKey}`;
               const isBusy = busyModelRowKey === rowKey;
@@ -924,89 +966,89 @@ export function AdminModelHub({
                 assignedFamilyOverrides[rowKey] ||
                 model.registeredAssignedFamilyId ||
                 model.vendorFamilyId;
+              const familyOptions = availableFamilies.some((f) => f.id === selectedFamily)
+                ? availableFamilies.map((f) => ({ value: f.id, label: f.label }))
+                : [
+                    ...availableFamilies.map((f) => ({ value: f.id, label: f.label })),
+                    { value: selectedFamily, label: model.vendorFamilyLabel },
+                  ];
 
               return (
                 <div
                   key={rowKey}
                   data-testid={`hub-model-row-${model.providerSlug}-${model.modelKey}`}
-                  className="px-4 sm:px-5 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-[#131826]/60 transition-colors"
+                  className="px-4 sm:px-5 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-[#131826]/70 transition-colors"
                 >
-                  {/* Left: Model identity & unboxed tabular metadata */}
-                  <div className="flex items-start gap-3 min-w-0 flex-1">
-                    <span className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-[#161C2C] border border-slate-200 dark:border-[#242B3E] flex items-center justify-center shrink-0 mt-0.5">
+                  {/* Left: Model identity & clean metadata */}
+                  <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                    <span className="w-10 h-10 rounded-xl bg-slate-50 dark:bg-[#161C2C] border border-slate-200/80 dark:border-[#242B3E] flex items-center justify-center shrink-0 mt-0.5 shadow-2xs">
                       <ProviderBrandLogo family={selectedFamily as AIProviderFamilyId} size="sm" />
                     </span>
 
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-xs sm:text-sm font-semibold text-slate-950 dark:text-white truncate">
+                        <span className="text-sm font-semibold text-slate-950 dark:text-white truncate">
                           {model.displayName}
                         </span>
-                        <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate max-w-[260px]">
+                        <span className="px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-[#181E2E] text-[10.5px] font-mono text-slate-500 dark:text-slate-400 truncate max-w-[260px]">
                           {model.modelKey}
                         </span>
+                        {model.alreadyAdded && (
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                              model.registeredIsActive
+                                ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-slate-200/70 dark:bg-[#1E2538] text-slate-600 dark:text-slate-400'
+                            }`}
+                          >
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                model.registeredIsActive ? 'bg-emerald-500' : 'bg-slate-400'
+                              }`}
+                            />
+                            {model.registeredIsActive ? 'Live' : 'Disabled'}
+                          </span>
+                        )}
                       </div>
 
-                      <div className="flex items-center flex-wrap gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
-                        <span className="font-sans font-medium text-slate-700 dark:text-slate-300">
+                      <div className="flex items-center flex-wrap gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400 mt-1 font-mono tabular-nums">
+                        <span className="font-sans font-medium text-slate-600 dark:text-slate-300">
                           via {model.providerName}
                         </span>
-                        <span aria-hidden="true">·</span>
+                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">•</span>
                         <span>{formatCtx(model.maxInputTokens)}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>
+                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">•</span>
+                        <span className="text-slate-700 dark:text-slate-300">
                           {formatPriceUsd(
                             model.providerInputCostPer1m,
                             model.providerOutputCostPer1m,
                             model.capabilities
                           )}
                         </span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-sans">
+                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">•</span>
+                        <span className="font-sans px-1.5 py-0.2 rounded bg-indigo-500/8 text-indigo-700 dark:text-indigo-300 font-medium text-[10.5px]">
                           {PLAN_TIER_LABELS[model.minPlanTier] || `Tier ${model.minPlanTier}`}
                         </span>
-                        {model.alreadyAdded && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span
-                              className={`font-sans font-semibold ${
-                                model.registeredIsActive
-                                  ? 'text-emerald-600 dark:text-emerald-400'
-                                  : 'text-slate-500 dark:text-slate-400'
-                              }`}
-                            >
-                              {model.registeredIsActive ? 'Live in Pricing' : 'Added (Disabled)'}
-                            </span>
-                          </>
-                        )}
                       </div>
                     </div>
                   </div>
 
                   {/* Right: Provider Family Assignment + Live Controls */}
-                  <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
-                    <label className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                      <span className="sr-only">Assign provider for {model.displayName}</span>
-                      <select
-                        aria-label={`Assign provider for ${model.displayName}`}
-                        value={selectedFamily}
-                        disabled={isBusy}
-                        onChange={(e) => void handleReassignExistingFamily(model, e.target.value)}
-                        className="h-8 px-2 rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#0B0E17] text-xs text-slate-800 dark:text-slate-200 max-w-[140px] cursor-pointer"
-                      >
-                        {availableFamilies.map((fam) => (
-                          <option key={fam.id} value={fam.id}>
-                            {fam.label}
-                          </option>
-                        ))}
-                        {!availableFamilies.some((f) => f.id === selectedFamily) && (
-                          <option value={selectedFamily}>{model.vendorFamilyLabel}</option>
-                        )}
-                      </select>
-                    </label>
+                  <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0 md:pl-2">
+                    <CompactSelectPill<string>
+                      ariaLabel={`Assign provider for ${model.displayName}`}
+                      value={selectedFamily}
+                      disabled={isBusy}
+                      onChange={(nextFam) => void handleReassignExistingFamily(model, nextFam)}
+                      menuPlacement="bottom"
+                      menuAlign="right"
+                      menuWidthClass="w-44"
+                      buttonClassName="h-8 px-2.5 rounded-lg text-xs border-slate-200 dark:border-[#242B3E] dark:bg-[#0B0E17]"
+                      options={familyOptions}
+                    />
 
                     {model.alreadyAdded ? (
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-1.5">
                         <button
                           type="button"
                           disabled={isBusy}
@@ -1027,7 +1069,7 @@ export function AdminModelHub({
                         <button
                           type="button"
                           onClick={onNavigateToPricing}
-                          className="h-8 px-2.5 rounded-lg border border-slate-300 dark:border-[#242B3E] text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#171C2C] whitespace-nowrap shrink-0 cursor-pointer"
+                          className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#242B3E] text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#171C2C] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                         >
                           Pricing
                         </button>
@@ -1039,7 +1081,7 @@ export function AdminModelHub({
                           disabled={isBusy}
                           data-testid={`hub-add-live-btn-${model.providerSlug}-${model.modelKey}`}
                           onClick={() => void handleAddModelToSite(model, true)}
-                          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold text-white bg-[#4F6BFF] hover:bg-[#3E58E8] transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                          className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg text-xs font-semibold text-white bg-[#4F6BFF] hover:bg-[#3E58E8] transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 shadow-2xs"
                         >
                           {isBusy ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1053,7 +1095,7 @@ export function AdminModelHub({
                           disabled={isBusy}
                           onClick={() => void handleAddModelToSite(model, false)}
                           title="Add to AI Models & Pricing in disabled state"
-                          className="h-8 px-2.5 rounded-lg border border-slate-300 dark:border-[#242B3E] text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#171C2C] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                          className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#242B3E] text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#171C2C] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 transition-colors"
                         >
                           Add Off
                         </button>

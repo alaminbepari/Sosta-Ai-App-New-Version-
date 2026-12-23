@@ -9,6 +9,7 @@ export interface VoiceCardProps {
   voicePreset?: MotionVoiceName;
   engineLabel?: string;
   resolvedEmotion?: string;
+  tokensUsed?: number;
   waveformPeaks: number[];
   isAnimating?: boolean;
   onAnimateWithVoice: () => void;
@@ -18,6 +19,7 @@ export const VoiceCard: React.FC<VoiceCardProps> = ({
   script,
   audioUrl,
   durationInSeconds,
+  tokensUsed,
   waveformPeaks,
   isAnimating = false,
   onAnimateWithVoice,
@@ -190,6 +192,13 @@ export const VoiceCard: React.FC<VoiceCardProps> = ({
             </>
           )}
         </button>
+      </div>
+
+      <div className="pt-2 border-t border-[#E5E5E5] dark:border-[#2e2e2e] flex items-center justify-between text-[11px] text-[#6B6B6B] dark:text-neutral-400">
+        <span>AI Voiceover</span>
+        <span className="font-mono tabular-nums">
+          {(tokensUsed ?? Math.max(12, Math.ceil((script || '').length / 3))).toLocaleString()} tokens
+        </span>
       </div>
     </div>
   );

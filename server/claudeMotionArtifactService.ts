@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import vm from 'node:vm';
 import {
   getClaudeMotionDimensions,
   rebalanceMotionSceneTiming,
@@ -215,19 +216,62 @@ function extractHtmlDocument(raw: string): string | null {
   const fenceMatch = text.match(/```(?:html)?\s*([\s\S]*?)```/i);
   if (fenceMatch && fenceMatch[1]) {
     text = fenceMatch[1].trim();
+  } else {
+    text = text.replace(/^```(?:html)?\s*/i, '').replace(/```\s*$/i, '').trim();
   }
   const docIdx = text.search(/<!doctype\s+html/i);
   const htmlIdx = text.search(/<html[\s>]/i);
   const startIdx = docIdx !== -1 ? docIdx : htmlIdx;
   if (startIdx === -1) return null;
-  const endIdx = text.search(/<\/html\s*>/i);
-  if (endIdx === -1) return null;
-  const extracted = text.slice(startIdx, endIdx + 7);
+  let extracted = text.slice(startIdx);
+  const endIdx = extracted.search(/<\/html\s*>/i);
+  if (endIdx !== -1) {
+    extracted = extracted.slice(0, endIdx + 7);
+  } else if (extracted.length >= 600 && /__motionRender/.test(extracted)) {
+    // Gracefully repair slightly truncated streaming HTML that already contains the motion engine
+    if (!/<\/script\s*>/i.test(extracted.slice(-200)) && /<script\b/i.test(extracted)) {
+      extracted += '\n</script>';
+    }
+    if (!/<\/body\s*>/i.test(extracted)) {
+      extracted += '\n</body>';
+    }
+    extracted += '\n</html>';
+  } else {
+    return null;
+  }
   if (extracted.length < 250 || !/<\/body\s*>/i.test(extracted)) return null;
-  const openScripts = (extracted.match(/<script\b/gi) || []).length;
-  const closeScripts = (extracted.match(/<\/script\s*>/gi) || []).length;
-  if (openScripts !== closeScripts) return null;
-  return extracted;
+  const repaired = repairAndValidateMotionScripts(extracted);
+  return repaired;
+}
+
+function repairAndValidateMotionScripts(html: string): string | null {
+  const scriptRegex = /<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi;
+  let repairedHtml = html;
+  const matches = Array.from(html.matchAll(scriptRegex));
+  for (const match of matches) {
+    const fullTag = match[0];
+    const body = match[1] || '';
+    if (!body.trim()) continue;
+    try {
+      new vm.Script(body);
+    } catch {
+      // Auto-repair common AI quote/backtick mismatches like `${expr}' or `${expr}"
+      const fixedBody = body
+        .replace(/`(\$\{[^`\n'"]+\})['"]/g, '`$1`')
+        .replace(/['"](\$\{[^`\n'"]+\})`/g, '`$1`');
+      try {
+        new vm.Script(fixedBody);
+        repairedHtml = repairedHtml.replace(fullTag, fullTag.replace(body, fixedBody));
+      } catch (err) {
+        console.warn(
+          '[ClaudeMotion] Rejected generated HTML due to inline <script> SyntaxError:',
+          err instanceof Error ? err.message : String(err)
+        );
+        return null;
+      }
+    }
+  }
+  return repairedHtml;
 }
 
 function buildSubtitleCues(script: string, totalSec: number): ClaudeMotionSubtitleCue[] {
@@ -267,10 +311,38 @@ function normalizeScenes(
   totalSec: number
 ): ClaudeMotionSceneBeat[] {
   const subs = buildSubtitleCues(script, totalSec);
+  const targetMinScenes =
+    totalSec >= 40 ? Math.min(36, Math.max(8, Math.round(totalSec / 6))) : 0;
+
   if (Array.isArray(rawScenes) && rawScenes.length > 0) {
-    const count = rawScenes.length;
+    let sourceScenes = rawScenes;
+    if (targetMinScenes > rawScenes.length) {
+      // Subdivide coarse scenes so longer videos have rich 5-7s visual beats
+      const expanded: Array<Record<string, unknown>> = [];
+      const perSource = Math.ceil(targetMinScenes / rawScenes.length);
+      for (let i = 0; i < rawScenes.length; i++) {
+        const base = (rawScenes[i] || {}) as Record<string, unknown>;
+        for (let k = 0; k < perSource && expanded.length < targetMinScenes; k++) {
+          const idx = expanded.length;
+          expanded.push({
+            ...base,
+            id: `scene-${idx + 1}`,
+            title:
+              k === 0 && typeof base.title === 'string' && base.title.trim()
+                ? base.title.trim()
+                : `${typeof base.title === 'string' && base.title.trim() ? base.title.trim() : `Scene ${i + 1}`} (${k + 1})`,
+            caption: subs[idx]?.text || (k === 0 ? base.caption : ''),
+            startSec: undefined,
+            endSec: undefined,
+          });
+        }
+      }
+      sourceScenes = expanded;
+    }
+
+    const count = sourceScenes.length;
     const slice = totalSec / count;
-    const mapped = rawScenes.map((item, idx) => {
+    const mapped = sourceScenes.map((item, idx) => {
       const s = (item || {}) as Record<string, unknown>;
       const startSec =
         typeof s.startSec === 'number' && Number.isFinite(s.startSec)
@@ -400,8 +472,9 @@ export async function directScriptAndPlanWithGPT(params: {
         providerSlug: model.providerSlug,
         baseUrl: model.baseUrl,
         envKeyName: model.envKeyName,
-        maxOutputTokens: Math.min(4096, model.maxOutputTokens),
+        maxOutputTokens: Math.min(8192, Math.max(4096, model.maxOutputTokens || 8192)),
         maxRetries: 0,
+        reasoningEffort: 'off',
         systemInstruction: `You are GPT, Lead Scriptwriter & Creative Motion Director.
 Your job is to prepare the complete creative blueprint for Claude (the Motion Code Artist) to animate.
 Return ONLY valid JSON (no markdown fences) with this exact shape:
@@ -420,7 +493,7 @@ Return ONLY valid JSON (no markdown fences) with this exact shape:
     {
       "id": "scene-1",
       "title": string (2-5 punchy words),
-      "visualBeat": string (detailed visual choreography + continuous mid-scene motion; Scene 1 must have an instant explosive hook at 0.0s; keep 4-6 concise scenes so animation code stays fast & crisp),
+      "visualBeat": string (detailed visual choreography + continuous mid-scene motion; Scene 1 must have an instant explosive hook at 0.0s; generate 1 distinct visual scene per 5-6 seconds of narration — e.g. 5-6 scenes for 20-30s, 10-14 scenes for 45-75s, 14-20 scenes for 75-120s, and 20-36 scenes for longer stories, or match the exact count requested by the user),
       "caption": string (short 3-8 word on-screen headline/caption)
     }
   ],
@@ -1249,7 +1322,7 @@ export async function generateClaudeMotionArtifact(params: {
         providerSlug: model.providerSlug,
         baseUrl: model.baseUrl,
         envKeyName: model.envKeyName,
-        maxOutputTokens: Math.max(32768, model.maxOutputTokens),
+        maxOutputTokens: Math.min(Math.max(8192, model.maxOutputTokens || 16384), 32768),
         maxRetries: 0,
         reasoningEffort: 'off',
         systemInstruction: `You are Claude, the world's best Motion Graphics Designer, SVG Illustrator, and Creative Technologist.
@@ -1258,6 +1331,12 @@ DO NOT use a generic repetitive template — design a unique, agency-grade visua
 - Tech/AI/SaaS (or kinetic-explainer / 3d-motion): sleek Bento cards, glowing glassmorphic UI mockups, animated counters, kinetic typography, subtle 3D perspective tilts.
 - Story/Cartoon (or 2d-cartoon / storytelling): full-viewport illustrated SVG scenes, expressive animated characters, speech/thought visuals, smooth multi-layer parallax.
 - Data/Business/Facts (or infographic): animated SVG bar/line charts, split-screen stats, icon pipelines.
+- Neon Cyberpunk (neon-cyber): deep #090D16 dark canvas, neon cyan/magenta (#00F5D4 / #FF2A85) glowing borders, HUD reticles, scanline grid & futuristic cyber typography.
+- Apple Minimal (minimal-white): crisp #FAFAFA / #FFFFFF light editorial canvas, ultra-bold clean black typography, generous whitespace & soft elevation shadows.
+- Whiteboard Sketch (whiteboard): warm paper/whiteboard (#FCFBF7) background with animated hand-drawn SVG stroke-dashoffset illustrations & marker-style highlights.
+- Dark Documentary (cinematic-doc): moody #0D0F14 film-grade canvas, warm gold/amber spotlight gradients, dramatic quote cards & timeline markers.
+- Retro Comic Pop (retro-pop): vibrant halftone dot textures, bold ink borders, punchy pop-art yellow/coral/cyan cards & energetic comic bounce.
+- Islamic Geometric (islamic-gold): deep emerald (#062C24) & warm gold (#F59E0B) arabesque geometric SVG patterns, glowing lantern light & serene framing.
 - MOTION QUALITY & RETENTION PACING (CRITICAL):
   - EXPLOSIVE HOOK (0.0s–2.5s): Scene 1 MUST hit immediately at t=0 with bold kinetic typography, glowing badge/counter, and dynamic motion—no slow fade-ins or empty frames!
   - RAPID VISUAL BEATS (2.5s–4s): Never leave a scene static while voiceover plays! Keep continuous mid-scene motion (subtle camera zoom 1.0->1.06, floating elements, pulsing glow, animated SVG stroke-dashoffset, live number counters, and staggered 80ms sub-element reveals synced across the whole scene duration).
@@ -1268,7 +1347,7 @@ MANDATORY RULES:
 2. Define \`window.__motionRender = function(timeSec) { ... }\` to deterministically animate EVERY scene, SVG element, transform, opacity, and chart for any \`timeSec\` (0 to ${duration}).
 3. Listen for \`window.addEventListener('message', (e) => { if (e.data?.type === 'motion-seek') { currentT = Number(e.data.timeSec)||0; playing = Boolean(e.data.playing); window.__motionRender(currentT); } })\` and run a \`requestAnimationFrame\` loop only when \`playing === true\`.
 4. SUBTITLE & CLEAN FRAME RULE (CRITICAL): NEVER place a giant opaque/white box or huge text over the center of the screen! Keep the center 75% completely clear for the animated SVG/illustration. Subtitles/captions MUST be compact (10px font-size, transparent background with crisp text-shadow, max 2 lines at a time at bottom: 4%, animating smoothly in 2-line chunks). NEVER draw "Scene 1/6" badges, artificial timecodes/timers (e.g. "00:00", "00 : 00"), or fake studio header/footer bars (e.g. "MODEL / STUDIO", "SOSTA / MOTION SERIES") inside the video frame. Keep the canvas 100% pure visual storytelling.
-5. Keep the HTML clean and compact (reusable helper functions & concise SVGs, around 8,000–14,000 characters) so it streams fast and ALWAYS closes \`</body></html>\`. Return ONLY raw HTML starting with <!DOCTYPE html> and ending with </html>.`,
+5. Keep the HTML clean and compact (reusable helper functions & concise SVGs, around 8,000–16,000 characters) so it streams fast and ALWAYS closes \`</body></html>\`. When there are 8+ scenes, store scene specs in a compact \`const SCENES = [...]\` data array and render them with a single data-driven \`renderScene(scene, progress, t)\` function + reusable SVG/DOM helpers (NEVER write \`// Placeholder\` or duplicate 15 separate \`renderSceneN\` functions). Double-check that all JS quotes/backticks match (prefer \`String(val)\` over template literals for SVG attributes). Return ONLY raw HTML starting with <!DOCTYPE html> and ending with </html>.`,
         messages: [
           {
             role: 'user',
@@ -1288,7 +1367,7 @@ MANDATORY RULES:
                 : '',
               `Scenes Choreography:\n${JSON.stringify(scenes.map((s) => ({ id: s.id, title: s.title, startSec: s.startSec, endSec: s.endSec, visualBeat: s.visualBeat, caption: s.caption })), null, 2)}`,
               `Subtitles Timing:\n${JSON.stringify(subtitles, null, 2)}`,
-              `Voiceover Script: "${params.script.trim().slice(0, 2400)}"`,
+              `Voiceover Script: "${params.script.trim().slice(0, 12000)}"`,
             ]
               .filter(Boolean)
               .join('\n\n'),
@@ -1528,7 +1607,7 @@ export async function editClaudeMotionArtifact(params: {
   const nextDuration = Math.max(
     3,
     Math.min(
-      300,
+      3600,
       Number(params.updatedDurationInSeconds) || currentArtifact.durationInSeconds || 10
     )
   );
@@ -1536,10 +1615,35 @@ export async function editClaudeMotionArtifact(params: {
     ? buildTimedSubtitlesFromScript(nextScript, nextDuration)
     : currentArtifact.subtitles;
 
+  const requestedCountMatch = (params.editInstruction || '').match(
+    /(\d{1,2})\s*(?:ta|ti|টি)?\s*s?cenes?/i
+  );
+  let nextScenes = currentArtifact.scenes || [];
+  if (requestedCountMatch) {
+    const desiredCount = Math.max(2, Math.min(60, Number(requestedCountMatch[1]) || nextScenes.length));
+    if (desiredCount > nextScenes.length) {
+      const slice = nextDuration / desiredCount;
+      const expanded: ClaudeMotionSceneBeat[] = [];
+      for (let i = 0; i < desiredCount; i++) {
+        const src = nextScenes[i % Math.max(1, nextScenes.length)];
+        expanded.push({
+          id: `scene-${i + 1}`,
+          title: i < nextScenes.length && src?.title ? src.title : `Scene ${i + 1}`,
+          startSec: Number((i * slice).toFixed(2)),
+          endSec: i === desiredCount - 1 ? Number(nextDuration.toFixed(2)) : Number(((i + 1) * slice).toFixed(2)),
+          visualBeat: src?.visualBeat || 'Dynamic motion scene continuation',
+          caption: nextSubtitles[i]?.text || src?.caption || '',
+        });
+      }
+      nextScenes = expanded;
+    }
+  }
+
   const baseArtifact: ClaudeMotionArtifact = {
     ...currentArtifact,
     script: nextScript,
     durationInSeconds: nextDuration,
+    scenes: nextScenes,
     subtitles: nextSubtitles,
   };
 
@@ -1565,8 +1669,9 @@ export async function editClaudeMotionArtifact(params: {
         providerSlug: model.providerSlug,
         baseUrl: model.baseUrl,
         envKeyName: model.envKeyName,
-        maxOutputTokens: Math.min(24576, Math.max(16384, model.maxOutputTokens)),
+        maxOutputTokens: Math.min(Math.max(8192, model.maxOutputTokens || 16384), 24576),
         maxRetries: 0,
+        reasoningEffort: 'off',
         systemInstruction: `You are Claude, editing an existing self-contained HTML5 Motion Video Artifact.
 Apply the user's requested visual, background, design, and script changes cleanly while preserving:
 - Exact duration (${nextDuration}s) and viewport (${currentArtifact.width}x${currentArtifact.height})

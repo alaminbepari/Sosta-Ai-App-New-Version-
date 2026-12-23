@@ -804,26 +804,48 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               const isFailed = item.status === 'failed';
               const isCanceled = item.status === 'canceled';
               const isStopped = isFailed || isCanceled;
+              const pct = Math.max(5, Math.min(99, item.progressPct || 10));
+              const activeStepIdx = pct < 30 ? 0 : pct < 55 ? 1 : pct < 88 ? 2 : 3;
+              const pipelineSteps = ['Story', 'Voice', 'Motion', 'Render'];
+
               return (
                 <div key={item.id} className="max-w-xl">
                   <div
                     data-testid="motion-autonomous-job-card"
-                    className={`rounded-2xl border p-4 space-y-3 ${
+                    className={`relative overflow-hidden rounded-2xl border p-4 space-y-3.5 transition-all ${
                       isFailed
                         ? 'bg-rose-500/5 border-rose-500/30'
                         : isCanceled
                         ? 'bg-[#FAFAFA] dark:bg-[#212121] border-[#E5E5E5] dark:border-[#2e2e2e]'
-                        : 'bg-[#FAFAFA] dark:bg-[#212121] border-[#E5E5E5] dark:border-[#2e2e2e]'
+                        : 'bg-gradient-to-br from-amber-500/[0.06] via-white to-orange-500/[0.05] dark:from-amber-500/[0.09] dark:via-[#1C1C20] dark:to-orange-500/[0.07] border-amber-500/25 dark:border-amber-500/30 shadow-sm'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-center gap-2.5 min-w-0">
+                    {!isStopped && (
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute -top-12 -right-12 w-36 h-36 rounded-full bg-amber-500/15 blur-2xl animate-pulse"
+                      />
+                    )}
+
+                    <div className="relative flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
                         {isFailed ? (
-                          <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+                          <div className="w-9 h-9 rounded-xl bg-rose-500/15 flex items-center justify-center shrink-0">
+                            <AlertCircle className="w-4 h-4 text-rose-500" />
+                          </div>
                         ) : isCanceled ? (
-                          <Square className="w-3.5 h-3.5 text-[#6B6B6B] dark:text-neutral-400 shrink-0" />
+                          <div className="w-9 h-9 rounded-xl bg-black/5 dark:bg-white/10 flex items-center justify-center shrink-0">
+                            <Square className="w-3.5 h-3.5 text-[#6B6B6B] dark:text-neutral-400" />
+                          </div>
                         ) : (
-                          <Loader2 className="w-4 h-4 animate-spin text-amber-500 shrink-0" />
+                          <div className="relative w-9 h-9 rounded-xl bg-gradient-to-br from-amber-500/20 to-orange-500/20 border border-amber-500/30 flex items-center justify-center shrink-0">
+                            <span className="absolute inset-0 rounded-xl border border-amber-400/40 animate-ping opacity-30" />
+                            <div className="flex items-end gap-[2px] h-3.5">
+                              <span className="w-[2.5px] rounded-full bg-amber-500 animate-[bounce_0.9s_infinite_0ms] h-2" />
+                              <span className="w-[2.5px] rounded-full bg-orange-500 animate-[bounce_0.9s_infinite_180ms] h-3.5" />
+                              <span className="w-[2.5px] rounded-full bg-amber-500 animate-[bounce_0.9s_infinite_360ms] h-2.5" />
+                            </div>
+                          </div>
                         )}
                         <div className="min-w-0">
                           <p className="text-xs font-semibold text-[#0D0D0D] dark:text-white truncate">
@@ -833,38 +855,67 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                               ? 'Video Generation Stopped'
                               : 'Autonomous Duo AI Agent Rendering'}
                           </p>
-                          <p className="text-[11px] text-[#6B6B6B] dark:text-neutral-400 mt-0.5">
+                          <p className="text-[11px] text-[#6B6B6B] dark:text-neutral-400 mt-0.5 truncate">
                             {item.stageMessage || 'Working on your motion video...'}
                           </p>
                         </div>
                       </div>
                       <span
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-semibold shrink-0 ${
+                        className={`px-2.5 py-1 rounded-full text-[10.5px] font-bold tabular-nums shrink-0 ${
                           isFailed
                             ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
                             : isCanceled
                             ? 'bg-black/5 dark:bg-white/10 text-[#5C5C5C] dark:text-neutral-300'
-                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25'
                         }`}
                       >
-                        {isFailed
-                          ? 'Failed'
-                          : isCanceled
-                          ? 'Stopped'
-                          : `${Math.max(5, Math.min(99, item.progressPct))}%`}
+                        {isFailed ? 'Failed' : isCanceled ? 'Stopped' : `${pct}%`}
                       </span>
                     </div>
 
                     {!isStopped && (
                       <>
-                        <div className="w-full h-1.5 rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+                        {/* 4-Stage Animated Pipeline */}
+                        <div className="relative grid grid-cols-4 gap-1.5">
+                          {pipelineSteps.map((stepLabel, idx) => {
+                            const done = idx < activeStepIdx;
+                            const active = idx === activeStepIdx;
+                            return (
+                              <div
+                                key={stepLabel}
+                                className={`flex items-center justify-center gap-1.5 py-1 px-2 rounded-lg text-[10.5px] font-medium border transition-all ${
+                                  done
+                                    ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300'
+                                    : active
+                                    ? 'bg-amber-500/15 border-amber-500/35 text-amber-800 dark:text-amber-200 shadow-2xs'
+                                    : 'bg-black/[0.02] dark:bg-white/[0.03] border-transparent text-[#8E8E93] dark:text-neutral-500'
+                                }`}
+                              >
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                    done
+                                      ? 'bg-emerald-500'
+                                      : active
+                                      ? 'bg-amber-500 animate-pulse'
+                                      : 'bg-neutral-400/50'
+                                  }`}
+                                />
+                                <span className="truncate">{stepLabel}</span>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        <div className="relative w-full h-2 rounded-full bg-black/8 dark:bg-white/10 overflow-hidden">
                           <div
-                            className="h-full rounded-full bg-amber-500 transition-all duration-500"
-                            style={{ width: `${Math.max(6, Math.min(99, item.progressPct))}%` }}
-                          />
+                            className="h-full rounded-full bg-gradient-to-r from-amber-500 via-orange-500 to-amber-400 transition-all duration-700 relative"
+                            style={{ width: `${Math.max(6, pct)}%` }}
+                          >
+                            <span className="absolute inset-0 bg-gradient-to-r from-transparent via-white/35 to-transparent animate-pulse" />
+                          </div>
                         </div>
                         <div className="flex items-center gap-1.5 text-[11px] text-[#6B6B6B] dark:text-neutral-400">
-                          <Cloud className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          <Cloud className="w-3.5 h-3.5 text-amber-500 shrink-0 animate-pulse" />
                           <span>
                             Running on server — safe to switch chats, close tab, or turn off your phone. Your video will finish automatically right here.
                           </span>
@@ -1028,13 +1079,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
       {/* Bottom Input Dock with Mode Tabs, Duo Switch & Raw Footage Face Talk */}
       <footer className="shrink-0 px-4 pb-4 pt-2 bg-white dark:bg-[#171717]">
-        <div className="max-w-3xl mx-auto rounded-2xl bg-[#FAFAFA] dark:bg-[#212121] border border-[#E5E5E5] dark:border-[#2e2e2e] focus-within:border-amber-500/60 p-3 space-y-2.5 shadow-sm transition">
+        <div className="max-w-3xl mx-auto rounded-[28px] bg-[#F7F7F8] dark:bg-[#212121] border border-[#E5E5E5] dark:border-[#2e2e2e] focus-within:border-amber-500/50 px-4 py-2.5 space-y-1.5 shadow-xs transition">
           {/* Mode Switcher Tabs: Motion Video | AI Voice | Head Talk */}
-          <div className="flex items-center gap-1.5 pb-1.5 border-b border-[#E5E5E5] dark:border-[#2e2e2e]">
+          <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={() => setComposerMode('motion')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium transition ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-medium transition ${
                 composerMode === 'motion'
                   ? 'bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] shadow-sm'
                   : 'text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/5'
@@ -1048,7 +1099,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={() => setComposerMode('voice')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium transition ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-medium transition ${
                   composerMode === 'voice'
                     ? 'bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] shadow-sm'
                     : 'text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/5'
@@ -1062,7 +1113,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => setComposerMode('headtalk')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium transition ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-medium transition ${
                 composerMode === 'headtalk'
                   ? 'bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] shadow-sm'
                   : 'text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/5'
@@ -1156,7 +1207,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             className="w-full bg-transparent text-sm text-[#0D0D0D] dark:text-neutral-100 placeholder:text-[#8E8E93] dark:placeholder:text-neutral-500 outline-none resize-none"
           />
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[#E5E5E5] dark:border-[#2e2e2e]">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             {/* Left Controls: Duo AI Switcher + Aspect Ratio + Raw Footage Upload */}
             <div className="flex flex-wrap items-center gap-1.5 relative" ref={pickerRef}>
               <button
@@ -1164,7 +1215,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 data-testid="motion-duo-switch-btn"
                 onClick={() => setDuoPickerOpen((o) => !o)}
                 aria-expanded={duoPickerOpen}
-                className="inline-flex items-center gap-1.5 max-w-[240px] rounded-lg bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] px-2.5 py-1.5 text-[11px] font-medium text-[#0D0D0D] dark:text-neutral-200 hover:border-amber-500/50 transition"
+                className="inline-flex items-center gap-1.5 max-w-[145px] rounded-full bg-black/[0.04] dark:bg-white/[0.06] border border-transparent px-2.5 py-1 text-[11px] font-medium text-[#0D0D0D] dark:text-neutral-200 hover:bg-black/[0.08] dark:hover:bg-white/[0.1] transition"
                 title="Switch Duo AI Models (Auto or Story GPT + Animation Claude)"
               >
                 <Cpu className="w-3.5 h-3.5 text-amber-500 shrink-0" />
@@ -1243,13 +1294,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               )}
 
               {composerMode !== 'voice' && (
-                <div className="inline-flex items-center rounded-lg bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] p-0.5">
+                <div className="inline-flex items-center rounded-full bg-black/[0.04] dark:bg-white/[0.06] p-0.5">
                   {RATIOS.map((r) => (
                     <button
                       key={r}
                       type="button"
                       onClick={() => setAspectRatio(r)}
-                      className={`px-2 py-1 rounded-md text-[11px] font-medium transition ${
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-medium transition ${
                         aspectRatio === r
                           ? 'bg-amber-500 text-neutral-950 font-semibold'
                           : 'text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200'
@@ -1278,10 +1329,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   data-testid="motion-head-talk-btn"
                   onClick={() => footageInputRef.current?.click()}
                   disabled={Boolean(creatingVideoId) || Boolean(statusStep) || Boolean(activeSessionJob)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition disabled:opacity-45 ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-medium transition disabled:opacity-45 ${
                     attachedFootage
                       ? 'bg-amber-500/15 border-amber-500/50 text-amber-700 dark:text-amber-300'
-                      : 'bg-white dark:bg-[#171717] border-[#E5E5E5] dark:border-[#2e2e2e] text-[#0D0D0D] dark:text-neutral-200 hover:border-amber-500/50'
+                      : 'bg-black/[0.04] dark:bg-white/[0.06] border-transparent text-[#0D0D0D] dark:text-neutral-200 hover:bg-black/[0.08] dark:hover:bg-white/[0.1]'
                   }`}
                   title="Upload your raw footage to make a Head Talk Clip with kinetic captions & zooms"
                 >
@@ -1296,10 +1347,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   type="button"
                   onClick={() => setShowRefInput((s) => !s)}
                   disabled={Boolean(creatingVideoId) || Boolean(statusStep) || Boolean(activeSessionJob)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition disabled:opacity-45 ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-medium transition disabled:opacity-45 ${
                     showRefInput || referenceUrl.trim()
                       ? 'bg-amber-500/15 border-amber-500/50 text-amber-700 dark:text-amber-300'
-                      : 'bg-white dark:bg-[#171717] border-[#E5E5E5] dark:border-[#2e2e2e] text-[#0D0D0D] dark:text-neutral-200 hover:border-amber-500/50'
+                      : 'bg-black/[0.04] dark:bg-white/[0.06] border-transparent text-[#0D0D0D] dark:text-neutral-200 hover:bg-black/[0.08] dark:hover:bg-white/[0.1]'
                   }`}
                   title="Paste a reference video link to analyze & match its style"
                 >
@@ -1317,7 +1368,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   data-testid="motion-stop-video-btn"
                   onClick={() => void handleStopActiveVideo()}
                   disabled={Boolean(stoppingJobId)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold disabled:opacity-55 transition"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold disabled:opacity-55 transition"
                   title="Stop & cancel video generation"
                 >
                   {stoppingJobId ? (
@@ -1337,7 +1388,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     Boolean(creatingVideoId) ||
                     Boolean(statusStep)
                   }
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-semibold disabled:opacity-45 transition"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-semibold disabled:opacity-45 transition"
                 >
                   {voiceLoading && !creatingVideoId ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1358,7 +1409,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     }
                   }}
                   disabled={voiceLoading || Boolean(creatingVideoId) || Boolean(statusStep)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-semibold disabled:opacity-45 transition"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-semibold disabled:opacity-45 transition"
                 >
                   {creatingVideoId === 'raw-facetalk' ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1378,7 +1429,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     Boolean(creatingVideoId) ||
                     Boolean(statusStep)
                   }
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-semibold disabled:opacity-45 transition"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-semibold disabled:opacity-45 transition"
                 >
                   {creatingVideoId === 'direct' ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />

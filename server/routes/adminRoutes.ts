@@ -343,7 +343,7 @@ adminRouter.get('/overview', (_req, res) => {
          GROUP BY model_id, provider_slug
        ) agg
        LEFT JOIN ai_models m ON m.id = agg.model_id
-       LEFT JOIN ai_providers p ON p.slug = agg.provider_slug
+       INNER JOIN ai_providers p ON p.slug = agg.provider_slug AND p.is_active = 1
        ORDER BY agg.requests DESC, agg.cost_usd DESC`
     )
     .all() as Array<{
@@ -402,7 +402,7 @@ adminRouter.get('/overview', (_req, res) => {
          ) combined_providers
          GROUP BY provider_slug
        ) agg
-       LEFT JOIN ai_providers p ON p.slug = agg.provider_slug
+       INNER JOIN ai_providers p ON p.slug = agg.provider_slug AND p.is_active = 1
        ORDER BY agg.cost_usd DESC, agg.requests DESC`
     )
     .all() as Array<{

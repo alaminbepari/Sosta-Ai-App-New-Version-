@@ -1802,7 +1802,6 @@ export function ChatInterface({
                 setLiveBrowserIndex(next.length - 1);
                 return next;
               });
-              setLiveBrowserOpen(true);
             }
             setAgentSteps((prev) => {
               const idx = prev.findIndex((item) => item.id === step.id);
@@ -2103,7 +2102,6 @@ export function ChatInterface({
                 setLiveBrowserIndex(next.length - 1);
                 return next;
               });
-              setLiveBrowserOpen(true);
             }
             setAgentSteps((prev) => {
               const idx = prev.findIndex((item) => item.id === step.id);
@@ -2418,7 +2416,26 @@ export function ChatInterface({
   }, [supportsUnifiedCanvas, messages, isStreaming, streamingText]);
 
   const lastArtifactIdRef = useRef<string | null>(null);
+  const lastArtifactConvIdRef = useRef<string | null>(null);
   useEffect(() => {
+    const convId = conversation?.id ?? null;
+    const convChanged = convId !== lastArtifactConvIdRef.current;
+    if (convChanged) {
+      lastArtifactConvIdRef.current = convId;
+      setCanvasOpen(false);
+      setCanvasExpanded(false);
+      if (!supportsUnifiedCanvas || codingArtifacts.length === 0) {
+        lastArtifactIdRef.current = null;
+        return;
+      }
+      const latest = codingArtifacts[codingArtifacts.length - 1];
+      lastArtifactIdRef.current = latest?.id ?? null;
+      if (latest) {
+        setSelectedArtifactId(latest.id);
+      }
+      return;
+    }
+
     if (!supportsUnifiedCanvas || codingArtifacts.length === 0) {
       setCanvasOpen(false);
       setCanvasExpanded(false);
@@ -2429,9 +2446,11 @@ export function ChatInterface({
     if (latest && latest.id !== lastArtifactIdRef.current) {
       lastArtifactIdRef.current = latest.id;
       setSelectedArtifactId(latest.id);
-      setCanvasOpen(true);
+      if (isStreaming) {
+        setCanvasOpen(true);
+      }
     }
-  }, [supportsUnifiedCanvas, codingArtifacts]);
+  }, [conversation?.id, supportsUnifiedCanvas, codingArtifacts, isStreaming]);
 
   const showArtifactCanvas = supportsUnifiedCanvas && canvasOpen && codingArtifacts.length > 0;
 
@@ -3375,6 +3394,8 @@ export function ChatInterface({
                 ? 'hidden'
                 : showArtifactCanvas
                 ? 'hidden lg:flex lg:w-[var(--chat-pane-width)]'
+                : writingCanvas
+                ? 'hidden lg:flex lg:w-[54%]'
                 : 'flex-1 w-full'
             } flex flex-col min-h-0 min-w-0 overflow-hidden ${
               isResizingCanvas ? '' : 'transition-[width] duration-200 ease-out'
@@ -3494,7 +3515,7 @@ export function ChatInterface({
                         ))}
                       </div>
                     )}
-                    {msg.role === 'assistant' && !isStreaming && msg.content.length > 180 && (
+                    {msg.role === 'assistant' && !isStreaming && msg.content.length > 180 && msgArtifacts.length === 0 && (
                       <div className="pl-1">
                         <button
                           type="button"

@@ -179,7 +179,9 @@ import {
   reviseMotionStoryboard,
   reviseStoryboardAndAnimation,
   reviseVoiceoverScript,
+  cloneVoiceWithElevenLabs,
   synthesizeMotionTtsClip,
+  transcribeAudioWithElevenLabs,
 } from '../motionVideoService';
 import {
   editSceneGraphWithClaude,
@@ -5717,16 +5719,20 @@ workspaceRouter.get('/motion-video/config', requireAuth, (req, res) => {
         }
       }
 
-      // Route each Admin-enabled model: Story (DeepSeek + GPT) vs Animation & Motion (Claude + Gemini)
+      // Route each Admin-enabled model: Story (GPT + DeepSeek) vs Animation & Motion (Claude + Gemini + DeepSeek)
       for (const row of enabledRows) {
         const combined = `${row.display_name} ${row.model_key}`;
+        const isDeepSeek = /\bdeepseek\b/i.test(combined);
         const isClaudeOrGemini = /\b(claude|anthropic|gemini)\b/i.test(combined);
-        const isGptOrDeepSeek =
-          /\b(gpt|openai|deepseek|o1|o3|o4)\b/i.test(combined) &&
+        const isGpt =
+          /\b(gpt|openai|o1|o3|o4)\b/i.test(combined) &&
           !/image|tts|whisper|embed/i.test(combined);
 
         pushUnique(adminModels, row.id, row.display_name || row.model_key);
-        if (isGptOrDeepSeek) {
+        if (isDeepSeek) {
+          pushUnique(duoStoryModels, row.id, row.display_name || row.model_key);
+          pushUnique(duoAnimationModels, row.id, row.display_name || row.model_key);
+        } else if (isGpt) {
           pushUnique(duoStoryModels, row.id, row.display_name || row.model_key);
         } else if (isClaudeOrGemini) {
           pushUnique(duoAnimationModels, row.id, row.display_name || row.model_key);
@@ -6281,6 +6287,76 @@ workspaceRouter.post('/motion-video/tts', requireAuth, aiRateLimit, async (req, 
   }
 });
 
+workspaceRouter.post('/voice-studio/generate', requireAuth, aiRateLimit, async (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+  const voiceName = typeof req.body?.voiceName === 'string' ? req.body.voiceName : 'Kore';
+  const customVoiceId = typeof req.body?.customVoiceId === 'string' ? req.body.customVoiceId.trim() : undefined;
+  const emotion = typeof req.body?.emotion === 'string' ? req.body.emotion : 'auto';
+  const provider =
+    typeof req.body?.provider === 'string' &&
+    ['auto', 'elevenlabs', 'cartesia', 'gemini', 'openai'].includes(req.body.provider)
+      ? (req.body.provider as 'auto' | 'elevenlabs' | 'cartesia' | 'gemini' | 'openai')
+      : 'elevenlabs';
+  if (!text) {
+    res.status(400).json({ error: 'Please enter text to generate voice.' });
+    return;
+  }
+  try {
+    const result = await synthesizeMotionTtsClip({
+      text,
+      voiceName: voiceName as any,
+      customVoiceId: customVoiceId || undefined,
+      emotion: emotion as any,
+      preferredProvider: provider,
+    });
+    res.json(result);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to generate ElevenLabs voice audio.';
+    res.status(500).json({ error: msg });
+  }
+});
+
+workspaceRouter.post('/voice-studio/clone', requireAuth, aiRateLimit, async (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+  const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64 : '';
+  const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : undefined;
+  const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName : undefined;
+  if (!name || !audioBase64) {
+    res.status(400).json({ error: 'Voice name and audio sample are required.' });
+    return;
+  }
+  try {
+    const cloned = await cloneVoiceWithElevenLabs({ name, audioBase64, mimeType, fileName });
+    res.json(cloned);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to clone voice with ElevenLabs.',
+    });
+  }
+});
+
+workspaceRouter.post('/voice-studio/transcribe', requireAuth, aiRateLimit, async (req, res) => {
+  if (enforceMaintenanceGate(req, res)) return;
+  const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64 : '';
+  const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : undefined;
+  const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName : undefined;
+  const languageCode = typeof req.body?.languageCode === 'string' ? req.body.languageCode : 'auto';
+  if (!audioBase64) {
+    res.status(400).json({ error: 'Audio file or recording is required for transcription.' });
+    return;
+  }
+  try {
+    const out = await transcribeAudioWithElevenLabs({ audioBase64, mimeType, fileName, languageCode });
+    res.json(out);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to transcribe audio.',
+    });
+  }
+});
+
 workspaceRouter.post('/motion-video/scene-graph/generate', requireAuth, aiRateLimit, async (req, res) => {
   if (enforceMaintenanceGate(req, res)) return;
   const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
@@ -6572,7 +6648,7 @@ workspaceRouter.post('/motion-video/claude-artifact/generate', requireAuth, aiRa
     return;
   }
   const script = typeof req.body?.script === 'string' ? req.body.script.trim() : '';
-  const durationInSeconds = Math.max(4, Math.min(600, Number(req.body?.durationInSeconds) || 10));
+  const durationInSeconds = Math.max(4, Math.min(3600, Number(req.body?.durationInSeconds) || 10));
   const aspectRatio =
     req.body?.aspectRatio === '16:9' || req.body?.aspectRatio === '1:1' ? req.body.aspectRatio : '9:16';
   const style = typeof req.body?.style === 'string' ? req.body.style : 'auto';
@@ -6630,8 +6706,8 @@ const editClaudeMotionSchema = z.object({
     htmlCode: z.string().min(10).max(500_000),
   }).passthrough(),
   editInstruction: z.string().trim().max(4000).optional().default(''),
-  updatedScript: z.string().trim().max(8000).optional(),
-  updatedDurationInSeconds: z.number().min(2).max(300).optional(),
+  updatedScript: z.string().trim().max(32000).optional(),
+  updatedDurationInSeconds: z.number().min(2).max(3600).optional(),
   modelId: z.string().trim().max(120).optional().default('auto'),
 });
 

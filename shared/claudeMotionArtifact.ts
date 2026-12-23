@@ -6,7 +6,13 @@ export type ClaudeMotionStyle =
   | '3d-motion'
   | 'infographic'
   | 'kinetic-explainer'
-  | 'storytelling';
+  | 'storytelling'
+  | 'neon-cyber'
+  | 'minimal-white'
+  | 'whiteboard'
+  | 'cinematic-doc'
+  | 'retro-pop'
+  | 'islamic-gold';
 
 export type ClaudeMotionBgmMood =
   | 'upbeat-cartoon'

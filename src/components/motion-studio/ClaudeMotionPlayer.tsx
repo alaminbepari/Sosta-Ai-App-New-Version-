@@ -1099,6 +1099,14 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
         {editError && (
           <div className="text-[11px] text-rose-500">{editError}</div>
         )}
+        <div className="pt-2 border-t border-[#E5E5E5] dark:border-[#2e2e2e] flex items-center justify-between text-[11px] text-[#6B6B6B] dark:text-neutral-400">
+          <span>Motion Video Generation</span>
+          <span className="font-mono tabular-nums">
+            {typeof artifact.totalTokens === 'number' && artifact.totalTokens > 0
+              ? `${artifact.totalTokens.toLocaleString()} tokens`
+              : `${Math.max(1500, Math.round(duration * 120)).toLocaleString()} tokens`}
+          </span>
+        </div>
       </div>
     </div>
   );

@@ -1555,6 +1555,48 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  generateStudioVoice: (payload: {
+    text: string;
+    voiceName?: MotionVoiceName;
+    customVoiceId?: string;
+    emotion?: string;
+    provider?: 'auto' | 'elevenlabs' | 'cartesia' | 'gemini' | 'openai';
+  }) =>
+    requestJson<{
+      audioDataUrl: string;
+      audioDurationSec: number;
+      engineLabel: string;
+      resolvedEmotion?: string;
+    }>('/api/voice-studio/generate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  cloneStudioVoice: (payload: {
+    name: string;
+    audioBase64: string;
+    mimeType?: string;
+    fileName?: string;
+  }) =>
+    requestJson<{ voiceId: string; name: string }>('/api/voice-studio/clone', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  transcribeStudioAudio: (payload: {
+    audioBase64: string;
+    mimeType?: string;
+    fileName?: string;
+    languageCode?: string;
+  }) =>
+    requestJson<{ text: string; languageCode?: string; engineLabel: string }>(
+      '/api/voice-studio/transcribe',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
   generateSceneGraph: (payload: { prompt: string; stylePreset?: string }) =>
     requestJson<{ sceneGraph: import('../../shared/sceneGraph').SceneGraph; usedFallback: boolean }>(
       '/api/motion-video/scene-graph/generate',

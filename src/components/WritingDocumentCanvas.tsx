@@ -46,14 +46,41 @@ export const WritingDocumentCanvas: React.FC<WritingDocumentCanvasProps> = ({
   };
 
   const handlePrintPdf = () => {
-    const win = window.open('', '_blank', 'noopener,noreferrer');
-    if (!win) return;
-    const escaped = content.replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    win.document.write(
-      `<!doctype html><html><head><title>${title}</title><style>body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.65;color:#111;white-space:pre-wrap;}</style></head><body>${escaped}</body></html>`
-    );
-    win.document.close();
-    win.print();
+    const escapedTitle = title.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const escapedBody = content.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const html = `<!doctype html><html><head><title>${escapedTitle}</title><style>body{font-family:'Noto Sans Bengali',system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.65;color:#111;white-space:pre-wrap;}</style></head><body><h1 style="font-size:18px;margin-bottom:16px;">${escapedTitle}</h1><div>${escapedBody}</div></body></html>`;
+
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(iframe);
+
+    const doc = iframe.contentWindow?.document;
+    if (doc && iframe.contentWindow) {
+      doc.open();
+      doc.write(html);
+      doc.close();
+      const win = iframe.contentWindow;
+      const cleanup = () => {
+        setTimeout(() => {
+          iframe.remove();
+        }, 1000);
+      };
+      win.onafterprint = cleanup;
+      setTimeout(() => {
+        win.focus();
+        win.print();
+        setTimeout(cleanup, 5000);
+      }, 100);
+      return;
+    }
+    iframe.remove();
+    window.print();
   };
 
   const handleSelect = () => {

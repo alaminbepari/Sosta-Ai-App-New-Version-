@@ -46,6 +46,42 @@ export const MOTION_STYLE_OPTIONS: MotionStyleOption[] = [
     description: 'Playful illustrated characters & motion',
     dotClass: 'bg-orange-500',
   },
+  {
+    value: 'neon-cyber',
+    label: 'Neon Cyberpunk',
+    description: 'Futuristic HUD glow & dark cyber grid',
+    dotClass: 'bg-cyan-400',
+  },
+  {
+    value: 'minimal-white',
+    label: 'Apple Minimal',
+    description: 'Crisp white editorial & bold type',
+    dotClass: 'bg-neutral-900 dark:bg-white',
+  },
+  {
+    value: 'whiteboard',
+    label: 'Whiteboard Sketch',
+    description: 'Animated hand-drawn SVG line art',
+    dotClass: 'bg-teal-500',
+  },
+  {
+    value: 'cinematic-doc',
+    label: 'Dark Documentary',
+    description: 'Moody spotlight & gold timeline visuals',
+    dotClass: 'bg-yellow-500',
+  },
+  {
+    value: 'retro-pop',
+    label: 'Retro Comic Pop',
+    description: 'Vibrant halftone & punchy pop-art',
+    dotClass: 'bg-pink-500',
+  },
+  {
+    value: 'islamic-gold',
+    label: 'Islamic Geometric',
+    description: 'Deep emerald & gold arabesque motifs',
+    dotClass: 'bg-emerald-600',
+  },
 ];
 
 interface MotionStylePickerProps {
@@ -95,10 +131,10 @@ export const MotionStylePicker: React.FC<MotionStylePickerProps> = ({
         aria-expanded={open}
         aria-label="Motion Video Style"
         title="Choose Motion Graphics Visual Style"
-        className={`inline-flex items-center gap-1.5 rounded-lg bg-white dark:bg-[#171717] border px-2.5 py-1.5 text-[11px] font-medium transition disabled:opacity-45 ${
+        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-45 border ${
           open
-            ? 'border-amber-500 text-[#0D0D0D] dark:text-white ring-2 ring-amber-500/15'
-            : 'border-[#E5E5E5] dark:border-[#2e2e2e] text-[#0D0D0D] dark:text-neutral-200 hover:border-amber-500/50'
+            ? 'bg-black/[0.07] dark:bg-white/[0.12] border-amber-500/50 text-[#0D0D0D] dark:text-white'
+            : 'bg-black/[0.04] dark:bg-white/[0.06] border-transparent text-[#0D0D0D] dark:text-neutral-200 hover:bg-black/[0.08] dark:hover:bg-white/[0.1]'
         }`}
       >
         <Palette className="w-3.5 h-3.5 text-amber-500 shrink-0" />
@@ -114,7 +150,7 @@ export const MotionStylePicker: React.FC<MotionStylePickerProps> = ({
           aria-label="Motion Video Style Options"
           className={`absolute ${
             direction === 'up' ? 'bottom-full mb-2' : 'top-full mt-2'
-          } left-0 z-50 w-64 rounded-2xl bg-white dark:bg-[#212121] border border-[#E5E5E5] dark:border-[#2e2e2e] shadow-2xl p-1.5 space-y-0.5`}
+          } left-0 z-50 w-64 max-h-80 overflow-y-auto rounded-2xl bg-white dark:bg-[#212121] border border-[#E5E5E5] dark:border-[#2e2e2e] shadow-2xl p-1.5 space-y-0.5`}
         >
           <div className="px-2.5 py-1.5 border-b border-[#E5E5E5] dark:border-[#2e2e2e] mb-1">
             <p className="text-[10px] font-semibold uppercase tracking-wider text-[#6B6B6B] dark:text-neutral-400">

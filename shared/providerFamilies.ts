@@ -239,6 +239,11 @@ const KNOWN_DYNAMIC_VENDOR_META: Record<
     shortLabel: 'DeepSeek',
     subtitle: 'DeepSeek reasoning & coding models via OpenRouter',
   },
+  muse: {
+    label: 'Muse AI',
+    shortLabel: 'Muse AI',
+    subtitle: 'Meta Muse multimodal & video models via OpenRouter',
+  },
   'meta-llama': {
     label: 'Meta Llama',
     shortLabel: 'Llama',
@@ -566,6 +571,15 @@ export function classifyModelProviderFamily(
     /\bgrok\b/.test(name)
   ) {
     return 'grok';
+  }
+
+  if (
+    key.startsWith('meta/muse') ||
+    key.startsWith('muse/') ||
+    /\bmuse\b/.test(key) ||
+    /\bmuse\b/.test(name)
+  ) {
+    return 'muse';
   }
 
   // Dynamic OpenRouter vendor prefix (e.g. "deepseek/deepseek-r1" -> "deepseek")

@@ -1438,11 +1438,13 @@ function isTtsKeyRejected(provider: string, apiKey: string | undefined): boolean
 async function synthesizeClipWithElevenLabsTts(params: {
   text: string;
   voiceName: MotionVoiceName;
+  customVoiceId?: string;
   signal?: AbortSignal;
 }): Promise<{ audioDataUrl: string; audioDurationSec: number }> {
   const apiKey = resolveProviderApiKey('ELEVENLABS_API_KEY');
   const openRouterKey = resolveProviderApiKey('OPENROUTER_API_KEY');
   const voiceId =
+    (params.customVoiceId || '').trim() ||
     resolveProviderApiKey('ELEVENLABS_VOICE_ID') ||
     (process.env.ELEVENLABS_VOICE_ID || '').trim() ||
     mapMotionVoiceToElevenLabsId(params.voiceName);
@@ -2003,7 +2005,9 @@ export async function testMotionVoiceProvider(params: {
 export async function synthesizeMotionTtsClip(params: {
   text: string;
   voiceName?: MotionVoiceName;
+  customVoiceId?: string;
   emotion?: MotionVoiceEmotion;
+  preferredProvider?: 'auto' | 'cartesia' | 'elevenlabs' | 'gemini' | 'openai';
   signal?: AbortSignal;
 }): Promise<{
   audioDataUrl: string;
@@ -2027,7 +2031,11 @@ export async function synthesizeMotionTtsClip(params: {
       ? params.emotion
       : detectVoiceEmotionFromText(clean);
 
-  const orderedProviders = resolveOrderedVoiceProviders(adminCfg.voiceProvider);
+  const orderedProviders = resolveOrderedVoiceProviders(
+    params.preferredProvider && params.preferredProvider !== 'auto'
+      ? params.preferredProvider
+      : adminCfg.voiceProvider
+  );
   let lastError: unknown = null;
 
   for (const provider of orderedProviders) {
@@ -2068,11 +2076,14 @@ export async function synthesizeMotionTtsClip(params: {
           const eleven = await synthesizeClipWithElevenLabsTts({
             text: clean,
             voiceName: safeVoice,
+            customVoiceId: params.customVoiceId,
             signal: params.signal,
           });
           return {
             ...eleven,
-            engineLabel: `ElevenLabs Voice (${safeVoice})`,
+            engineLabel: params.customVoiceId
+              ? 'ElevenLabs Cloned Voice'
+              : `ElevenLabs Voice (${safeVoice})`,
             resolvedEmotion,
           };
         } catch (err) {
@@ -3037,4 +3048,134 @@ ${JSON.stringify(promptStoryboard, null, 2)}`;
       usedFallbackTemplate: true,
     };
   }
+}
+
+function decodeBase64AudioPayload(raw: string): { buffer: Buffer; mime: string } {
+  const match = raw.match(/^data:([^;]+);base64,(.+)$/i);
+  if (match) {
+    return {
+      mime: match[1].toLowerCase(),
+      buffer: Buffer.from(match[2], 'base64'),
+    };
+  }
+  return {
+    mime: 'audio/mpeg',
+    buffer: Buffer.from(raw, 'base64'),
+  };
+}
+
+export async function cloneVoiceWithElevenLabs(params: {
+  name: string;
+  audioBase64: string;
+  mimeType?: string;
+  fileName?: string;
+}): Promise<{ voiceId: string; name: string }> {
+  const apiKey = resolveProviderApiKey('ELEVENLABS_API_KEY');
+  if (!apiKey) {
+    throw new Error('ELEVENLABS_API_KEY is not configured on the server.');
+  }
+  const cleanName = (params.name || '').trim().slice(0, 60) || 'My Cloned Voice';
+  const decoded = decodeBase64AudioPayload(params.audioBase64);
+  const mime = params.mimeType || decoded.mime || 'audio/mpeg';
+  const ext = mime.includes('wav')
+    ? 'wav'
+    : mime.includes('webm')
+    ? 'webm'
+    : mime.includes('ogg')
+    ? 'ogg'
+    : 'mp3';
+  const safeName = (params.fileName || `sample.${ext}`).replace(/[^a-zA-Z0-9._-]/g, '_');
+
+  const form = new FormData();
+  form.append('name', cleanName);
+  form.append('description', 'Cloned via SostaAI Voice Studio');
+  form.append('files', new Blob([new Uint8Array(decoded.buffer)], { type: mime }), safeName);
+
+  const res = await fetch('https://api.elevenlabs.io/v1/voices/add', {
+    method: 'POST',
+    headers: { 'xi-api-key': apiKey },
+    body: form,
+  });
+  const bodyText = await res.text();
+  if (!res.ok) {
+    throw new Error(`ElevenLabs Voice Clone failed (${res.status}): ${bodyText.slice(0, 220)}`);
+  }
+  const parsed = JSON.parse(bodyText) as { voice_id?: string };
+  if (!parsed.voice_id) {
+    throw new Error('ElevenLabs did not return a voice_id.');
+  }
+  return { voiceId: parsed.voice_id, name: cleanName };
+}
+
+export async function transcribeAudioWithElevenLabs(params: {
+  audioBase64: string;
+  mimeType?: string;
+  fileName?: string;
+  languageCode?: string;
+}): Promise<{ text: string; languageCode?: string; engineLabel: string }> {
+  const apiKey = resolveProviderApiKey('ELEVENLABS_API_KEY');
+  const openAiKey = resolveProviderApiKey('OPENAI_API_KEY');
+  const decoded = decodeBase64AudioPayload(params.audioBase64);
+  const mime = params.mimeType || decoded.mime || 'audio/mpeg';
+  const ext = mime.includes('wav')
+    ? 'wav'
+    : mime.includes('webm')
+    ? 'webm'
+    : mime.includes('ogg')
+    ? 'ogg'
+    : 'mp3';
+  const safeName = (params.fileName || `audio.${ext}`).replace(/[^a-zA-Z0-9._-]/g, '_');
+
+  if (apiKey) {
+    const form = new FormData();
+    form.append('model_id', 'scribe_v1');
+    form.append('file', new Blob([new Uint8Array(decoded.buffer)], { type: mime }), safeName);
+    if (params.languageCode && params.languageCode !== 'auto') {
+      form.append('language_code', params.languageCode);
+    }
+    const res = await fetch('https://api.elevenlabs.io/v1/speech-to-text', {
+      method: 'POST',
+      headers: { 'xi-api-key': apiKey },
+      body: form,
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { text?: string; language_code?: string };
+      if (typeof data.text === 'string' && data.text.trim()) {
+        return {
+          text: data.text.trim(),
+          languageCode: data.language_code,
+          engineLabel: 'ElevenLabs Scribe',
+        };
+      }
+    } else if (!openAiKey) {
+      const errBody = await res.text().catch(() => '');
+      throw new Error(`ElevenLabs Speech-to-Text failed (${res.status}): ${errBody.slice(0, 200)}`);
+    }
+  }
+
+  if (openAiKey) {
+    const form = new FormData();
+    form.append('model', 'whisper-1');
+    form.append('file', new Blob([new Uint8Array(decoded.buffer)], { type: mime }), safeName);
+    if (params.languageCode && params.languageCode !== 'auto') {
+      form.append('language', params.languageCode);
+    }
+    const res = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${openAiKey}` },
+      body: form,
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { text?: string };
+      if (typeof data.text === 'string' && data.text.trim()) {
+        return {
+          text: data.text.trim(),
+          languageCode: params.languageCode,
+          engineLabel: 'OpenAI Whisper',
+        };
+      }
+    }
+  }
+
+  throw new Error('Speech-to-Text engine unavailable. Check ELEVENLABS_API_KEY permissions.');
 }

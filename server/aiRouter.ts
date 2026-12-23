@@ -818,7 +818,7 @@ export function normalizeDirectGeminiTextModel(modelKey: string): string {
 }
 
 const REASONING_MODEL_KEY_REGEX =
-  /(nemotron|thinking|reason|qwq|qwen3|deepseek-r1|deepseek\/r1|\bo1\b|\bo3\b|\bo4\b|gpt-5|gpt-6|gemini-2\.5|gemini-3|gemini-4|claude-(?:(?:haiku|sonnet|opus|fable|mythos)-)?(3\.7|4|5)|grok-4|glm-4\.5|glm-5|minimax-m)/i;
+  /(nemotron|thinking|reason|qwq|qwen3|deepseek-r1|deepseek\/r1|deepseek-v3\.2|deepseek-v4|deepseek\/deepseek-chat|\bo1\b|\bo3\b|\bo4\b|gpt-5|gpt-6|gemini-2\.5|gemini-3|gemini-4|claude-(?:(?:haiku|sonnet|opus|fable|mythos)-)?(3\.7|4|5)|grok-4|glm-4\.5|glm-5|minimax-m)/i;
 
 export function isReasoningCapableModelKey(modelKey: string): boolean {
   return REASONING_MODEL_KEY_REGEX.test((modelKey || '').trim());
@@ -2254,9 +2254,13 @@ async function streamOpenAICompatible(
       outputTokens: streamOut.outputTokens,
     });
 
-    const retryMaxTokens = Math.min(16384, Math.max(currentMaxTokens * 2, 4096));
-    const retryReasoning: false | { effort: 'low' | 'medium' | 'high'; exclude?: boolean } =
-      params.providerSlug === 'openrouter' ? { effort: 'low', exclude: true } : false;
+    const retryMaxTokens = Math.min(32768, Math.max(currentMaxTokens, 8192));
+    const retryReasoning: OpenAiReasoningOpt =
+      params.providerSlug === 'openrouter'
+        ? isReasoningDisabled
+          ? { enabled: false }
+          : { effort: 'low', exclude: true }
+        : false;
 
     let retryResp = await sendCompletionRequest(retryMaxTokens, retryReasoning, true);
     if (!retryResp.ok && retryResp.status === 400 && retryReasoning) {

@@ -15,7 +15,7 @@ export interface UnifiedTurnIntent {
 }
 
 const CODE_BUILD_NOUN_RE =
-  /(?:\b(?:app|web\s*app|webapp|website|site|webpage|landing\s*page|dashboard|widget|component|calculator|tracker|portfolio|game|navbar|sidebar|modal|form|login\s*page|admin\s*panel|kanban|todo|timer|pomodoro|chart|table|card|button|layout|software|platform|portal|next\.?js|react|typescript|javascript|html|css|tailwind|script|api|ui)\b|অ্যাপ|ওয়েবসাইট|ওয়েবসাইট|সফটওয়্যার|সফটওয়্যার|ড্যাশবোর্ড)/i;
+  /(?:\b(?:app|web\s*app|webapp|website|site|webpage|landing\s*page|dashboard|widget|component|calculator|tracker|portfolio|game|navbar|sidebar|modal|form|login\s*page|admin\s*panel|kanban|todo|timer|pomodoro|chart|table|card|button|layout|software|platform|portal|next\.?js|react|typescript|javascript|html|css|tailwind|(?:python|bash|shell|powershell|sql|node|js|ts|automation)\s+script|api|ui)\b|অ্যাপ|ওয়েবসাইট|ওয়েবসাইট|সফটওয়্যার|সফটওয়্যার|ড্যাশবোর্ড)/i;
 
 const CODE_ACTION_RE =
   /(?:\b(?:build|create|make|design|develop|generate|write|fix|edit|update|change|add|refactor|improve|convert|implement|banau|banao|baniye\s*(?:dao|dau|de|den)|likhe\s*(?:dao|dau|de|den)|kore\s*(?:dao|dau|de|den)|toiri\s*kor|tairi\s*kor)\b|বানাও|বানিয়ে\s*দাও|বানিয়ে\s*দাও|তৈরি\s*কর|লিখে\s*দাও|ঠিক\s*কর)/i;

@@ -1008,7 +1008,7 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
                   <div className="px-4 py-2 border-t border-[#E5E5E5] dark:border-[#2e2e2e] bg-white dark:bg-[#212121] flex items-center justify-between text-[11px] text-[#6B6B6B] dark:text-neutral-400">
                     <span>{item.mediaType === 'video' ? 'Video Generation' : 'Image Generation'}</span>
                     <span className="font-mono tabular-nums">
-                      {Number(item.creditsUsed || 0).toLocaleString()} credits
+                      {Number(item.creditsUsed || 0).toLocaleString()} tokens
                     </span>
                   </div>
                 </div>
@@ -1117,9 +1117,9 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
 
       {/* Bottom Unified Composer Dock */}
       <footer className="shrink-0 px-4 pb-4 pt-2 bg-white dark:bg-[#171717]">
-        <div className="max-w-3xl mx-auto rounded-2xl bg-[#FAFAFA] dark:bg-[#212121] border border-[#E5E5E5] dark:border-[#2e2e2e] focus-within:border-amber-500/60 p-3 space-y-2.5 shadow-sm transition">
+        <div className="max-w-3xl mx-auto rounded-[28px] bg-[#F7F7F8] dark:bg-[#212121] border border-[#E5E5E5] dark:border-[#2e2e2e] focus-within:border-amber-500/50 px-4 py-2.5 space-y-1.5 shadow-xs transition">
           {/* Top Mode Tabs + Live Settings Hint */}
-          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#E5E5E5] dark:border-[#2e2e2e]">
+          <div className="flex items-center justify-between gap-2">
             {imageEnabled && videoEnabled ? (
               <div
                 role="tablist"
@@ -1135,7 +1135,7 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
                     onModeChange('image');
                     setModelMenuOpen(false);
                   }}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap transition ${
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-medium whitespace-nowrap transition ${
                     effectiveMode === 'image'
                       ? 'bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] shadow-sm'
                       : 'text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/5'
@@ -1153,7 +1153,7 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
                     onModeChange('video');
                     setModelMenuOpen(false);
                   }}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap transition ${
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-medium whitespace-nowrap transition ${
                     effectiveMode === 'video'
                       ? 'bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] shadow-sm'
                       : 'text-[#6B6B6B] dark:text-neutral-400 hover:text-[#0D0D0D] dark:hover:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/5'
@@ -1226,7 +1226,7 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
             className="w-full bg-transparent text-sm text-[#0D0D0D] dark:text-neutral-100 placeholder:text-[#8E8E93] dark:placeholder:text-neutral-500 outline-none resize-none"
           />
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[#E5E5E5] dark:border-[#2e2e2e]">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             {/* Left Controls: Compact Dropdown Pills + Reference */}
             <div className="flex flex-wrap items-center gap-1.5 relative" ref={modelPickerRef}>
               {/* Compact Model Selector */}
@@ -1235,7 +1235,7 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
                 data-testid="media-model-picker-btn"
                 onClick={() => setModelMenuOpen((o) => !o)}
                 aria-expanded={modelMenuOpen}
-                className="inline-flex items-center gap-1.5 max-w-[175px] rounded-lg bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2e2e2e] px-2.5 py-1.5 text-[11px] font-medium text-[#0D0D0D] dark:text-neutral-200 hover:border-amber-500/50 transition"
+                className="inline-flex items-center gap-1.5 max-w-[165px] rounded-full bg-black/[0.04] dark:bg-white/[0.06] border border-transparent px-2.5 py-1 text-[11px] font-medium text-[#0D0D0D] dark:text-neutral-200 hover:bg-black/[0.08] dark:hover:bg-white/[0.1] transition"
                 title="Select AI Model"
               >
                 <Cpu className="w-3.5 h-3.5 text-amber-500 shrink-0" />
@@ -1408,10 +1408,10 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={Boolean(generatingMode)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition disabled:opacity-45 ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-medium transition disabled:opacity-45 ${
                   attachedImage
                     ? 'bg-amber-500/15 border-amber-500/50 text-amber-700 dark:text-amber-300'
-                    : 'bg-white dark:bg-[#171717] border-[#E5E5E5] dark:border-[#2e2e2e] text-[#0D0D0D] dark:text-neutral-200 hover:border-amber-500/50'
+                    : 'bg-black/[0.04] dark:bg-white/[0.06] border-transparent text-[#0D0D0D] dark:text-neutral-200 hover:bg-black/[0.08] dark:hover:bg-white/[0.1]'
                 }`}
                 title={
                   effectiveMode === 'video'
@@ -1431,7 +1431,7 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
                   type="button"
                   data-testid="media-studio-stop-btn"
                   onClick={handleStopGeneration}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition"
                 >
                   <Square className="w-3 h-3 fill-current" />
                   <span>Stop</span>
@@ -1442,7 +1442,7 @@ export const UnifiedMediaStudio: React.FC<UnifiedMediaStudioProps> = ({
                   data-testid="media-studio-create-btn"
                   onClick={() => void handleGenerate()}
                   disabled={!prompt.trim()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-semibold disabled:opacity-45 transition whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-semibold disabled:opacity-45 transition whitespace-nowrap"
                 >
                   {effectiveMode === 'video' ? (
                     <Video className="w-3.5 h-3.5 shrink-0" />

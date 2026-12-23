@@ -19,6 +19,7 @@ import {
   LogOut,
   Megaphone,
   MessageCircle,
+  Mic,
   Moon,
   PanelLeft,
   PenTool,
@@ -56,6 +57,13 @@ import {
   renameMediaSession,
   type MediaChatSession,
 } from '../lib/mediaSessions';
+import {
+  VOICE_SESSIONS_UPDATED_EVENT,
+  deleteVoiceSession,
+  loadVoiceSessions,
+  renameVoiceSession,
+  type VoiceChatSession,
+} from '../lib/voiceSessions';
 import type { MediaNavigationRequest } from './UnifiedMediaStudio';
 import type {
   AIModelRecord,
@@ -131,6 +139,8 @@ const loadConnectorsDirectoryView = () =>
   import('./ConnectorsDirectoryView').then((m) => ({ default: m.ConnectorsDirectoryView }));
 const loadMotionVideoStudio = () =>
   import('./MotionVideoStudio').then((m) => ({ default: m.MotionVideoStudio }));
+const loadVoiceStudio = () =>
+  import('./VoiceStudio').then((m) => ({ default: m.VoiceStudio }));
 
 const FlowStudio = lazyWithRetry(loadFlowStudio);
 const SettingsProfileView = lazyWithRetry(() =>
@@ -144,6 +154,7 @@ const UsageCreditsView = lazyWithRetry(() =>
 );
 const ConnectorsDirectoryView = lazyWithRetry(loadConnectorsDirectoryView);
 const MotionVideoStudio = lazyWithRetry(loadMotionVideoStudio);
+const VoiceStudio = lazyWithRetry(loadVoiceStudio);
 
 const LazyViewFallback = (
   <div className="h-full flex flex-col items-center justify-center gap-3 p-8 text-sm text-[#6B6B6B] dark:text-[#A1A1AA]">
@@ -170,6 +181,7 @@ type WorkspaceSection =
   | 'images'
   | 'videos'
   | 'motion-video'
+  | 'ai-voice'
   | 'connectors'
   | 'library'
   | 'explore'
@@ -183,6 +195,7 @@ type WorkspacePane =
   | 'chat'
   | 'media-studio'
   | 'motion-video'
+  | 'ai-voice'
   | 'connectors'
   | 'library'
   | 'explore'
@@ -194,6 +207,7 @@ function resolveWorkspacePane(sec: WorkspaceSection): WorkspacePane {
   if (sec === 'chat' || sec === 'writing' || sec === 'coding' || sec === 'file') return 'chat';
   if (sec === 'images' || sec === 'videos') return 'media-studio';
   if (sec === 'motion-video') return 'motion-video';
+  if (sec === 'ai-voice') return 'ai-voice';
   if (sec === 'connectors') return 'connectors';
   if (sec === 'library') return 'library';
   if (sec === 'explore') return 'explore';
@@ -206,12 +220,13 @@ const PANE_ORDER: Record<WorkspacePane, number> = {
   chat: 0,
   'media-studio': 1,
   'motion-video': 2,
-  connectors: 3,
-  library: 4,
-  explore: 5,
-  usage: 6,
-  'billing-plans': 7,
-  'settings-profile': 8,
+  'ai-voice': 3,
+  connectors: 4,
+  library: 5,
+  explore: 6,
+  usage: 7,
+  'billing-plans': 8,
+  'settings-profile': 9,
 };
 
 const PANE_TRANSITION_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
@@ -426,6 +441,12 @@ export function UserWorkspace({
   const [activeMediaSessionId, setActiveMediaSessionId] = useState<string | null>(null);
   const [renamingMediaId, setRenamingMediaId] = useState<string | null>(null);
   const [renameMediaDraft, setRenameMediaDraft] = useState('');
+  const [voiceSessions, setVoiceSessions] = useState<VoiceChatSession[]>(() =>
+    loadVoiceSessions()
+  );
+  const [activeVoiceSessionId, setActiveVoiceSessionId] = useState<string | null>(null);
+  const [renamingVoiceId, setRenamingVoiceId] = useState<string | null>(null);
+  const [renameVoiceDraft, setRenameVoiceDraft] = useState('');
 
   useEffect(() => {
     const syncMotion = () => {
@@ -434,15 +455,22 @@ export function UserWorkspace({
     const syncMedia = () => {
       setMediaSessions(loadMediaSessions());
     };
+    const syncVoice = () => {
+      setVoiceSessions(loadVoiceSessions());
+    };
     window.addEventListener(MOTION_SESSIONS_UPDATED_EVENT, syncMotion);
     window.addEventListener(MEDIA_SESSIONS_UPDATED_EVENT, syncMedia);
+    window.addEventListener(VOICE_SESSIONS_UPDATED_EVENT, syncVoice);
     window.addEventListener('storage', syncMotion);
     window.addEventListener('storage', syncMedia);
+    window.addEventListener('storage', syncVoice);
     return () => {
       window.removeEventListener(MOTION_SESSIONS_UPDATED_EVENT, syncMotion);
       window.removeEventListener(MEDIA_SESSIONS_UPDATED_EVENT, syncMedia);
+      window.removeEventListener(VOICE_SESSIONS_UPDATED_EVENT, syncVoice);
       window.removeEventListener('storage', syncMotion);
       window.removeEventListener('storage', syncMedia);
+      window.removeEventListener('storage', syncVoice);
     };
   }, []);
   const { activeSessionIds: activeMotionJobSessionIds } = useMotionJobSync(Boolean(user));
@@ -1085,6 +1113,7 @@ export function UserWorkspace({
         images: 'Media Studio (Images & Videos)',
         videos: 'Media Studio (Images & Videos)',
         'motion-video': 'AI Motion Studio',
+        'ai-voice': 'Voice Studio',
         library: 'Conversation Library',
         writing: 'AI Writing mode',
         coding: 'Code Studio',
@@ -1124,6 +1153,9 @@ export function UserWorkspace({
     if (target === 'images' || target === 'videos') {
       setMediaRequest({ mode: 'new', nonce: Date.now() });
       setActiveMediaSessionId(null);
+    }
+    if (target === 'ai-voice') {
+      setActiveVoiceSessionId(null);
     }
 
     setSection(target);
@@ -1172,7 +1204,13 @@ export function UserWorkspace({
               className="flex-1 min-w-0 flex items-center gap-3 text-left py-0.5"
             >
               {showBubbleIcon && (
-                <MessageCircle className="w-4 h-4 shrink-0 text-[#F59E0B] stroke-[1.8]" />
+                conv.mode === 'coding' ? (
+                  <Code2 className="w-4 h-4 shrink-0 text-sky-500" />
+                ) : conv.mode === 'writing' ? (
+                  <PenTool className="w-4 h-4 shrink-0 text-violet-500" />
+                ) : (
+                  <MessageCircle className="w-4 h-4 shrink-0 text-[#F59E0B] stroke-[1.8]" />
+                )
               )}
               <span className="truncate">{conv.title}</span>
             </button>
@@ -1521,6 +1559,16 @@ export function UserWorkspace({
             scope,
             'bg-violet-500/12 text-violet-600 dark:text-violet-400'
           )}
+          {sidebarNavButton(
+            'ai-voice',
+            'Voice Studio',
+            Mic,
+            () => handleSelectNav('ai-voice'),
+            section === 'ai-voice',
+            false,
+            scope,
+            'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+          )}
 
           <p className="px-3 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#8E8E93]">
             Workspace
@@ -1771,11 +1819,17 @@ export function UserWorkspace({
               : q
                 ? mediaSessions.filter((med) => med.title.toLowerCase().includes(q))
                 : mediaSessions;
+            const filteredVoiceSessions = activeProject
+              ? []
+              : q
+                ? voiceSessions.filter((vs) => vs.title.toLowerCase().includes(q))
+                : voiceSessions;
 
             type SidebarChatEntry =
               | { kind: 'chat'; conv: Conversation; sortMs: number }
               | { kind: 'motion'; ms: MotionChatSession; sortMs: number }
-              | { kind: 'media'; med: MediaChatSession; sortMs: number };
+              | { kind: 'media'; med: MediaChatSession; sortMs: number }
+              | { kind: 'voice'; vs: VoiceChatSession; sortMs: number };
 
             const unifiedEntries: SidebarChatEntry[] = [
               ...recentConversations.map((conv) => ({
@@ -1793,6 +1847,11 @@ export function UserWorkspace({
                 med,
                 sortMs: Number(med.updatedAt) || 0,
               })),
+              ...filteredVoiceSessions.map((vs) => ({
+                kind: 'voice' as const,
+                vs,
+                sortMs: Number(vs.updatedAt) || 0,
+              })),
             ].sort((a, b) => b.sortMs - a.sortMs);
 
             if (unifiedEntries.length === 0) {
@@ -1804,6 +1863,95 @@ export function UserWorkspace({
                 {unifiedEntries.map((entry) => {
                   if (entry.kind === 'chat') {
                     return renderConversationRow(entry.conv, true);
+                  }
+                  if (entry.kind === 'voice') {
+                    const vs = entry.vs;
+                    const isVoiceSelected = section === 'ai-voice' && activeVoiceSessionId === vs.id;
+                    return (
+                      <div
+                        key={vs.id}
+                        className={`group flex items-center gap-1 rounded-xl px-3 min-h-[40px] lg:min-h-[36px] py-1.5 text-[14px] lg:text-[13.5px] leading-snug transition-colors ${
+                          isVoiceSelected
+                            ? 'bg-[#EFEFEF] dark:bg-[#2A2A2A] text-[#0D0D0D] dark:text-white font-medium'
+                            : 'text-[#0D0D0D] dark:text-[#ECECEC] hover:bg-[#EFEFEF] dark:hover:bg-[#262626]'
+                        }`}
+                      >
+                        {renamingVoiceId === vs.id ? (
+                          <input
+                            type="text"
+                            autoFocus
+                            value={renameVoiceDraft}
+                            onChange={(e) => setRenameVoiceDraft(e.target.value)}
+                            onBlur={() => {
+                              if (renameVoiceDraft.trim()) {
+                                renameVoiceSession(vs.id, renameVoiceDraft);
+                              }
+                              setRenamingVoiceId(null);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                if (renameVoiceDraft.trim()) {
+                                  renameVoiceSession(vs.id, renameVoiceDraft);
+                                }
+                                setRenamingVoiceId(null);
+                              }
+                              if (e.key === 'Escape') setRenamingVoiceId(null);
+                            }}
+                            aria-label="Rename voice studio chat"
+                            className="flex-1 min-w-0 bg-white dark:bg-[#171717] border border-emerald-500 rounded-lg px-2 py-1 text-[16px] sm:text-xs"
+                          />
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveVoiceSessionId(vs.id);
+                                setSection('ai-voice');
+                                setMobileMenuOpen(false);
+                              }}
+                              className="flex-1 min-w-0 flex items-center gap-2.5 text-left py-0.5"
+                            >
+                              <Mic className="w-4 h-4 text-emerald-500 shrink-0" />
+                              <span className="truncate flex-1">{vs.title}</span>
+                            </button>
+                            <div
+                              className={`items-center gap-0.5 shrink-0 transition-opacity ${
+                                isVoiceSelected
+                                  ? 'flex opacity-100'
+                                  : 'hidden lg:flex lg:opacity-0 lg:group-hover:opacity-100 focus-within:flex focus-within:opacity-100'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setRenamingVoiceId(vs.id);
+                                  setRenameVoiceDraft(vs.title);
+                                }}
+                                aria-label={`Rename ${vs.title}`}
+                                className="p-1.5 rounded-lg text-emerald-500/80 hover:text-emerald-500"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  deleteVoiceSession(vs.id);
+                                  if (activeVoiceSessionId === vs.id) {
+                                    setActiveVoiceSessionId(null);
+                                  }
+                                }}
+                                aria-label={`Delete ${vs.title}`}
+                                className="p-1.5 rounded-lg text-emerald-500/80 hover:text-red-500"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
                   }
                   if (entry.kind === 'media') {
                     const med = entry.med;
@@ -1859,11 +2007,7 @@ export function UserWorkspace({
                               }}
                               className="flex-1 min-w-0 flex items-center gap-2.5 text-left py-0.5"
                             >
-                              {med.mode === 'video' ? (
-                                <Film className="w-4 h-4 text-[#F59E0B] shrink-0" />
-                              ) : (
-                                <ImageIcon className="w-4 h-4 text-[#F59E0B] shrink-0" />
-                              )}
+                              <Sparkles className="w-4 h-4 text-emerald-500 shrink-0" />
                               <span className="truncate flex-1">{med.title}</span>
                             </button>
                             <div
@@ -1963,7 +2107,7 @@ export function UserWorkspace({
                             {activeMotionJobSessionIds.includes(ms.id) ? (
                               <Loader2 className="w-4 h-4 animate-spin text-amber-500 shrink-0" />
                             ) : (
-                              <Clapperboard className="w-4 h-4 text-[#F59E0B] shrink-0" />
+                              <Film className="w-4 h-4 text-amber-500 shrink-0" />
                             )}
                             <span className="truncate flex-1">
                               {ms.title.replace(/^(?:🎬|🎥|🎞️|\uFE0F|\s)+/g, '').trim() || ms.title}
@@ -2423,6 +2567,26 @@ export function UserWorkspace({
                     onActiveSessionChange={setActiveMotionSessionId}
                     onOpenUpgrade={() => setSection('subscription')}
                     onBack={() => setSection('chat')}
+                  />
+                </Suspense>
+              </div>
+            </KeepAlivePane>
+          )}
+
+          {visitedPanes['ai-voice'] && user && (
+            <KeepAlivePane
+              pane="ai-voice"
+              activePane={activePane}
+              shouldAnimateInitial={hasSwitchedPane}
+            >
+              {secondaryHeader('Voice Studio', () => {
+                setActiveVoiceSessionId(null);
+              })}
+              <div className="flex-1 min-h-0">
+                <Suspense fallback={LazyViewFallback}>
+                  <VoiceStudio
+                    activeSessionId={activeVoiceSessionId}
+                    onActiveSessionChange={setActiveVoiceSessionId}
                   />
                 </Suspense>
               </div>
