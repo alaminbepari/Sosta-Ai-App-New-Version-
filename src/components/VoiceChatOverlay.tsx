@@ -14,6 +14,7 @@ import {
   parseVoiceCommand,
   safeTrim,
   splitSpeechSentences,
+  stripMarkdownForSpeech,
   type VadState,
 } from '../lib/voiceUtils';
 
@@ -157,6 +158,17 @@ export function VoiceChatOverlay({
   const resumeTimerRef = useRef<number | null>(null);
   const [realtimeEngineLabel, setRealtimeEngineLabel] = useState<string | null>(null);
 
+  // Live sentence-by-sentence streaming TTS queue refs
+  const streamedCharCursorRef = useRef(0);
+  const streamEndedRef = useRef(false);
+  const streamQueueRef = useRef<
+    Array<{
+      text: string;
+      audioPromise: Promise<{ audioBase64: string; mimeType: string } | null>;
+    }>
+  >([]);
+  const streamWorkerRunningRef = useRef(false);
+
   useEffect(() => {
     openRef.current = open;
     if (!open) return;
@@ -194,8 +206,11 @@ export function VoiceChatOverlay({
   useEffect(() => {
     isStreamingRef.current = isStreaming;
     if (open && isStreaming) {
-      setPhase('thinking');
-      phaseRef.current = 'thinking';
+      if (phaseRef.current !== 'speaking') {
+        setPhase('thinking');
+        phaseRef.current = 'thinking';
+      }
+      streamEndedRef.current = false;
     }
   }, [isStreaming, open]);
 
@@ -242,6 +257,10 @@ export function VoiceChatOverlay({
 
   const stopSpeechOutput = useCallback(() => {
     speechGenerationRef.current += 1;
+    streamQueueRef.current = [];
+    streamWorkerRunningRef.current = false;
+    streamedCharCursorRef.current = 0;
+    streamEndedRef.current = true;
     clearResumeTimer();
     if (audioElRef.current) {
       try {
@@ -885,17 +904,166 @@ export function VoiceChatOverlay({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  // Speak new AI reply automatically when streaming finishes
+  const drainStreamQueue = useCallback(
+    async (gen: number) => {
+      if (streamWorkerRunningRef.current) return;
+      streamWorkerRunningRef.current = true;
+      try {
+        while (openRef.current && speechGenerationRef.current === gen) {
+          const nextItem = streamQueueRef.current.shift();
+          if (!nextItem) {
+            if (!isStreamingRef.current && streamEndedRef.current) {
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 80));
+            continue;
+          }
+
+          if (speakerMutedRef.current) continue;
+
+          setPhase('speaking');
+          phaseRef.current = 'speaking';
+
+          const tts = await nextItem.audioPromise.catch(() => null);
+          if (!openRef.current || speechGenerationRef.current !== gen) return;
+
+          if (!tts?.audioBase64) {
+            await new Promise<void>((resolve) => {
+              if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+                resolve();
+                return;
+              }
+              const utter = new SpeechSynthesisUtterance(nextItem.text);
+              utter.lang = detectSpeechLocale(nextItem.text, 'en-US');
+              utter.rate = 1.04;
+              utter.onend = () => resolve();
+              utter.onerror = () => resolve();
+              window.speechSynthesis.speak(utter);
+            });
+            continue;
+          }
+
+          const url = base64ToBlobUrl(tts.audioBase64, tts.mimeType || 'audio/wav');
+          audioUrlRef.current = url;
+          const audio = new Audio(url);
+          audioElRef.current = audio;
+
+          await new Promise<void>((resolve) => {
+            const cleanup = () => {
+              if (audioUrlRef.current === url) {
+                URL.revokeObjectURL(url);
+                audioUrlRef.current = null;
+              }
+              if (audioElRef.current === audio) {
+                audioElRef.current = null;
+              }
+              resolve();
+            };
+            audio.onended = cleanup;
+            audio.onerror = cleanup;
+            audio.play().catch(cleanup);
+          });
+        }
+      } finally {
+        if (speechGenerationRef.current === gen) {
+          streamWorkerRunningRef.current = false;
+          if (openRef.current && !isStreamingRef.current && streamEndedRef.current) {
+            resumeTimerRef.current = window.setTimeout(() => {
+              if (openRef.current && !micMutedRef.current && !isStreamingRef.current) {
+                startListeningSegmentRef.current();
+              } else if (openRef.current && micMutedRef.current) {
+                setPhase('muted');
+                phaseRef.current = 'muted';
+              }
+            }, 220);
+          }
+        }
+      }
+    },
+    []
+  );
+
+  const enqueueLiveSentence = useCallback(
+    (sentence: string, gen: number) => {
+      const clean = stripMarkdownForSpeech(sentence);
+      if (!clean || speakerMutedRef.current || !voiceServerAvailable) return;
+      const audioPromise = api
+        .synthesizeVoiceSpeech({ text: clean, voiceName: 'Kore' })
+        .then((res) => (res?.audioBase64 ? res : null))
+        .catch(() => null);
+      streamQueueRef.current.push({ text: clean, audioPromise });
+      void drainStreamQueue(gen);
+    },
+    [drainStreamQueue, voiceServerAvailable]
+  );
+
+  // Stream sentences to TTS in real time while AI is generating text
+  useEffect(() => {
+    if (!open || !isStreaming || !streamingText || speakerMutedRef.current || !voiceServerAvailable) {
+      return;
+    }
+    const unsent = streamingText.slice(streamedCharCursorRef.current);
+    const match = unsent.match(/^([\s\S]{10,}?[।.!?]+(?:\s+|$)|[\s\S]{18,}?\n+)/);
+    if (!match) return;
+
+    const chunk = match[1];
+    streamedCharCursorRef.current += chunk.length;
+
+    const detected = detectLanguageMetadata(chunk);
+    if (detected.label && detected.label !== 'Auto') {
+      setDetectedLanguageLabel(`Auto · ${detected.label}`);
+    }
+
+    if (!streamWorkerRunningRef.current && streamQueueRef.current.length === 0) {
+      stopRecorderOnly();
+      stopPreviewRecognition();
+    }
+    enqueueLiveSentence(chunk, speechGenerationRef.current);
+  }, [
+    enqueueLiveSentence,
+    isStreaming,
+    open,
+    stopPreviewRecognition,
+    stopRecorderOnly,
+    streamingText,
+    voiceServerAvailable,
+  ]);
+
+  // Speak remaining or full AI reply when streaming finishes
   useEffect(() => {
     if (!open || !latestReply) return;
     if (latestReply.id === spokenReplyIdRef.current) return;
     spokenReplyIdRef.current = latestReply.id;
-    if (safeTrim(latestReply.text)) {
-      void speakReplyAndResumeListening(latestReply.text);
+
+    const fullText = latestReply.text || '';
+    const cursor = streamedCharCursorRef.current;
+    streamedCharCursorRef.current = 0;
+    streamEndedRef.current = true;
+
+    if (cursor > 0 && voiceServerAvailable && !speakerMutedRef.current) {
+      setLastReplyText(fullText);
+      const tail = fullText.slice(cursor).trim();
+      if (tail) {
+        enqueueLiveSentence(tail, speechGenerationRef.current);
+      } else if (!streamWorkerRunningRef.current && streamQueueRef.current.length === 0 && !micMutedRef.current) {
+        startListeningSegment();
+      }
+      return;
+    }
+
+    if (safeTrim(fullText)) {
+      void speakReplyAndResumeListening(fullText);
     } else if (!micMutedRef.current) {
       startListeningSegment();
     }
-  }, [latestReply, open, speakReplyAndResumeListening, startListeningSegment]);
+  }, [
+    enqueueLiveSentence,
+    latestReply,
+    open,
+    speakReplyAndResumeListening,
+    startListeningSegment,
+    voiceServerAvailable,
+  ]);
 
   // Escape key closes voice mode
   useEffect(() => {
