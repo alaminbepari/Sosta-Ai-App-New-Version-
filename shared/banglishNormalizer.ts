@@ -9,6 +9,8 @@ const BANGLISH_TYPO_RULES: Array<[RegExp, string]> = [
   [/\bkorba\s+(dau|dao|de|den)\b/gi, 'kore $1'],
   [/\bbanay\s+(dau|dao|de|den)\b/gi, 'baniye $1'],
   [/\bbanya\s+(dau|dao|de|den)\b/gi, 'baniye $1'],
+  [/\b(bujtesi|bujhtesi|bujteci|bujhteci)\s+na\b/gi, 'bujhte parchi na'],
+  [/\b(kno|keno)\s+(hosse|hocce|hoce)\s+na\b/gi, 'keno hocche na'],
   [/\binteriro\b/gi, 'interior'],
   [/\bautocado\b/gi, 'autocad'],
   [/\bsortcut\b/gi, 'shortcut'],

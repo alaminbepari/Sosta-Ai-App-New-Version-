@@ -389,8 +389,8 @@ function composeSystemInstruction(
   isVoiceMode = false
 ): string {
   const base = buildModeSystemInstruction(mode, modeOptions, isVoiceMode);
-  const concisenessDirective =
-    'Respond clearly and directly without filler, unnecessary preamble, or repetition unless the user explicitly asks for an in-depth breakdown.';
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const concisenessDirective = `Today's Date: ${todayIso}. Match answer depth to the user's question—concise for quick queries, structured and thorough for complex ones—without unnecessary repetition.`;
   const globalPrompt = getRuntimeConfig().globalSystemPrompt;
   const parts = [base, concisenessDirective];
   if (globalPrompt) {
@@ -1881,7 +1881,8 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
   }));
 
   const userPrefs = getUserCustomInstructions(userId);
-  const compacted = userPrefs.autoCompactionEnabled
+  const shouldCompactContext = userPrefs.autoCompactionEnabled || rawRouterMessages.length > 16;
+  const compacted = shouldCompactContext
     ? compactMessagesIfNeeded(rawRouterMessages, effectiveModel.maxInputTokens || 128000)
     : { messages: rawRouterMessages, wasCompacted: false };
   const routerMessages = compacted.messages;
