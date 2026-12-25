@@ -393,7 +393,7 @@ service cloud.firestore {
           && data.id == logId && data.userId == userId
           && data.modelId is string && data.modelId.size() >= 1 && data.modelId.size() <= 100
           && (!('providerSlug' in data) || (data.providerSlug is string && data.providerSlug.size() <= 80))
-          && data.mode in ['chat', 'writing', 'coding', 'file', 'image', 'video', 'motion-video']
+          && data.mode in ['chat', 'writing', 'coding', 'file', 'image', 'video', 'motion-video', 'voice']
           && data.inputTokens is number && data.inputTokens >= 0 && data.inputTokens <= 2000000
           && data.outputTokens is number && data.outputTokens >= 0 && data.outputTokens <= 2000000
           && data.creditsCharged is number && data.creditsCharged >= 0 && data.creditsCharged <= 1000000

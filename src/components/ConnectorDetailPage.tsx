@@ -83,6 +83,7 @@ export function ConnectorDetailPage({
     type: 'ok' | 'err' | 'info';
     text: string;
     showCustomFallback?: boolean;
+    popupFallbackUrl?: string;
   } | null>(null);
 
   const popupRef = useRef<Window | null>(null);
@@ -250,10 +251,22 @@ export function ConnectorDetailPage({
       );
 
       if (!popup) {
+        let safeFallbackUrl: string | undefined;
+        try {
+          const parsed = new URL(res.authorizeUrl);
+          if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+            safeFallbackUrl = parsed.toString();
+          }
+        } catch {
+          safeFallbackUrl = undefined;
+        }
         setConnecting(false);
         setFeedback({
           type: 'err',
-          text: 'Popups were blocked by your browser. Please allow popups for this site and click Connect again.',
+          text: safeFallbackUrl
+            ? 'Popups were blocked by your browser. Use the button below to open authorization in a new tab.'
+            : 'Popups were blocked by your browser. Please allow popups for this site and click Connect again.',
+          popupFallbackUrl: safeFallbackUrl,
         });
         return;
       }
@@ -419,6 +432,19 @@ export function ConnectorDetailPage({
                 )}
                 <span className="leading-relaxed">{feedback.text}</span>
               </div>
+              {feedback.popupFallbackUrl && (
+                <div className="pl-6">
+                  <a
+                    href={feedback.popupFallbackUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#0D0D0D] dark:bg-white text-white dark:text-[#0D0D0D] text-xs font-semibold hover:opacity-90 transition-opacity"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Open Authorization Link</span>
+                  </a>
+                </div>
+              )}
               {feedback.showCustomFallback && preset && (
                 <div className="pl-6">
                   <button

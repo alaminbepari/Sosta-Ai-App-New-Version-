@@ -773,7 +773,7 @@ export async function saveFirestoreUsageLog(
     id: string;
     modelId: string;
     providerSlug?: string;
-    mode: 'chat' | 'writing' | 'coding' | 'file' | 'image' | 'video' | 'motion-video';
+    mode: 'chat' | 'writing' | 'coding' | 'file' | 'image' | 'video' | 'motion-video' | 'voice';
     inputTokens: number;
     outputTokens: number;
     creditsCharged: number;

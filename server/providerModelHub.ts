@@ -422,7 +422,7 @@ function getCuratedCatalogForProvider(provider: HubProviderRow): HubDiscoveredMo
       { modelKey: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro', description: 'Google flagship reasoning, coding & 1M-context multimodal model via official Gemini API.', inCost: 1.25, outCost: 10.0, caps: ['chat', 'writing', 'coding', 'vision', 'reasoning'] as ModelCapability[], maxIn: 1048576, maxOut: 65536 },
       { modelKey: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', description: 'Fast, cost-efficient hybrid reasoning model with 1M context via official Gemini API.', inCost: 0.3, outCost: 2.5, caps: ['chat', 'writing', 'coding', 'vision', 'reasoning'] as ModelCapability[], maxIn: 1048576, maxOut: 65536 },
       { modelKey: 'gemini-2.5-flash-lite', displayName: 'Gemini 2.5 Flash-Lite', description: 'Ultra-low-cost, high-throughput Gemini model for instant chat and extraction.', inCost: 0.1, outCost: 0.4, caps: ['chat', 'writing', 'coding', 'vision'] as ModelCapability[], maxIn: 1048576, maxOut: 65536 },
-      { modelKey: 'gemini-2.0-flash', displayName: 'Gemini 2.0 Flash', description: 'Reliable low-latency multimodal Gemini model via official Gemini API.', inCost: 0.1, outCost: 0.4, caps: ['chat', 'writing', 'coding', 'vision'] as ModelCapability[], maxIn: 1048576, maxOut: 8192 },
+      { modelKey: 'gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash-Lite', description: 'Fast low-latency multimodal Gemini model via official Gemini API.', inCost: 0.1, outCost: 0.4, caps: ['chat', 'writing', 'coding', 'vision'] as ModelCapability[], maxIn: 1048576, maxOut: 65536 },
       { modelKey: 'imagen-3.0-generate-002', displayName: 'Imagen 3', description: 'Official Google Imagen 3 photorealistic image generation model.', inCost: 0, outCost: 0, caps: ['image'] as ModelCapability[], maxIn: 8192, maxOut: 1024 },
       { modelKey: 'veo-2.0-generate-001', displayName: 'Veo 2', description: 'Official Google Veo 2 cinematic video generation model.', inCost: 0, outCost: 0, caps: ['video'] as ModelCapability[], maxIn: 8192, maxOut: 1024 },
     ];
@@ -484,8 +484,8 @@ function getCuratedCatalogForProvider(provider: HubProviderRow): HubDiscoveredMo
       { modelKey: 'claude-opus-4-1-20250805', displayName: 'Claude Opus 4.1', description: 'Anthropic most capable flagship model for complex engineering & deep reasoning via official Claude API.' },
       { modelKey: 'claude-sonnet-4-5-20250929', displayName: 'Claude Sonnet 4.5', description: 'Best-in-class coding, artifacts, and agentic reasoning model via official Claude API.' },
       { modelKey: 'claude-sonnet-4-20250514', displayName: 'Claude Sonnet 4', description: 'Balanced flagship Claude 4 model for writing, coding & vision via official Claude API.' },
-      { modelKey: 'claude-3-7-sonnet-20250219', displayName: 'Claude 3.7 Sonnet', description: 'Hybrid extended-thinking Claude model for software engineering & analysis.' },
-      { modelKey: 'claude-3-5-haiku-20241022', displayName: 'Claude 3.5 Haiku', description: 'Fastest, most economical official Claude model for snappy responses.' },
+      { modelKey: 'claude-sonnet-4-5', displayName: 'Claude Sonnet 4.5 (Alias)', description: 'Hybrid reasoning Claude model for software engineering & analysis.' },
+      { modelKey: 'claude-haiku-4-5-20251001', displayName: 'Claude Haiku 4.5', description: 'Fastest, most economical official Claude model for snappy responses.' },
     ];
     return items.map((item, idx) => {
       const est = estimateAnthropicPricing(item.modelKey);

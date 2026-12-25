@@ -462,7 +462,7 @@
         },
         "mode": {
           "type": "string",
-          "enum": ["chat", "writing", "coding", "file", "image", "video", "motion-video"]
+          "enum": ["chat", "writing", "coding", "file", "image", "video", "motion-video", "voice"]
         },
         "inputTokens": {
           "type": "number"

@@ -192,40 +192,106 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
     };
   }, [artifact.id, artifact.bgmMood, duration]);
 
-  const syncIframeSubtitleVisibility = () => {
-    try {
-      const doc = iframeRef.current?.contentDocument;
-      if (!doc || !doc.head) return;
-      const styleId = 'sosta-hide-inner-subtitles';
-      if (!doc.getElementById(styleId)) {
-        const style = doc.createElement('style');
-        style.id = styleId;
-        style.textContent = `
-          .subtitle-bar, #subtitle-pill,
-          [id*="sub" i]:not(svg):not(g),
-          [class*="sub" i]:not(svg):not(g),
-          [id*="caption" i]:not(svg):not(g),
-          [class*="caption" i]:not(svg):not(g) {
-            opacity: 0 !important;
-            visibility: hidden !important;
-            pointer-events: none !important;
-          }
-        `;
-        doc.head.appendChild(style);
+  const sandboxedSrcDoc = useMemo(() => {
+    const raw = artifact.htmlCode || '';
+    const injectSnippet = `<style id="sosta-hide-inner-subtitles">
+      .subtitle-bar, #subtitle-pill,
+      [id*="sub" i]:not(svg):not(g),
+      [class*="sub" i]:not(svg):not(g),
+      [id*="caption" i]:not(svg):not(g),
+      [class*="caption" i]:not(svg):not(g) {
+        opacity: 0 !important;
+        visibility: hidden !important;
+        pointer-events: none !important;
       }
-    } catch {
-      // Ignore cross-origin iframe errors
+    </style>
+    <script>
+      (function () {
+        function captureFrame(width, height, timeSec) {
+          try {
+            if (typeof window.__motionRender === 'function') {
+              window.__motionRender(timeSec);
+            }
+          } catch (_) {}
+          try {
+            var c = document.querySelector('canvas');
+            if (c && c.width > 0 && c.height > 0) {
+              return c.toDataURL('image/png');
+            }
+          } catch (_) {}
+          try {
+            var body = document.body;
+            if (!body) return '';
+            var clone = body.cloneNode(true);
+            clone.querySelectorAll('script, link, noscript, iframe, audio').forEach(function (n) { n.remove(); });
+            clone.querySelectorAll('style').forEach(function (s) {
+              s.textContent = (s.textContent || '')
+                .replace(/@import[^;]+;/gi, '')
+                .replace(/url\\(\\s*['"]?https?:[^)]+\\)/gi, 'none');
+            });
+            var xml = new XMLSerializer().serializeToString(clone);
+            var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="' + height + '">' +
+              '<foreignObject width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml" style="width:' + width + 'px;height:' + height + 'px;overflow:hidden;margin:0">' +
+              xml + '</div></foreignObject></svg>';
+            return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+          } catch (_) {
+            return '';
+          }
+        }
+        window.addEventListener('message', function (e) {
+          if (!e || !e.data || e.data.type !== 'motion-capture-frame') return;
+          var reqId = e.data.requestId;
+          var w = Math.max(320, Number(e.data.width) || 720);
+          var h = Math.max(320, Number(e.data.height) || 1280);
+          var t = Number(e.data.timeSec) || 0;
+          var dataUrl = captureFrame(w, h, t);
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage({ type: 'motion-frame-data', requestId: reqId, dataUrl: dataUrl }, '*');
+          }
+        });
+      })();
+    </script>`;
+    if (/<\/body>/i.test(raw)) {
+      return raw.replace(/<\/body>/i, `${injectSnippet}</body>`);
     }
+    return raw + injectSnippet;
+  }, [artifact.htmlCode]);
+
+  const frameCaptureSeqRef = useRef(0);
+  const requestSandboxedFrame = (width: number, height: number, timeSec: number): Promise<string> => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return Promise.resolve('');
+    const requestId = ++frameCaptureSeqRef.current;
+    return new Promise((resolve) => {
+      let settled = false;
+      const timer = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener('message', onMsg);
+        resolve('');
+      }, 280);
+      const onMsg = (ev: MessageEvent) => {
+        if (ev.source !== win) return;
+        const data = ev.data as { type?: string; requestId?: number; dataUrl?: string } | null;
+        if (!data || data.type !== 'motion-frame-data' || data.requestId !== requestId) return;
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        window.removeEventListener('message', onMsg);
+        const url = typeof data.dataUrl === 'string' ? data.dataUrl : '';
+        if (url.startsWith('data:image/png;base64,') || url.startsWith('data:image/svg+xml;charset=utf-8,')) {
+          resolve(url);
+        } else {
+          resolve('');
+        }
+      };
+      window.addEventListener('message', onMsg);
+      win.postMessage({ type: 'motion-capture-frame', requestId, width, height, timeSec }, '*');
+    });
   };
 
   const postSeekToIframe = (timeSec: number, isPlaying: boolean) => {
     try {
-      const win = iframeRef.current?.contentWindow as
-        | (Window & { __motionRender?: (t: number) => void })
-        | null;
-      if (win && typeof win.__motionRender === 'function') {
-        win.__motionRender(timeSec);
-      }
       iframeRef.current?.contentWindow?.postMessage(
         { type: 'motion-seek', timeSec, playing: isPlaying },
         '*'
@@ -525,16 +591,28 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
         fps: 60,
         durationInSeconds: duration,
         audioUrl: exportAudioUrl,
-        getTargetElement: () => iframeRef.current?.contentDocument?.body || null,
+        getTargetElement: () => null,
+        captureFrameToCanvas: async (ctx, w, h, timeSec) => {
+          const dataUrl = await requestSandboxedFrame(w, h, timeSec);
+          if (!dataUrl) return false;
+          return new Promise<boolean>((resolve) => {
+            const img = new Image();
+            img.onload = () => {
+              try {
+                ctx.fillStyle = '#090D16';
+                ctx.fillRect(0, 0, w, h);
+                ctx.drawImage(img, 0, 0, w, h);
+                resolve(true);
+              } catch {
+                resolve(false);
+              }
+            };
+            img.onerror = () => resolve(false);
+            img.src = dataUrl;
+          });
+        },
         onSeek: (timeSec) => {
-          const win = iframeRef.current?.contentWindow as
-            | (Window & { __motionRender?: (t: number) => void })
-            | null;
-          if (win && typeof win.__motionRender === 'function') {
-            win.__motionRender(timeSec);
-          } else {
-            postSeekToIframe(timeSec, false);
-          }
+          postSeekToIframe(timeSec, false);
         },
         onProgress: (pct) => setExportProgress(pct),
       });
@@ -645,10 +723,9 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
           <iframe
             ref={iframeRef}
             title={artifact.title}
-            srcDoc={artifact.htmlCode}
-            sandbox="allow-scripts allow-same-origin"
+            srcDoc={sandboxedSrcDoc}
+            sandbox="allow-scripts"
             onLoad={() => {
-              syncIframeSubtitleVisibility();
               postSeekToIframe(currentTime, playing);
             }}
             style={{

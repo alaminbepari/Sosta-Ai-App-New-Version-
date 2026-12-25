@@ -17,6 +17,7 @@ import {
   type SceneGraphScene,
 } from '../../../shared/sceneGraph';
 import { generateEditorialSfxDataUrl } from '../../lib/audioWaveform';
+import { sanitizeSvgMarkup } from '../../../shared/svgSanitizer';
 
 export interface SceneGraphCompositionProps {
   sceneGraph: SceneGraph;
@@ -165,7 +166,7 @@ const RiggedSvgLayer: React.FC<{
       {layer.svgContent ? (
         <div
           style={{ width: '100%', height: '100%' }}
-          dangerouslySetInnerHTML={{ __html: layer.svgContent }}
+          dangerouslySetInnerHTML={{ __html: sanitizeSvgMarkup(layer.svgContent) }}
         />
       ) : null}
     </AbsoluteFill>

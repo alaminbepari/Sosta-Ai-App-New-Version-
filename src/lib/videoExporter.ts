@@ -13,6 +13,13 @@ export interface ExportVideoOptions {
   onSeek: (timeSec: number, frameIndex: number) => void | Promise<void>;
   /** Optional progress callback (0..100) */
   onProgress?: (percent: number) => void;
+  /** Optional custom frame rasterizer (used by strictly sandboxed iframes without allow-same-origin) */
+  captureFrameToCanvas?: (
+    ctx: CanvasRenderingContext2D,
+    width: number,
+    height: number,
+    timeSec: number
+  ) => Promise<boolean>;
 }
 
 export interface ExportVideoResult {
@@ -373,9 +380,15 @@ export async function exportMotionVideoToFile(
       if (elapsedSec >= duration) break;
 
       await options.onSeek(elapsedSec, frameIndex++);
-      const target = options.getTargetElement();
-      if (target) {
-        await rasterizeElementToCanvas(target, ctx, options.width, options.height);
+      let captured = false;
+      if (options.captureFrameToCanvas) {
+        captured = await options.captureFrameToCanvas(ctx, options.width, options.height, elapsedSec);
+      }
+      if (!captured) {
+        const target = options.getTargetElement();
+        if (target) {
+          await rasterizeElementToCanvas(target, ctx, options.width, options.height);
+        }
       }
       options.onProgress?.(Math.min(92, Math.round((elapsedSec / duration) * 92)));
 

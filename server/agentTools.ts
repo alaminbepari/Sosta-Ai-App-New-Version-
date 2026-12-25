@@ -1243,6 +1243,13 @@ export async function executeAgentTool(
     }
 
     case 'run_code': {
+      if (process.env.ENABLE_HOST_CODE_EXECUTION !== 'true') {
+        return {
+          ok: false,
+          output:
+            'Server-side code execution is currently disabled until an isolated sandbox runner is enabled.',
+        };
+      }
       const language = String(args.language ?? 'python').toLowerCase() === 'javascript' ? 'javascript' : 'python';
       const code = String(args.code ?? '');
       if (!code.trim()) {

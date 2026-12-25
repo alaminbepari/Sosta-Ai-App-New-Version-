@@ -366,8 +366,12 @@ describe('AI Motion Video Service & Runtime', () => {
       process.env.GEMINI_API_KEY = 'AIza-gemini-test-12345';
 
       const candidates = resolveMotionModelCandidatesForStage('storyboard');
-      const providers = new Set(candidates.map((c) => c.envKeyName));
-      assert.deepEqual(Array.from(providers), ['OPENROUTER_API_KEY']);
+      const providers = Array.from(new Set(candidates.map((c) => c.envKeyName)));
+      assert.ok(providers.includes('OPENROUTER_API_KEY'));
+      assert.ok(
+        providers.every((p) => p === 'OPENROUTER_API_KEY' || p === 'GEMINI_API_KEY'),
+        `Unexpected failover providers: ${providers.join(', ')}`
+      );
     } finally {
       for (const [k, v] of Object.entries(savedEnv)) {
         if (v === undefined) delete process.env[k];

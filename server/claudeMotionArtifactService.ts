@@ -12,6 +12,7 @@ import {
   type ClaudeMotionStyle,
   type ClaudeMotionSubtitleCue,
 } from '../shared/claudeMotionArtifact';
+import { sanitizeSvgMarkup } from '../shared/svgSanitizer';
 import type {
   FacetalkAspectRatio,
   RawFootageCallout,
@@ -711,10 +712,15 @@ export function assembleClaudeMotionHtml(params: {
   subtitles: ClaudeMotionSubtitleCue[];
 }): string {
   const { width, height } = getClaudeMotionDimensions(params.aspectRatio);
-  const safeScenes = JSON.stringify(params.scenes);
-  const safeSubs = JSON.stringify(params.subtitles);
-  const safeTitle = JSON.stringify(params.title || 'AI Motion Video');
-  const safePalette = JSON.stringify({
+  const escapeScriptJson = (val: unknown) => JSON.stringify(val).replace(/</g, '\\u003c');
+  const sanitizedScenes = params.scenes.map((scene) => ({
+    ...scene,
+    svg: scene.svg ? sanitizeSvgMarkup(scene.svg) : undefined,
+  }));
+  const safeScenes = escapeScriptJson(sanitizedScenes);
+  const safeSubs = escapeScriptJson(params.subtitles);
+  const safeTitle = escapeScriptJson(params.title || 'AI Motion Video');
+  const safePalette = escapeScriptJson({
     bg1: params.palette?.bg1 || '#090d16',
     bg2: params.palette?.bg2 || '#172036',
     accent: params.palette?.accent || '#f59e0b',

@@ -3199,16 +3199,87 @@ export function ChatInterface({
                 </p>
               )}
 
-              {mode === 'chat' && (
-                <div className="relative mb-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/90 dark:bg-[#1E1E21]/90 border border-[#E5E5E5] dark:border-[#2e2e2e] shadow-2xs text-[11.5px] font-medium text-[#0D0D0D] dark:text-neutral-200">
-                  <Sparkles className="w-3.5 h-3.5 text-emerald-500" />
-                  <span>{siteName}</span>
-                </div>
-              )}
-
-              <h1 className="relative font-display text-[26px] sm:text-[32px] lg:text-[34px] font-semibold tracking-[-0.025em] leading-tight text-[#0D0D0D] dark:text-white text-center text-balance mb-5 lg:mb-6">
+              <h1
+                className={`relative font-display text-[26px] sm:text-[32px] lg:text-[34px] font-semibold tracking-[-0.025em] leading-tight text-[#0D0D0D] dark:text-white text-center text-balance ${
+                  mode === 'chat' ? 'mb-4 sm:mb-5' : 'mb-5 lg:mb-6'
+                }`}
+              >
                 {modeMeta.heading}
               </h1>
+
+              {mode === 'chat' &&
+                (() => {
+                  const quickActions = [
+                    ...(imageStudioEnabled
+                      ? [
+                          {
+                            key: 'images',
+                            label: 'Create Image',
+                            section: 'images' as const,
+                            hoverBorder: 'hover:border-emerald-500/40',
+                            icon: <ImageIcon className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-emerald-500 shrink-0" />,
+                          },
+                        ]
+                      : []),
+                    ...(videoStudioEnabled
+                      ? [
+                          {
+                            key: 'videos',
+                            label: 'Create Video',
+                            section: 'videos' as const,
+                            hoverBorder: 'hover:border-rose-500/40',
+                            icon: <Clapperboard className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-rose-500 shrink-0" />,
+                          },
+                        ]
+                      : []),
+                    ...(motionVideoEnabled
+                      ? [
+                          {
+                            key: 'motion-video',
+                            label: 'Motion Studio',
+                            section: 'motion-video' as const,
+                            hoverBorder: 'hover:border-amber-500/40',
+                            icon: <Film className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-amber-500 shrink-0" />,
+                          },
+                        ]
+                      : []),
+                    {
+                      key: 'coding',
+                      label: 'Build App',
+                      section: 'coding' as const,
+                      hoverBorder: 'hover:border-sky-500/40',
+                      icon: <Code2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-sky-500 shrink-0" />,
+                    },
+                    {
+                      key: 'writing',
+                      label: 'Write & Edit',
+                      section: 'writing' as const,
+                      hoverBorder: 'hover:border-violet-500/40',
+                      icon: <Pencil className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-violet-500 shrink-0" />,
+                    },
+                  ];
+                  const isOdd = quickActions.length % 2 === 1;
+                  return (
+                    <div
+                      data-testid="home-quick-actions"
+                      className="relative grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center sm:justify-center gap-2 sm:gap-2.5 w-full max-w-[360px] sm:max-w-none mx-auto mb-6 lg:mb-7"
+                    >
+                      {quickActions.map((action, idx) => (
+                        <button
+                          key={action.key}
+                          type="button"
+                          onClick={() => onNavigateSection?.(action.section)}
+                          className={`h-10 sm:h-9 px-3 sm:px-3.5 w-full sm:w-auto rounded-xl sm:rounded-full border border-[#E4E4E7] dark:border-[#323236] bg-white/95 dark:bg-[#1E1E21]/95 hover:bg-[#F5F5F7] dark:hover:bg-[#28282C] ${action.hoverBorder} inline-flex items-center justify-center gap-2 text-[13px] sm:text-[12.5px] font-medium text-[#18181B] dark:text-[#F4F4F6] shadow-2xs active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 transition-all whitespace-nowrap shrink-0 ${
+                            isOdd && idx === quickActions.length - 1 ? 'col-span-2 sm:col-span-1' : ''
+                          }`}
+                        >
+                          {action.icon}
+                          <span>{action.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })()}
             </div>
 
             {error && (
@@ -3232,63 +3303,9 @@ export function ChatInterface({
             )}
           </div>
 
-          {/* Centered Composer + Balanced Quick-Action Pill Strip */}
+          {/* Centered Composer */}
           <div className="zelora-safe-bottom shrink-0 w-full max-w-3xl mx-auto pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:pb-0">
             {composerElement}
-
-            {mode === 'chat' && (
-              <div
-                data-testid="home-quick-actions"
-                className="flex flex-wrap items-center justify-center gap-2 mt-4"
-              >
-                {imageStudioEnabled && (
-                  <button
-                    type="button"
-                    onClick={() => onNavigateSection?.('images')}
-                    className="h-9 px-3.5 rounded-full border border-[#E4E4E7] dark:border-[#323236] bg-white/90 dark:bg-[#1E1E21]/90 hover:bg-[#F5F5F7] dark:hover:bg-[#28282C] hover:border-emerald-500/40 inline-flex items-center gap-2 text-[12.5px] font-medium text-[#18181B] dark:text-[#F4F4F6] shadow-2xs active:scale-[0.985] transition-all whitespace-nowrap"
-                  >
-                    <ImageIcon className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                    <span>Create Image</span>
-                  </button>
-                )}
-                {videoStudioEnabled && (
-                  <button
-                    type="button"
-                    onClick={() => onNavigateSection?.('videos')}
-                    className="h-9 px-3.5 rounded-full border border-[#E4E4E7] dark:border-[#323236] bg-white/90 dark:bg-[#1E1E21]/90 hover:bg-[#F5F5F7] dark:hover:bg-[#28282C] hover:border-rose-500/40 inline-flex items-center gap-2 text-[12.5px] font-medium text-[#18181B] dark:text-[#F4F4F6] shadow-2xs active:scale-[0.985] transition-all whitespace-nowrap"
-                  >
-                    <Clapperboard className="w-3.5 h-3.5 text-rose-500 shrink-0" />
-                    <span>Create Video</span>
-                  </button>
-                )}
-                {motionVideoEnabled && (
-                  <button
-                    type="button"
-                    onClick={() => onNavigateSection?.('motion-video')}
-                    className="h-9 px-3.5 rounded-full border border-[#E4E4E7] dark:border-[#323236] bg-white/90 dark:bg-[#1E1E21]/90 hover:bg-[#F5F5F7] dark:hover:bg-[#28282C] hover:border-amber-500/40 inline-flex items-center gap-2 text-[12.5px] font-medium text-[#18181B] dark:text-[#F4F4F6] shadow-2xs active:scale-[0.985] transition-all whitespace-nowrap"
-                  >
-                    <Film className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                    <span>Motion Studio</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onNavigateSection?.('coding')}
-                  className="h-9 px-3.5 rounded-full border border-[#E4E4E7] dark:border-[#323236] bg-white/90 dark:bg-[#1E1E21]/90 hover:bg-[#F5F5F7] dark:hover:bg-[#28282C] hover:border-sky-500/40 inline-flex items-center gap-2 text-[12.5px] font-medium text-[#18181B] dark:text-[#F4F4F6] shadow-2xs active:scale-[0.985] transition-all whitespace-nowrap"
-                >
-                  <Code2 className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-                  <span>Build App</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigateSection?.('writing')}
-                  className="h-9 px-3.5 rounded-full border border-[#E4E4E7] dark:border-[#323236] bg-white/90 dark:bg-[#1E1E21]/90 hover:bg-[#F5F5F7] dark:hover:bg-[#28282C] hover:border-violet-500/40 inline-flex items-center gap-2 text-[12.5px] font-medium text-[#18181B] dark:text-[#F4F4F6] shadow-2xs active:scale-[0.985] transition-all whitespace-nowrap"
-                >
-                  <Pencil className="w-3.5 h-3.5 text-violet-500 shrink-0" />
-                  <span>Write &amp; Edit</span>
-                </button>
-              </div>
-            )}
 
             {/* Subtle Desktop Quick Starters for specialized modes (coding, writing, file) */}
             {mode !== 'chat' && (

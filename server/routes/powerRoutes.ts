@@ -1,9 +1,12 @@
+import crypto from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
+import { isPlanAllowedForMotionVideo } from '../../shared/motionVideo';
 import type { ProviderSlug } from '../../shared/types';
 import { routeStreamingCompletion, resolveProviderApiKey } from '../aiRouter';
 import { generateCartoonStoryPlan } from '../cartoonStoryService';
-import { db } from '../db';
+import { deductCreditsAtomic, getUserCreditQuotaSnapshot } from '../creditService';
+import { db, getMotionVideoConfig, getRuntimeConfig } from '../db';
 import {
   addUserMemory,
   createSharedConversation,
@@ -39,6 +42,9 @@ interface ModelJoinRow {
   model_key: string;
   display_name: string;
   max_output_tokens: number;
+  min_plan_tier: number;
+  credit_cost_base: number;
+  credit_cost_per_1k_tokens: number;
   max_retries: number;
   provider_slug: string;
   base_url: string;
@@ -49,18 +55,21 @@ function loadActiveModelRow(modelId?: string): ModelJoinRow | undefined {
   if (modelId) {
     const exact = db
       .prepare(
-        `SELECT m.id, m.model_key, m.display_name, m.max_output_tokens,
+        `SELECT m.id, m.model_key, m.display_name, m.max_output_tokens, m.min_plan_tier,
+                m.credit_cost_base, m.credit_cost_per_1k_tokens,
                 p.max_retries, p.slug as provider_slug, p.base_url, p.env_key_name
          FROM ai_models m
          JOIN ai_providers p ON p.id = m.provider_id
-         WHERE m.id = ? AND m.is_active = 1`
+         WHERE m.id = ? AND m.is_active = 1 AND p.is_active = 1`
       )
       .get(modelId) as ModelJoinRow | undefined;
     if (exact) return exact;
+    return undefined;
   }
   return db
     .prepare(
-      `SELECT m.id, m.model_key, m.display_name, m.max_output_tokens,
+      `SELECT m.id, m.model_key, m.display_name, m.max_output_tokens, m.min_plan_tier,
+              m.credit_cost_base, m.credit_cost_per_1k_tokens,
               p.max_retries, p.slug as provider_slug, p.base_url, p.env_key_name
        FROM ai_models m
        JOIN ai_providers p ON p.id = m.provider_id
@@ -69,6 +78,98 @@ function loadActiveModelRow(modelId?: string): ModelJoinRow | undefined {
        LIMIT 1`
     )
     .get() as ModelJoinRow | undefined;
+}
+
+function enforcePowerMaintenanceGate(req: Request, res: Response): boolean {
+  const runtime = getRuntimeConfig();
+  if (runtime.maintenanceMode && req.authUser?.role !== 'admin') {
+    res.status(503).json({
+      error: runtime.maintenanceMessage || 'Service is temporarily under maintenance. Please try again soon.',
+    });
+    return true;
+  }
+  return false;
+}
+
+function getUserPlanMeta(userId: string): { tierLevel: number; slug: string } {
+  const row = db
+    .prepare(
+      `SELECT COALESCE(p.tier_level, 0) as tier_level, COALESCE(p.slug, 'free') as slug
+       FROM users u
+       LEFT JOIN subscription_plans p ON p.id = u.plan_id
+       WHERE u.id = ?`
+    )
+    .get(userId) as { tier_level: number; slug: string } | undefined;
+  return {
+    tierLevel: Number(row?.tier_level ?? 0),
+    slug: String(row?.slug || 'free').trim().toLowerCase(),
+  };
+}
+
+function hasEnoughPowerCredits(userId: string, requiredCredits: number): boolean {
+  if (requiredCredits <= 0) return true;
+  const snap = getUserCreditQuotaSnapshot(userId);
+  if (!snap) return false;
+  return snap.creditsBalance + snap.topupCredits >= requiredCredits;
+}
+
+function chargePowerUsage(params: {
+  userId: string;
+  modelId: string;
+  providerSlug: string;
+  mode: 'chat' | 'writing' | 'motion-video';
+  inputTokens: number;
+  outputTokens: number;
+  credits: number;
+  description: string;
+  latencyMs: number;
+}): void {
+  if (params.credits <= 0) return;
+  try {
+    const snap = getUserCreditQuotaSnapshot(params.userId);
+    const preferTopup = Boolean(
+      snap && (snap.dailyCreditsUsed >= snap.dailyCreditLimit || snap.weeklyCreditsUsed >= snap.weeklyCreditLimit)
+    );
+    const idempKey = `power-${params.mode}-${crypto.randomUUID()}`;
+    const deductRes = deductCreditsAtomic({
+      userId: params.userId,
+      amount: params.credits,
+      description: params.description,
+      idempotencyKey: idempKey,
+      preferTopup,
+    });
+    const actualCredits = deductRes.ok ? params.credits : 0;
+    db.prepare(`
+      INSERT OR IGNORE INTO usage_logs (
+        id, user_id, conversation_id, model_id, provider_slug, mode,
+        input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
+        status, error_message, idempotency_key,
+        quota_weight, is_trio, created_at
+      ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 'success', NULL, ?, 1, 0, ?)
+    `).run(
+      'usg-' + crypto.randomUUID(),
+      params.userId,
+      params.modelId,
+      params.providerSlug,
+      params.mode,
+      Math.max(0, Math.round(params.inputTokens)),
+      Math.max(0, Math.round(params.outputTokens)),
+      actualCredits,
+      Number((actualCredits / 500_000 / 2).toFixed(6)),
+      Math.max(0, Math.round(params.latencyMs)),
+      idempKey,
+      new Date().toISOString()
+    );
+  } catch {
+    // Non-fatal usage logging error
+  }
+}
+
+function estimateModelCredits(row: ModelJoinRow, inputTokens: number, outputTokens: number, minCredits = 1000): number {
+  const base = Number(row.credit_cost_base || 0);
+  const per1k = Number(row.credit_cost_per_1k_tokens || 200);
+  const totalTokens = Math.max(0, inputTokens + outputTokens);
+  return Math.max(minCredits, Math.round(base + (totalTokens / 1000) * per1k));
 }
 
 // ============================================================================
@@ -208,6 +309,15 @@ powerRouter.delete('/projects/:projectId/knowledge/:docId', requireAuth, (req: R
 // ============================================================================
 
 powerRouter.post('/code/execute', requireAuth, powerAiRateLimit, async (req: Request, res: Response) => {
+  if (enforcePowerMaintenanceGate(req, res)) return;
+  const isAdmin = req.authUser?.role === 'admin';
+  const hostExecEnabled = process.env.ENABLE_HOST_CODE_EXECUTION === 'true';
+  if (!isAdmin && !hostExecEnabled) {
+    res.status(403).json({
+      error: 'Server-side code execution is currently restricted to administrators until an isolated sandbox runner is enabled.',
+    });
+    return;
+  }
   const schema = z.object({
     language: z.enum(['python', 'javascript', 'typescript']),
     code: z.string().min(1).max(40000),
@@ -236,6 +346,7 @@ powerRouter.post('/code/execute', requireAuth, powerAiRateLimit, async (req: Req
 // ============================================================================
 
 powerRouter.post('/research/stream', requireAuth, powerAiRateLimit, async (req: Request, res: Response) => {
+  if (enforcePowerMaintenanceGate(req, res)) return;
   const schema = z.object({
     query: z.string().min(3).max(4000),
     modelId: z.string().optional(),
@@ -247,9 +358,21 @@ powerRouter.post('/research/stream', requireAuth, powerAiRateLimit, async (req: 
     return;
   }
 
+  const userId = req.authUser!.id;
+  const isAdmin = req.authUser?.role === 'admin';
   const modelRow = loadActiveModelRow(parsed.data.modelId);
   if (!modelRow) {
-    res.status(400).json({ error: 'No active AI model available for Deep Research.' });
+    res.status(400).json({ error: 'Selected AI model is unavailable or its provider is inactive.' });
+    return;
+  }
+  const userPlan = getUserPlanMeta(userId);
+  if (!isAdmin && userPlan.tierLevel < Number(modelRow.min_plan_tier || 0)) {
+    res.status(403).json({ error: 'Please upgrade your plan to use this model for Deep Research.' });
+    return;
+  }
+  const minCredits = isAdmin ? 0 : Math.max(5000, estimateModelCredits(modelRow, 1000, 1500, 5000));
+  if (!isAdmin && !hasEnoughPowerCredits(userId, minCredits)) {
+    res.status(402).json({ error: 'Insufficient credits for Deep Research. Please top up or upgrade your plan.' });
     return;
   }
 
@@ -269,9 +392,10 @@ powerRouter.post('/research/stream', requireAuth, powerAiRateLimit, async (req: 
     if (!res.writableEnded) abortController.abort();
   });
 
+  const startedAt = Date.now();
   try {
     const run = await runDeepResearch({
-      userId: req.authUser!.id,
+      userId,
       conversationId: parsed.data.conversationId ?? null,
       query: parsed.data.query,
       providerSlug: modelRow.provider_slug as ProviderSlug,
@@ -283,6 +407,20 @@ powerRouter.post('/research/stream', requireAuth, powerAiRateLimit, async (req: 
       onProgress: (ev) => sendEvent('progress', ev),
       onChunk: (delta) => sendEvent('chunk', { text: delta }),
     });
+    if (!isAdmin) {
+      const creditsCharged = Math.max(minCredits, estimateModelCredits(modelRow, 1500, 2000, 5000));
+      chargePowerUsage({
+        userId,
+        modelId: modelRow.id,
+        providerSlug: modelRow.provider_slug,
+        mode: 'chat',
+        inputTokens: 1500,
+        outputTokens: 2000,
+        credits: creditsCharged,
+        description: `Deep Research (${modelRow.display_name})`,
+        latencyMs: Date.now() - startedAt,
+      });
+    }
     sendEvent('done', { run });
     res.end();
   } catch (err) {
@@ -296,6 +434,7 @@ powerRouter.post('/research/stream', requireAuth, powerAiRateLimit, async (req: 
 // ============================================================================
 
 powerRouter.post('/chat/compare', requireAuth, powerAiRateLimit, async (req: Request, res: Response) => {
+  if (enforcePowerMaintenanceGate(req, res)) return;
   const schema = z.object({
     prompt: z.string().min(1).max(16000),
     modelIds: z.array(z.string().min(1)).min(2).max(4),
@@ -308,19 +447,42 @@ powerRouter.post('/chat/compare', requireAuth, powerAiRateLimit, async (req: Req
     return;
   }
 
+  const userId = req.authUser!.id;
+  const isAdmin = req.authUser?.role === 'admin';
+  const userPlan = getUserPlanMeta(userId);
+  const resolvedRows = parsed.data.modelIds.map((id) => ({ id, row: loadActiveModelRow(id) }));
+
+  if (!isAdmin) {
+    for (const item of resolvedRows) {
+      if (item.row && userPlan.tierLevel < Number(item.row.min_plan_tier || 0)) {
+        res.status(403).json({
+          error: `Your current plan does not include ${item.row.display_name}. Please upgrade or select another model.`,
+        });
+        return;
+      }
+    }
+    const activeCount = resolvedRows.filter((item) => Boolean(item.row)).length;
+    const estCredits = activeCount * 2000 + (parsed.data.synthesize ? 2000 : 0);
+    if (estCredits > 0 && !hasEnoughPowerCredits(userId, estCredits)) {
+      res.status(402).json({
+        error: 'Insufficient credits for Multi-Model Compare. Please top up credits or upgrade your plan.',
+      });
+      return;
+    }
+  }
+
   const controller = new AbortController();
   req.on('close', () => controller.abort());
 
   const results = await Promise.all(
-    parsed.data.modelIds.map(async (modelId) => {
-      const row = loadActiveModelRow(modelId);
+    resolvedRows.map(async ({ id: modelId, row }) => {
       if (!row) {
         return {
           modelId,
           displayName: modelId,
           providerSlug: 'unknown',
           text: '',
-          error: 'Model not found or inactive.',
+          error: 'Model not found or provider inactive.',
           latencyMs: 0,
         };
       }
@@ -340,13 +502,28 @@ powerRouter.post('/chat/compare', requireAuth, powerAiRateLimit, async (req: Req
           signal: controller.signal,
           onChunk: () => {},
         });
+        const latencyMs = Date.now() - started;
+        if (!isAdmin) {
+          const credits = estimateModelCredits(row, completion.inputTokens, completion.outputTokens, 1000);
+          chargePowerUsage({
+            userId,
+            modelId: row.id,
+            providerSlug: row.provider_slug,
+            mode: 'chat',
+            inputTokens: completion.inputTokens,
+            outputTokens: completion.outputTokens,
+            credits,
+            description: `Model Compare (${row.display_name})`,
+            latencyMs,
+          });
+        }
         return {
           modelId: row.id,
           displayName: row.display_name,
           providerSlug: row.provider_slug,
           text: completion.fullText,
           error: null,
-          latencyMs: Date.now() - started,
+          latencyMs,
         };
       } catch (err) {
         return {
@@ -366,6 +543,7 @@ powerRouter.post('/chat/compare', requireAuth, powerAiRateLimit, async (req: Req
     const successful = results.filter((r) => r.text && !r.error);
     const judgeRow = loadActiveModelRow(parsed.data.modelIds[0]);
     if (successful.length >= 2 && judgeRow) {
+      const judgeStart = Date.now();
       try {
         const synthRes = await routeStreamingCompletion({
           providerSlug: judgeRow.provider_slug as ProviderSlug,
@@ -390,6 +568,20 @@ powerRouter.post('/chat/compare', requireAuth, powerAiRateLimit, async (req: Req
           onChunk: () => {},
         });
         synthesis = synthRes.fullText;
+        if (!isAdmin) {
+          const credits = estimateModelCredits(judgeRow, synthRes.inputTokens, synthRes.outputTokens, 1000);
+          chargePowerUsage({
+            userId,
+            modelId: judgeRow.id,
+            providerSlug: judgeRow.provider_slug,
+            mode: 'chat',
+            inputTokens: synthRes.inputTokens,
+            outputTokens: synthRes.outputTokens,
+            credits,
+            description: `Model Compare Synthesis (${judgeRow.display_name})`,
+            latencyMs: Date.now() - judgeStart,
+          });
+        }
       } catch {
         synthesis = null;
       }
@@ -404,6 +596,7 @@ powerRouter.post('/chat/compare', requireAuth, powerAiRateLimit, async (req: Req
 // ============================================================================
 
 powerRouter.post('/writing/inline-edit', requireAuth, powerAiRateLimit, async (req: Request, res: Response) => {
+  if (enforcePowerMaintenanceGate(req, res)) return;
   const schema = z.object({
     fullDocument: z.string().min(1).max(100000),
     selectedText: z.string().min(1).max(20000),
@@ -416,14 +609,26 @@ powerRouter.post('/writing/inline-edit', requireAuth, powerAiRateLimit, async (r
     return;
   }
 
+  const userId = req.authUser!.id;
+  const isAdmin = req.authUser?.role === 'admin';
   const row = loadActiveModelRow(parsed.data.modelId);
   if (!row) {
-    res.status(400).json({ error: 'No active AI model available.' });
+    res.status(400).json({ error: 'Selected AI model is unavailable or its provider is inactive.' });
+    return;
+  }
+  const userPlan = getUserPlanMeta(userId);
+  if (!isAdmin && userPlan.tierLevel < Number(row.min_plan_tier || 0)) {
+    res.status(403).json({ error: 'Please upgrade your plan to use this model for inline editing.' });
+    return;
+  }
+  if (!isAdmin && !hasEnoughPowerCredits(userId, 1000)) {
+    res.status(402).json({ error: 'Insufficient credits for inline editing. Please top up or upgrade your plan.' });
     return;
   }
 
   const controller = new AbortController();
   req.on('close', () => controller.abort());
+  const startedAt = Date.now();
 
   try {
     const completion = await routeStreamingCompletion({
@@ -444,6 +649,20 @@ powerRouter.post('/writing/inline-edit', requireAuth, powerAiRateLimit, async (r
       signal: controller.signal,
       onChunk: () => {},
     });
+    if (!isAdmin) {
+      const credits = estimateModelCredits(row, completion.inputTokens, completion.outputTokens, 1000);
+      chargePowerUsage({
+        userId,
+        modelId: row.id,
+        providerSlug: row.provider_slug,
+        mode: 'writing',
+        inputTokens: completion.inputTokens,
+        outputTokens: completion.outputTokens,
+        credits,
+        description: `Writing Inline Edit (${row.display_name})`,
+        latencyMs: Date.now() - startedAt,
+      });
+    }
     res.json({ revisedText: completion.fullText.trim() });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Inline edit failed.' });
@@ -497,6 +716,23 @@ powerRouter.get('/public/share/:token', (req: Request, res: Response) => {
 // ============================================================================
 
 powerRouter.post('/motion-video/cartoon-story', requireAuth, powerAiRateLimit, async (req: Request, res: Response) => {
+  if (enforcePowerMaintenanceGate(req, res)) return;
+  const userId = req.authUser!.id;
+  const isAdmin = req.authUser?.role === 'admin';
+  const motionCfg = getMotionVideoConfig();
+  if (!motionCfg.enabled && !isAdmin) {
+    res.status(403).json({ error: 'AI Motion Video Studio is currently disabled by the administrator.' });
+    return;
+  }
+  const userPlan = getUserPlanMeta(userId);
+  if (!isPlanAllowedForMotionVideo(userPlan.slug, motionCfg.allowedPlanSlugs, isAdmin)) {
+    res.status(403).json({
+      code: 'MOTION_VIDEO_UPGRADE_REQUIRED',
+      error: 'AI Motion Video Studio is not included in your current plan. Upgrade to Pro or higher to unlock it.',
+    });
+    return;
+  }
+
   const schema = z.object({
     prompt: z.string().min(3).max(4000),
     aspectRatio: z.enum(['9:16', '16:9', '1:1']).optional(),
@@ -511,12 +747,24 @@ powerRouter.post('/motion-video/cartoon-story', requireAuth, powerAiRateLimit, a
 
   const row = loadActiveModelRow(parsed.data.modelId);
   if (!row) {
-    res.status(400).json({ error: 'No active AI model available.' });
+    res.status(400).json({ error: 'Selected AI model is unavailable or its provider is inactive.' });
+    return;
+  }
+  if (!isAdmin && userPlan.tierLevel < Number(row.min_plan_tier || 0)) {
+    res.status(403).json({ error: 'Please upgrade your plan to use this model for cartoon story generation.' });
+    return;
+  }
+  const minCredits = isAdmin ? 0 : 5000;
+  if (!isAdmin && !hasEnoughPowerCredits(userId, minCredits)) {
+    res.status(402).json({
+      error: 'Insufficient credits for Cartoon Story generation. Please top up credits or upgrade your plan.',
+    });
     return;
   }
 
   const controller = new AbortController();
   req.on('close', () => controller.abort());
+  const startedAt = Date.now();
 
   try {
     const out = await generateCartoonStoryPlan({
@@ -529,6 +777,19 @@ powerRouter.post('/motion-video/cartoon-story', requireAuth, powerAiRateLimit, a
       modelKey: row.model_key,
       signal: controller.signal,
     });
+    if (!isAdmin) {
+      chargePowerUsage({
+        userId,
+        modelId: row.id,
+        providerSlug: row.provider_slug,
+        mode: 'motion-video',
+        inputTokens: 1200,
+        outputTokens: 1500,
+        credits: minCredits,
+        description: `Cartoon Story Plan (${row.display_name})`,
+        latencyMs: Date.now() - startedAt,
+      });
+    }
     res.json(out);
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Cartoon story generation failed.' });

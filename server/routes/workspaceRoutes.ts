@@ -340,7 +340,11 @@ workspaceRouter.get('/public/catalog', (_req, res) => {
         : m.minPlanTier === 0;
       return m;
     })
-    .filter((m) => isModelVisibleForFamilySettings(m, publicRuntimeConfig.providerFamilyVisibility));
+    .filter(
+      (m) =>
+        isModelVisibleForFamilySettings(m, publicRuntimeConfig.providerFamilyVisibility) &&
+        (!isChatCapableModel(m) || m.providerSlug === 'openrouter')
+    );
 
   res.json({
     plans: planRows.map(mapPlanRow),
@@ -1143,7 +1147,11 @@ workspaceRouter.get('/models', requireAuth, (req, res) => {
       }
       return m;
     })
-    .filter((m) => isModelVisibleForFamilySettings(m, runtime.providerFamilyVisibility));
+    .filter(
+      (m) =>
+        isModelVisibleForFamilySettings(m, runtime.providerFamilyVisibility) &&
+        (!isChatCapableModel(m) || m.providerSlug === 'openrouter')
+    );
 
   res.json({ models: visibleModels });
 });
@@ -3109,7 +3117,21 @@ workspaceRouter.post('/voice/transcribe', optionalAuth, voiceRateLimit, async (r
     return;
   }
 
+  const userId = req.authUser?.id;
+  const isAdmin = req.authUser?.role === 'admin';
+  const transcribeCredits = userId && !isAdmin ? 2000 : 0;
+  if (userId && !isAdmin && transcribeCredits > 0) {
+    const snap = getUserCreditQuotaSnapshot(userId);
+    if (!snap || snap.creditsBalance + snap.topupCredits < transcribeCredits) {
+      res.status(402).json({
+        error: 'Insufficient credits for voice transcription. Please top up credits or upgrade your plan.',
+      });
+      return;
+    }
+  }
+
   const normalizedMime = normalizeAudioMimeType(parsed.data.mimeType);
+  const startedAt = Date.now();
 
   try {
     const result = await transcribeAudioViaOpenRouter({
@@ -3120,6 +3142,15 @@ workspaceRouter.post('/voice/transcribe', optionalAuth, voiceRateLimit, async (r
     });
     if (!req.authUser) {
       incrementGuestChatCount(getGuestVoiceKeys(req));
+    } else if (userId && !isAdmin && transcribeCredits > 0) {
+      chargeVoiceStudioUsage({
+        userId,
+        action: 'transcribe',
+        credits: transcribeCredits,
+        description: 'Voice Dictation Transcription',
+        estimatedUsd: transcribeCredits / 500_000 / 2,
+        latencyMs: Date.now() - startedAt,
+      });
     }
     const langInfo = detectLanguageMetadata(result.transcript);
     res.json({
@@ -3173,6 +3204,21 @@ workspaceRouter.post('/voice/speak', optionalAuth, voiceRateLimit, async (req, r
     return;
   }
 
+  const userId = req.authUser?.id;
+  const isAdmin = req.authUser?.role === 'admin';
+  const speakCredits =
+    userId && !isAdmin ? Math.max(1500, Math.ceil((cleanText.length / 1000) * 5000)) : 0;
+  if (userId && !isAdmin && speakCredits > 0) {
+    const snap = getUserCreditQuotaSnapshot(userId);
+    if (!snap || snap.creditsBalance + snap.topupCredits < speakCredits) {
+      res.status(402).json({
+        error: 'Insufficient credits for neural speech output. Please top up credits or upgrade your plan.',
+      });
+      return;
+    }
+  }
+
+  const startedAt = Date.now();
   try {
     let audioBase64 = '';
     let mimeType = 'audio/wav';
@@ -3207,6 +3253,15 @@ workspaceRouter.post('/voice/speak', optionalAuth, voiceRateLimit, async (req, r
 
     if (!req.authUser) {
       incrementGuestChatCount(getGuestVoiceKeys(req));
+    } else if (userId && !isAdmin && speakCredits > 0) {
+      chargeVoiceStudioUsage({
+        userId,
+        action: 'generate',
+        credits: speakCredits,
+        description: `Voice Speech Output (${cleanText.length} chars)`,
+        estimatedUsd: speakCredits / 500_000 / 2,
+        latencyMs: Date.now() - startedAt,
+      });
     }
     res.json({
       audioBase64,
@@ -6321,11 +6376,107 @@ workspaceRouter.post('/motion-video/tts', requireAuth, aiRateLimit, async (req, 
   }
 });
 
-workspaceRouter.post('/voice-studio/generate', requireAuth, aiRateLimit, async (req, res) => {
+const VOICE_STUDIO_ALLOWED_MIME_TYPES = new Set([
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/wave',
+  'audio/webm',
+  'audio/ogg',
+  'audio/mp4',
+  'audio/m4a',
+  'audio/x-m4a',
+  'audio/aac',
+  'audio/flac',
+]);
+
+function normalizeVoiceStudioMimeType(raw?: string): string {
+  const base = (raw || 'audio/mpeg').split(';')[0].trim().toLowerCase();
+  return VOICE_STUDIO_ALLOWED_MIME_TYPES.has(base) ? base : '';
+}
+
+function estimateBase64Bytes(rawBase64: string): number {
+  const clean = rawBase64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+  return Math.floor((clean.length * 3) / 4);
+}
+
+function loadVoiceStudioUserPlan(userId: string): ReturnType<typeof mapPlanRow> | null {
+  const userRow = db
+    .prepare('SELECT plan_id FROM users WHERE id = ?')
+    .get(userId) as { plan_id: string } | undefined;
+  if (!userRow?.plan_id) return null;
+  const planRow = db
+    .prepare('SELECT * FROM subscription_plans WHERE id = ?')
+    .get(userRow.plan_id) as Record<string, unknown> | undefined;
+  return planRow ? mapPlanRow(planRow) : null;
+}
+
+function chargeVoiceStudioUsage(params: {
+  userId: string;
+  action: 'generate' | 'clone' | 'transcribe';
+  credits: number;
+  description: string;
+  estimatedUsd: number;
+  latencyMs: number;
+}): { ok: true } | { ok: false; error: string } {
+  const snap = getUserCreditQuotaSnapshot(params.userId);
+  const preferTopup = Boolean(
+    snap && (snap.dailyCreditsUsed >= snap.dailyCreditLimit || snap.weeklyCreditsUsed >= snap.weeklyCreditLimit)
+  );
+  const idempKey = `voice-studio-${params.action}-${crypto.randomUUID()}`;
+  const deductRes = deductCreditsAtomic({
+    userId: params.userId,
+    amount: params.credits,
+    description: params.description,
+    idempotencyKey: idempKey,
+    preferTopup,
+  });
+  if (!deductRes.ok) {
+    return {
+      ok: false,
+      error: deductRes.error || 'Insufficient credits for Voice Studio. Please upgrade your plan or top up credits.',
+    };
+  }
+  try {
+    db.prepare(`
+      INSERT OR IGNORE INTO usage_logs (
+        id, user_id, conversation_id, model_id, provider_slug, mode,
+        input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
+        status, error_message, idempotency_key,
+        quota_weight, is_trio, created_at
+      ) VALUES (?, ?, NULL, ?, 'voice-studio', 'voice', 0, 0, ?, ?, ?, 'success', NULL, ?, 1, 0, ?)
+    `).run(
+      'usg-' + crypto.randomUUID(),
+      params.userId,
+      `voice-${params.action}`,
+      params.credits,
+      Number(params.estimatedUsd.toFixed(6)),
+      Math.max(0, Math.round(params.latencyMs)),
+      idempKey,
+      new Date().toISOString()
+    );
+  } catch {
+    // Non-fatal usage audit log failure
+  }
+  return { ok: true };
+}
+
+workspaceRouter.post('/voice-studio/generate', requireAuth, voiceRateLimit, async (req, res) => {
   if (enforceMaintenanceGate(req, res)) return;
+  const userId = req.authUser!.id;
+  const isAdmin = req.authUser?.role === 'admin';
+  const plan = loadVoiceStudioUserPlan(userId);
+  if (!isAdmin && (!plan || plan.tierLevel < 1)) {
+    res.status(403).json({
+      error: 'Voice Studio generation requires Starter plan or higher. Please upgrade to continue.',
+    });
+    return;
+  }
+
   const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
   const voiceName = typeof req.body?.voiceName === 'string' ? req.body.voiceName : 'Kore';
-  const customVoiceId = typeof req.body?.customVoiceId === 'string' ? req.body.customVoiceId.trim() : undefined;
+  const customVoiceId = typeof req.body?.customVoiceId === 'string' ? req.body.customVoiceId.trim().slice(0, 128) : undefined;
   const emotion = typeof req.body?.emotion === 'string' ? req.body.emotion : 'auto';
   const provider =
     typeof req.body?.provider === 'string' &&
@@ -6336,6 +6487,24 @@ workspaceRouter.post('/voice-studio/generate', requireAuth, aiRateLimit, async (
     res.status(400).json({ error: 'Please enter text to generate voice.' });
     return;
   }
+  if (text.length > 5000) {
+    res.status(400).json({ error: 'Voice text must be 5,000 characters or fewer per request.' });
+    return;
+  }
+
+  // Estimate credits: ~$0.01 per 1k chars wholesale -> 2x retail (50% margin) = 10,000 credits per 1k chars
+  const creditsNeeded = isAdmin ? 0 : Math.max(2000, Math.ceil((text.length / 1000) * 10_000));
+  if (!isAdmin) {
+    const snap = getUserCreditQuotaSnapshot(userId);
+    if (!snap || snap.creditsBalance + snap.topupCredits < creditsNeeded) {
+      res.status(402).json({
+        error: 'Insufficient credits to generate voice audio. Please top up credits or upgrade your plan.',
+      });
+      return;
+    }
+  }
+
+  const startedAt = Date.now();
   try {
     const result = await synthesizeMotionTtsClip({
       text,
@@ -6344,45 +6513,145 @@ workspaceRouter.post('/voice-studio/generate', requireAuth, aiRateLimit, async (
       emotion: emotion as any,
       preferredProvider: provider,
     });
+    if (!isAdmin && creditsNeeded > 0) {
+      chargeVoiceStudioUsage({
+        userId,
+        action: 'generate',
+        credits: creditsNeeded,
+        description: `Voice Studio TTS (${text.length} chars)`,
+        estimatedUsd: creditsNeeded / 500_000 / 2,
+        latencyMs: Date.now() - startedAt,
+      });
+    }
     res.json(result);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Unable to generate ElevenLabs voice audio.';
+    const msg = err instanceof Error ? err.message : 'Unable to generate voice audio.';
     res.status(500).json({ error: msg });
   }
 });
 
-workspaceRouter.post('/voice-studio/clone', requireAuth, aiRateLimit, async (req, res) => {
+workspaceRouter.post('/voice-studio/clone', requireAuth, voiceRateLimit, async (req, res) => {
   if (enforceMaintenanceGate(req, res)) return;
+  const userId = req.authUser!.id;
+  const isAdmin = req.authUser?.role === 'admin';
+  const plan = loadVoiceStudioUserPlan(userId);
+  if (!isAdmin && (!plan || plan.tierLevel < 1)) {
+    res.status(403).json({
+      error: 'Voice cloning requires Starter plan or higher. Please upgrade to continue.',
+    });
+    return;
+  }
+
   const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
   const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64 : '';
-  const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : undefined;
-  const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName : undefined;
+  const mimeTypeRaw = typeof req.body?.mimeType === 'string' ? req.body.mimeType : 'audio/mpeg';
+  const mimeType = normalizeVoiceStudioMimeType(mimeTypeRaw);
+  const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName.trim().slice(0, 120) : undefined;
   if (!name || !audioBase64) {
     res.status(400).json({ error: 'Voice name and audio sample are required.' });
     return;
   }
+  if (name.length > 80) {
+    res.status(400).json({ error: 'Voice name must be 80 characters or fewer.' });
+    return;
+  }
+  if (!mimeType) {
+    res.status(400).json({ error: 'Unsupported audio format. Please upload MP3, WAV, WebM, M4A, OGG, AAC, or FLAC.' });
+    return;
+  }
+  const approxBytes = estimateBase64Bytes(audioBase64);
+  if (approxBytes <= 0 || approxBytes > 12 * 1024 * 1024) {
+    res.status(413).json({ error: 'Voice cloning audio sample must be 12 MB or smaller.' });
+    return;
+  }
+
+  const cloneCredits = isAdmin ? 0 : 25_000;
+  if (!isAdmin) {
+    const snap = getUserCreditQuotaSnapshot(userId);
+    if (!snap || snap.creditsBalance + snap.topupCredits < cloneCredits) {
+      res.status(402).json({
+        error: 'Insufficient credits for voice cloning. Please top up credits or upgrade your plan.',
+      });
+      return;
+    }
+  }
+
+  const startedAt = Date.now();
   try {
     const cloned = await cloneVoiceWithElevenLabs({ name, audioBase64, mimeType, fileName });
+    if (!isAdmin && cloneCredits > 0) {
+      chargeVoiceStudioUsage({
+        userId,
+        action: 'clone',
+        credits: cloneCredits,
+        description: `Voice Studio Clone (${name})`,
+        estimatedUsd: cloneCredits / 500_000 / 2,
+        latencyMs: Date.now() - startedAt,
+      });
+    }
     res.json(cloned);
   } catch (err) {
     res.status(500).json({
-      error: err instanceof Error ? err.message : 'Failed to clone voice with ElevenLabs.',
+      error: err instanceof Error ? err.message : 'Failed to clone voice.',
     });
   }
 });
 
-workspaceRouter.post('/voice-studio/transcribe', requireAuth, aiRateLimit, async (req, res) => {
+workspaceRouter.post('/voice-studio/transcribe', requireAuth, voiceRateLimit, async (req, res) => {
   if (enforceMaintenanceGate(req, res)) return;
+  const userId = req.authUser!.id;
+  const isAdmin = req.authUser?.role === 'admin';
+  const plan = loadVoiceStudioUserPlan(userId);
+  if (!isAdmin && (!plan || plan.tierLevel < 1)) {
+    res.status(403).json({
+      error: 'Voice Studio transcription requires Starter plan or higher. Please upgrade to continue.',
+    });
+    return;
+  }
+
   const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64 : '';
-  const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : undefined;
-  const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName : undefined;
-  const languageCode = typeof req.body?.languageCode === 'string' ? req.body.languageCode : 'auto';
+  const mimeTypeRaw = typeof req.body?.mimeType === 'string' ? req.body.mimeType : 'audio/mpeg';
+  const mimeType = normalizeVoiceStudioMimeType(mimeTypeRaw);
+  const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName.trim().slice(0, 120) : undefined;
+  const languageCode = typeof req.body?.languageCode === 'string' ? req.body.languageCode.trim().slice(0, 20) : 'auto';
   if (!audioBase64) {
     res.status(400).json({ error: 'Audio file or recording is required for transcription.' });
     return;
   }
+  if (!mimeType) {
+    res.status(400).json({ error: 'Unsupported audio format. Please upload MP3, WAV, WebM, M4A, OGG, AAC, or FLAC.' });
+    return;
+  }
+  const approxBytes = estimateBase64Bytes(audioBase64);
+  if (approxBytes <= 0 || approxBytes > 15 * 1024 * 1024) {
+    res.status(413).json({ error: 'Audio file must be 15 MB or smaller for transcription.' });
+    return;
+  }
+
+  const transcribeCredits = isAdmin ? 0 : Math.max(2000, Math.ceil((approxBytes / (1024 * 1024)) * 3000));
+  if (!isAdmin) {
+    const snap = getUserCreditQuotaSnapshot(userId);
+    if (!snap || snap.creditsBalance + snap.topupCredits < transcribeCredits) {
+      res.status(402).json({
+        error: 'Insufficient credits for audio transcription. Please top up credits or upgrade your plan.',
+      });
+      return;
+    }
+  }
+
+  const startedAt = Date.now();
   try {
     const out = await transcribeAudioWithElevenLabs({ audioBase64, mimeType, fileName, languageCode });
+    if (!isAdmin && transcribeCredits > 0) {
+      chargeVoiceStudioUsage({
+        userId,
+        action: 'transcribe',
+        credits: transcribeCredits,
+        description: `Voice Studio Transcription (${Math.max(1, Math.round(approxBytes / 1024))} KB)`,
+        estimatedUsd: transcribeCredits / 500_000 / 2,
+        latencyMs: Date.now() - startedAt,
+      });
+    }
     res.json(out);
   } catch (err) {
     res.status(500).json({
@@ -6800,6 +7069,17 @@ workspaceRouter.post(
   aiRateLimit,
   async (req, res) => {
     if (enforceMaintenanceGate(req, res)) return;
+    if (!checkMotionVideoAccess(req, res)) return;
+    const isAdmin = req.authUser?.role === 'admin';
+    if (!isAdmin) {
+      const snap = getUserCreditQuotaSnapshot(req.authUser!.id);
+      if (!snap || snap.creditsBalance + snap.topupCredits < 5000) {
+        res.status(402).json({
+          error: 'Insufficient credits for Motion Studio face-talk planning. Please top up credits or upgrade your plan.',
+        });
+        return;
+      }
+    }
     const parsed = rawFootageFaceTalkPlanSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json({
@@ -6959,21 +7239,50 @@ workspaceRouter.post('/motion-video/jobs/:id/cancel', requireAuth, (req, res) =>
   res.json({ job });
 });
 
+const remuxRateLimit = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 5,
+  keyPrefix: 'motion-remux',
+});
+
+let activeFfmpegRemuxJobs = 0;
+const MAX_CONCURRENT_FFMPEG_REMUX_JOBS = 2;
+
+function isValidVideoContainerHeader(buf: Buffer): boolean {
+  if (buf.length < 16) return false;
+  // WebM / Matroska EBML header: 1A 45 DF A3
+  const isWebm = buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
+  // ISO BMFF / MP4: bytes 4..7 == 'ftyp'
+  const isMp4 = buf.subarray(4, 8).toString('ascii') === 'ftyp';
+  return isWebm || isMp4;
+}
+
 // Zero-error guaranteed H.264/AAC MP4 transcoding/remux endpoint for browsers whose MediaRecorder outputs WebM
 workspaceRouter.post(
   '/motion-video/remux-mp4',
   requireAuth,
+  remuxRateLimit,
   express.raw({
     type: ['video/webm', 'video/mp4', 'application/octet-stream'],
-    limit: '80mb',
+    limit: '40mb',
   }),
   async (req, res) => {
+    if (enforceMaintenanceGate(req, res)) return;
+    if (!checkMotionVideoAccess(req, res)) return;
+
     const bodyBuf = req.body;
-    if (!Buffer.isBuffer(bodyBuf) || bodyBuf.length < 32) {
-      res.status(400).json({ error: 'Valid recorded video binary payload is required.' });
+    if (!Buffer.isBuffer(bodyBuf) || bodyBuf.length < 32 || !isValidVideoContainerHeader(bodyBuf)) {
+      res.status(400).json({ error: 'Valid WebM or MP4 video payload is required.' });
       return;
     }
 
+    if (activeFfmpegRemuxJobs >= MAX_CONCURRENT_FFMPEG_REMUX_JOBS) {
+      res.setHeader('Retry-After', '10');
+      res.status(429).json({ error: 'Video conversion is busy right now. Please try again in a few seconds.' });
+      return;
+    }
+
+    activeFfmpegRemuxJobs += 1;
     const token = crypto.randomBytes(8).toString('hex');
     const tmpDir = os.tmpdir();
     const inPath = path.join(tmpDir, `sosta-in-${token}.webm`);
@@ -7026,6 +7335,7 @@ workspaceRouter.post(
       );
       res.status(500).json({ error: 'Unable to convert video to MP4 right now.' });
     } finally {
+      activeFfmpegRemuxJobs = Math.max(0, activeFfmpegRemuxJobs - 1);
       await fs.unlink(inPath).catch(() => {});
       await fs.unlink(outPath).catch(() => {});
     }

@@ -1111,9 +1111,14 @@ export function buildXlsxBuffer(doc: StructuredDocumentData): Buffer {
 
   sheets.forEach((sh, idx) => {
     const safeName = (sh.name || `Sheet ${idx + 1}`).replace(/[\\/*?:[\]]/g, '').slice(0, 31) || `Sheet${idx + 1}`;
+    const safeCell = (val: string | number): string | number => {
+      if (typeof val !== 'string') return val;
+      if (/^[=+\-@\t\r]/.test(val)) return `'${val}`;
+      return val;
+    };
     const aoa: Array<Array<string | number>> = [];
-    if (sh.headers.length > 0) aoa.push(sh.headers);
-    sh.rows.forEach((r) => aoa.push(r));
+    if (sh.headers.length > 0) aoa.push(sh.headers.map(safeCell));
+    sh.rows.forEach((r) => aoa.push(r.map(safeCell)));
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     const colCount = Math.max(1, sh.headers.length, ...sh.rows.map((r) => r.length));
     ws['!cols'] = Array.from({ length: colCount }, (_, colIdx) => {
