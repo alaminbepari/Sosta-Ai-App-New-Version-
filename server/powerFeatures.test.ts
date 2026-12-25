@@ -53,7 +53,7 @@ test('User custom instructions, persistent memories, and Project RAG work end-to
     const promptBlock = await buildMemoryAndInstructionsPrompt(uid);
     assert.ok(promptBlock.includes('Senior TypeScript engineer'));
     assert.ok(promptBlock.includes('Prefers Vitest and Tailwind v4'));
-    assert.equal(deleteUserMemory(uid, mem.id), true);
+    assert.equal(await deleteUserMemory(uid, mem.id), true);
 
     const projId = `prj-test-${crypto.randomUUID()}`;
     await db.prepare(`INSERT INTO projects (id, user_id, name, created_at, updated_at) VALUES (?, ?, 'Test Proj', ?, ?)`).run(

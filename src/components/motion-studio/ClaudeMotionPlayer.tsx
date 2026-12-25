@@ -22,6 +22,7 @@ import { api } from '../../lib/api';
 import { mixMotionAudioTracksToWavUrl, scheduleMotionSfxCue } from '../../lib/motionAudioMixer';
 import { notifyUser } from '../NotificationCenter';
 import { exportMotionVideoToFile } from '../../lib/videoExporter';
+import { loadMotionAudio, saveMotionAudio } from '../../lib/motionAudioCache';
 
 export interface ClaudeMotionPlayerProps {
   artifact: ClaudeMotionArtifact;
@@ -150,18 +151,21 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
     setPlaying(false);
   }, [initialArtifact]);
 
-  // Auto-load voiceover if missing on a saved video that has a script
+  // Cache existing voiceover in IndexedDB & restore from IndexedDB if stripped from localStorage (zero API cost).
+  // Never auto-call paid TTS API on history load; user can explicitly click "Add Voice" if needed.
   useEffect(() => {
-    if (audioUrl || autoRestoredRef.current || !artifact.script?.trim() || restoringVoice) return;
+    if (audioUrl && audioUrl.startsWith('data:audio/') && artifact.id) {
+      void saveMotionAudio(artifact.id, audioUrl);
+      return;
+    }
+    if (audioUrl || autoRestoredRef.current || !artifact.id) return;
     autoRestoredRef.current = true;
-    void generateVoice(artifact.script.trim(), 'Kore')
-      .then((res) => {
-        onUpdateAudio?.(res.audioUrl, res.waveformPeaks);
-      })
-      .catch(() => {
-        // User can retry via "Add Voice" button
-      });
-  }, [audioUrl, artifact.script, restoringVoice, generateVoice, onUpdateAudio]);
+    void loadMotionAudio(artifact.id).then((cachedUrl) => {
+      if (cachedUrl) {
+        onUpdateAudio?.(cachedUrl, []);
+      }
+    });
+  }, [audioUrl, artifact.id, onUpdateAudio]);
 
   const duration = Math.max(2, Number(artifact.durationInSeconds) || 10);
 
@@ -269,7 +273,7 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
         settled = true;
         window.removeEventListener('message', onMsg);
         resolve('');
-      }, 280);
+      }, 800);
       const onMsg = (ev: MessageEvent) => {
         if (ev.source !== win) return;
         const data = ev.data as { type?: string; requestId?: number; dataUrl?: string } | null;
@@ -588,13 +592,18 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
         title: artifact.title || 'motion-video',
         width: artifact.width || 1080,
         height: artifact.height || 1920,
-        fps: 60,
+        fps: 30,
         durationInSeconds: duration,
         audioUrl: exportAudioUrl,
         getTargetElement: () => null,
         captureFrameToCanvas: async (ctx, w, h, timeSec) => {
           const dataUrl = await requestSandboxedFrame(w, h, timeSec);
-          if (!dataUrl) return false;
+          if (!dataUrl) {
+            // Paint clean fallback frame if iframe frame capture timed out
+            ctx.fillStyle = '#090D16';
+            ctx.fillRect(0, 0, w, h);
+            return true;
+          }
           return new Promise<boolean>((resolve) => {
             const img = new Image();
             img.onload = () => {

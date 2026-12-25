@@ -415,7 +415,7 @@ export function VoiceStudio({ activeSessionId, onActiveSessionChange }: VoiceStu
         voiceName: (isCustom ? 'Kore' : selectedVoice) as MotionVoiceName,
         customVoiceId,
         emotion,
-        provider: 'elevenlabs',
+        provider: 'auto',
       });
       pushClipToSession(clean, {
         id: `vc-${Date.now()}`,
@@ -423,7 +423,7 @@ export function VoiceStudio({ activeSessionId, onActiveSessionChange }: VoiceStu
         text: clean,
         voiceName: customLabel,
         customVoiceId,
-        engineLabel: res.engineLabel || `ElevenLabs Voice (${customLabel})`,
+        engineLabel: res.engineLabel || `AI Voice (${customLabel})`,
         audioDataUrl: res.audioDataUrl,
         audioDurationSec: res.audioDurationSec || 0,
         speed,
@@ -431,7 +431,7 @@ export function VoiceStudio({ activeSessionId, onActiveSessionChange }: VoiceStu
         createdAt: new Date().toISOString(),
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to generate ElevenLabs voice.');
+      setError(err instanceof Error ? err.message : 'Unable to generate AI voice.');
     } finally {
       setBusy(false);
     }
@@ -515,7 +515,7 @@ export function VoiceStudio({ activeSessionId, onActiveSessionChange }: VoiceStu
                 <Volume2 className="w-6 h-6" />
               </div>
               <div className="space-y-1">
-                <h2 className="text-sm font-semibold">ElevenLabs AI Voice Studio</h2>
+                <h2 className="text-sm font-semibold">AI Voice Studio</h2>
                 <p className="text-xs text-[#6B6B6B] dark:text-neutral-400 max-w-md mx-auto">
                   বাংলা, ইংরেজি বা আরবি স্ক্রিপ্ট থেকে ভয়েস তৈরি, নিজের ভয়েস ক্লোন এবং অডিও থেকে টেক্সট (Voice to Text) করুন।
                 </p>
@@ -602,15 +602,11 @@ export function VoiceStudio({ activeSessionId, onActiveSessionChange }: VoiceStu
                 rows={2}
                 value={text}
                 onChange={(e) => setText(e.target.value)}
-                placeholder="বাংলা, ইংরেজি বা আরবি স্ক্রিপ্ট লিখুন বা পেস্ট করুন—ElevenLabs দিয়ে প্রাকৃতিক ভয়েস তৈরি হবে..."
+                placeholder="বাংলা, ইংরেজি বা আরবি স্ক্রিপ্ট লিখুন বা পেস্ট করুন—প্রাকৃতিক এআই ভয়েস তৈরি হবে..."
                 className="w-full resize-none bg-transparent text-xs sm:text-sm text-[#0D0D0D] dark:text-white placeholder:text-[#9CA3AF] focus:outline-none"
               />
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold">
-                    <Mic className="w-3 h-3" />
-                    <span>ElevenLabs</span>
-                  </span>
                   <CompactSelectPill<string>
                     ariaLabel="Select voice"
                     value={selectedVoice}

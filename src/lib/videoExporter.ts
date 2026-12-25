@@ -339,6 +339,10 @@ export async function exportMotionVideoToFile(
   const hasAudio = Boolean(audioDest && audioSource);
   const { mimeType } = pickSupportedRecorderMime(hasAudio);
 
+  // Paint initial frame before captureStream so MediaStream video track is active from frame 0
+  ctx.fillStyle = '#090D16';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
   const canvasStream = canvas.captureStream(fps);
   const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
   if (audioDest) {
@@ -353,10 +357,13 @@ export async function exportMotionVideoToFile(
     if (e.data && e.data.size > 0) chunks.push(e.data);
   };
 
-  const stoppedPromise = new Promise<Blob>((resolve) => {
+  const stoppedPromise = new Promise<Blob>((resolve, reject) => {
     recorder.onstop = () => {
       const finalType = mimeType || recorder.mimeType || 'video/webm';
       resolve(new Blob(chunks, { type: finalType }));
+    };
+    recorder.onerror = () => {
+      reject(new Error('Browser video recorder encountered an error during export.'));
     };
   });
 
@@ -415,6 +422,9 @@ export async function exportMotionVideoToFile(
   }
 
   const recordedBlob = await stoppedPromise;
+  if (!recordedBlob || recordedBlob.size === 0) {
+    throw new Error('Recorded video was empty. Keep this tab open and active while exporting.');
+  }
   options.onProgress?.(94);
   const finalized = await ensureMp4Blob(recordedBlob);
   const safeName = (options.title || 'motion-video')
@@ -568,10 +578,13 @@ export async function exportRawFootageFaceTalkToFile(
     if (e.data && e.data.size > 0) chunks.push(e.data);
   };
 
-  const stoppedPromise = new Promise<Blob>((resolve) => {
+  const stoppedPromise = new Promise<Blob>((resolve, reject) => {
     recorder.onstop = () => {
       const finalType = mimeType || recorder.mimeType || 'video/webm';
       resolve(new Blob(chunks, { type: finalType }));
+    };
+    recorder.onerror = () => {
+      reject(new Error('Browser video recorder encountered an error during export.'));
     };
   });
 
@@ -782,6 +795,9 @@ export async function exportRawFootageFaceTalkToFile(
   }
 
   const recordedBlob = await stoppedPromise;
+  if (!recordedBlob || recordedBlob.size === 0) {
+    throw new Error('Recorded video was empty. Keep this tab open and active while exporting.');
+  }
   options.onProgress?.(94);
   const finalized = await ensureMp4Blob(recordedBlob);
   const safeName = (plan.title || 'head-talk-video')

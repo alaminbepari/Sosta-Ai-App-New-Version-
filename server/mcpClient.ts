@@ -71,7 +71,7 @@ const AES_KEY = resolvePrimaryAesKey();
 
 function getLegacyFallbackAesKeys(): Buffer[] {
   const keys: Buffer[] = [];
-  const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const geminiKey = (process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY_2 || '').trim();
   if (geminiKey) {
     keys.push(crypto.createHash('sha256').update(geminiKey).digest());
   }

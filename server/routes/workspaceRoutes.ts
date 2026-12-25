@@ -6479,11 +6479,13 @@ workspaceRouter.post('/voice-studio/generate', requireAuth, voiceRateLimit, asyn
   const voiceName = typeof req.body?.voiceName === 'string' ? req.body.voiceName : 'Kore';
   const customVoiceId = typeof req.body?.customVoiceId === 'string' ? req.body.customVoiceId.trim().slice(0, 128) : undefined;
   const emotion = typeof req.body?.emotion === 'string' ? req.body.emotion : 'auto';
+  const adminVoiceCfg = await getMotionVideoConfig();
+  const requestedProvider = typeof req.body?.provider === 'string' ? req.body.provider : 'auto';
   const provider =
-    typeof req.body?.provider === 'string' &&
-    ['auto', 'elevenlabs', 'cartesia', 'gemini', 'openai'].includes(req.body.provider)
-      ? (req.body.provider as 'auto' | 'elevenlabs' | 'cartesia' | 'gemini' | 'openai')
-      : 'elevenlabs';
+    requestedProvider !== 'auto' &&
+    ['elevenlabs', 'cartesia', 'gemini', 'openai'].includes(requestedProvider)
+      ? (requestedProvider as 'elevenlabs' | 'cartesia' | 'gemini' | 'openai')
+      : (adminVoiceCfg.voiceProvider || 'gemini');
   if (!text) {
     res.status(400).json({ error: 'Please enter text to generate voice.' });
     return;

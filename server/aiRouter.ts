@@ -101,6 +101,7 @@ const PROVIDER_ENV_ALIASES: Record<string, string[]> = {
   ],
   GEMINI_API_KEY: [
     'GEMINI_API_KEY',
+    'GEMINI_API_KEY_2',
     'GOOGLE_API_KEY',
     'GOOGLE_GEMINI_API_KEY',
     'GEMINI_KEY',
