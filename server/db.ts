@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { pgDb } from './pgDb';
+import { ensureDbBackendReady, pgDb } from './pgDb';
 import type {
   CreditPackRecord,
   ManualAccountType,
@@ -63,6 +63,7 @@ import {
 export const db = pgDb;
 
 export async function initDatabase(): Promise<void> {
+  await ensureDbBackendReady();
   await db.exec(`
     CREATE TABLE IF NOT EXISTS subscription_plans (
       id TEXT PRIMARY KEY,
