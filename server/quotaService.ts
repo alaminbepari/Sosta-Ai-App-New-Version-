@@ -24,8 +24,8 @@ interface QuotaContext {
   windows: QuotaWindowBounds;
 }
 
-export function loadUserQuotaContext(userId: string, now: Date = new Date()): QuotaContext | null {
-  const userPlanRow = db
+export async function loadUserQuotaContext(userId: string, now: Date = new Date()): Promise<QuotaContext | null> {
+  const userPlanRow = await db
     .prepare(
       `SELECT u.plan_id, u.cycle_renews_at,
               p.name as plan_name, p.slug as plan_slug, p.tier_level, p.quota_limits_json
@@ -60,7 +60,7 @@ export function loadUserQuotaContext(userId: string, now: Date = new Date()): Qu
       : windows.weeklyStartIso;
   const queryStart = earliestStart < windows.dailyStartIso ? earliestStart : windows.dailyStartIso;
 
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT ul.mode, ul.estimated_cost_usd, ul.quota_weight, ul.is_trio, ul.created_at,
               COALESCE(m.min_plan_tier, 0) as model_tier
@@ -151,8 +151,8 @@ export function loadUserQuotaContext(userId: string, now: Date = new Date()): Qu
   };
 }
 
-export function getUserQuotaStatus(userId: string, now: Date = new Date()): UserQuotaStatus | undefined {
-  const ctx = loadUserQuotaContext(userId, now);
+export async function getUserQuotaStatus(userId: string, now: Date = new Date()): Promise<UserQuotaStatus | undefined> {
+  const ctx = await loadUserQuotaContext(userId, now);
   if (!ctx) return undefined;
 
   const { monthlyApiCostUsd, ...publicUsage } = ctx.usage;
@@ -198,18 +198,18 @@ export function getUserQuotaStatus(userId: string, now: Date = new Date()): User
   };
 }
 
-export function checkUserQuotaBeforeAction(params: {
+export async function checkUserQuotaBeforeAction(params: {
   userId: string;
   action: 'chat' | 'image' | 'video' | 'trio';
   chatTier?: ChatQuotaTier;
   imageWeight?: number;
-}): QuotaCheckResult {
-  const ctx = loadUserQuotaContext(params.userId);
+}): Promise<QuotaCheckResult> {
+  const ctx = await loadUserQuotaContext(params.userId);
   if (!ctx) {
     return { allowed: false, error: 'Account or subscription plan not found.' };
   }
 
-  const creditSnap = getUserCreditQuotaSnapshot(params.userId);
+  const creditSnap = await getUserCreditQuotaSnapshot(params.userId);
   if (creditSnap && creditSnap.role === 'admin') {
     return { allowed: true };
   }

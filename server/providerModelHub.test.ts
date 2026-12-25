@@ -9,7 +9,7 @@ import {
 } from './providerModelHub';
 import { classifyModelProviderFamily } from '../shared/providerFamilies';
 
-test('OFFICIAL_PROVIDER_PRESETS includes OpenRouter and future direct API providers', () => {
+test('OFFICIAL_PROVIDER_PRESETS includes OpenRouter and future direct API providers', async () => {
   const slugs = OFFICIAL_PROVIDER_PRESETS.map((p) => p.slug);
   for (const expected of ['openrouter', 'google', 'openai', 'anthropic', 'groq', 'deepseek']) {
     assert.ok(slugs.includes(expected), `Expected preset "${expected}"`);
@@ -20,7 +20,7 @@ test('OFFICIAL_PROVIDER_PRESETS includes OpenRouter and future direct API provid
   assert.equal(openrouter?.envKeyName, 'OPENROUTER_API_KEY');
 });
 
-test('syncConfiguredEnvProviders auto-registers configured providers and skips unconfigured ones', () => {
+test('syncConfiguredEnvProviders auto-registers configured providers and skips unconfigured ones', async () => {
   const providers = new Map<string, { id: string; slug: string; is_active: number }>();
   const models: Array<{ id: string; provider_id: string }> = [];
 
@@ -62,7 +62,7 @@ test('syncConfiguredEnvProviders auto-registers configured providers and skips u
     },
   };
 
-  const res = syncConfiguredEnvProviders(mockDb, {
+  const res = await syncConfiguredEnvProviders(mockDb, {
     OPENROUTER_API_KEY: 'sk-or-v1-validtestkey123',
     GEMINI_API_KEY: 'AIzaSyValidTestKey123456',
     OPENAI_API_KEY: '',
@@ -75,7 +75,7 @@ test('syncConfiguredEnvProviders auto-registers configured providers and skips u
   assert.ok(res.addedModelsCount > 0);
 });
 
-test('searchHubDiscoveredModels filters and ranks multi-route models accurately', () => {
+test('searchHubDiscoveredModels filters and ranks multi-route models accurately', async () => {
   const sample: HubDiscoveredModel[] = [
     {
       modelKey: 'gemini-2.5-pro',
@@ -148,7 +148,7 @@ test('searchHubDiscoveredModels filters and ranks multi-route models accurately'
   assert.equal(claudeMatches[0].providerSlug, 'anthropic');
 });
 
-test('classifyModelProviderFamily honors explicit assignedFamilyId override', () => {
+test('classifyModelProviderFamily honors explicit assignedFamilyId override', async () => {
   const assigned = classifyModelProviderFamily({
     id: 'mdl-custom-1',
     modelKey: 'custom/fast-model',

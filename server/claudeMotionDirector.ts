@@ -38,15 +38,15 @@ import {
   type ResolvedMotionClaudeModel,
 } from './motionVideoService';
 
-function resolveModelCandidates(
+async function resolveModelCandidates(
   modelId?: string,
   stage: MotionPipelineStage = 'storyboard'
-): ResolvedMotionClaudeModel[] {
+): Promise<ResolvedMotionClaudeModel[]> {
   const candidates: ResolvedMotionClaudeModel[] = [];
   let effectiveModelId = modelId;
   if (!effectiveModelId || effectiveModelId === 'auto') {
     try {
-      const adminCfg = getMotionVideoConfig();
+      const adminCfg = await getMotionVideoConfig();
       const stageModel =
         stage === 'script' ? adminCfg.scriptModelId : adminCfg.storyboardModelId;
       if (stageModel && stageModel !== 'auto') {
@@ -59,7 +59,7 @@ function resolveModelCandidates(
 
   if (effectiveModelId && effectiveModelId !== 'auto') {
     try {
-      const row = db
+      const row = await db
         .prepare(
           `SELECT m.id, m.display_name, m.model_key, m.max_output_tokens, p.slug AS provider_slug, p.base_url, p.env_key_name
            FROM ai_models m
@@ -96,7 +96,7 @@ function resolveModelCandidates(
   }
 
   try {
-    for (const fallbackModel of resolveMotionModelCandidatesForStage(stage)) {
+    for (const fallbackModel of await resolveMotionModelCandidatesForStage(stage)) {
       if (!candidates.some((c) => c.id === fallbackModel.id)) {
         candidates.push(fallbackModel);
       }
@@ -269,7 +269,7 @@ export async function generateSceneGraphWithClaude(params: {
   const stylePreset: SceneGraphStylePreset = params.stylePreset || 'Storybook Editorial';
 
   try {
-    const model = resolveMotionModelForStage('storyboard');
+    const model = await resolveMotionModelForStage('storyboard');
     let rawOutput = '';
     const result = await routeStreamingCompletion({
       modelKey: model.modelKey,
@@ -315,7 +315,7 @@ export async function editSceneGraphWithClaude(params: {
   signal?: AbortSignal;
 }): Promise<{ sceneGraph: SceneGraph; usedFallback: boolean }> {
   try {
-    const model = resolveMotionModelForStage('storyboard');
+    const model = await resolveMotionModelForStage('storyboard');
     let rawOutput = '';
     const result = await routeStreamingCompletion({
       modelKey: model.modelKey,
@@ -899,7 +899,7 @@ export async function writeVoiceoverFromPrompt(params: {
     mcpFetchTopicDocumentation(cleanPrompt),
   ]);
   const brainContext = getStudioBrainContext();
-  const candidates = resolveModelCandidates(params.modelId, 'script');
+  const candidates = await resolveModelCandidates(params.modelId, 'script');
 
   for (const model of candidates) {
     try {
@@ -1018,7 +1018,7 @@ export async function generateFacetalkAnimationPlan(params: {
     referenceUrl: params.referenceUrl,
     detectedVehicles: storyBlueprint.detectedVehicles,
   });
-  const candidates = resolveModelCandidates(params.modelId, 'storyboard');
+  const candidates = await resolveModelCandidates(params.modelId, 'storyboard');
 
   const targetSceneCount = computeTargetSceneCount(params.durationInSeconds);
   for (const model of candidates) {
@@ -1191,7 +1191,7 @@ export async function editFacetalkAnimationPlan(params: {
   outputTokens: number;
 }> {
   recordBrainLearning({ userPreferenceNote: params.editInstruction });
-  const candidates = resolveModelCandidates(params.modelId, 'storyboard');
+  const candidates = await resolveModelCandidates(params.modelId, 'storyboard');
   const totalSec = Math.max(4, Number(params.currentPlan.durationInSeconds) || 8);
 
   for (const model of candidates) {

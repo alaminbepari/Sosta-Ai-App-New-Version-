@@ -90,9 +90,9 @@ function resolveDefaultFreeCredits(
   return planMonthlyCredits ?? 100_000;
 }
 
-export function loadUserProfile(userId: string): UserProfile | null {
-  refreshUserBillingCycleIfDue(userId);
-  const row = db
+export async function loadUserProfile(userId: string): Promise<UserProfile | null> {
+  await refreshUserBillingCycleIfDue(userId);
+  const row = await db
     .prepare(
       `SELECT u.id, u.email, u.name, u.role, u.status, u.credits_balance, COALESCE(u.topup_credits, 0) as topup_credits, u.plan_id,
               u.billing_cycle, u.cycle_renews_at, u.default_model_id, u.has_password, u.created_at,
@@ -123,7 +123,7 @@ export function loadUserProfile(userId: string): UserProfile | null {
     | undefined;
 
   if (!row) return null;
-  const creditSnap = getUserCreditQuotaSnapshot(row.id);
+  const creditSnap = await getUserCreditQuotaSnapshot(row.id);
   return {
     id: row.id,
     email: row.email,
@@ -145,23 +145,23 @@ export function loadUserProfile(userId: string): UserProfile | null {
     defaultModelId: row.default_model_id,
     hasPassword: row.has_password !== 0,
     createdAt: row.created_at,
-    quotaStatus: getUserQuotaStatus(row.id),
-    ...(row.role === 'admin' ? { adminPortalPath: getActiveAdminPortalPath() } : {}),
+    quotaStatus: await getUserQuotaStatus(row.id),
+    ...(row.role === 'admin' ? { adminPortalPath: await getActiveAdminPortalPath() } : {}),
   };
 }
 
 
-authRouter.get('/portal-access', (req, res) => {
+authRouter.get('/portal-access', async (req, res) => {
   const rawPath = typeof req.query.path === 'string' ? req.query.path : '';
-  res.json({ allowed: matchesActiveAdminPortalPath(rawPath) });
+  res.json({ allowed: await matchesActiveAdminPortalPath(rawPath) });
 });
 
-authRouter.get('/bootstrap-status', (_req, res) => {
+authRouter.get('/bootstrap-status', async (_req, res) => {
   const adminCount = (
-    db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'admin'").get() as { c: number }
+    await db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'admin'").get() as { c: number }
   ).c;
   const ownerPlaceholders = OWNER_ADMIN_EMAILS.map(() => '?').join(', ');
-  const ownerAdmin = db
+  const ownerAdmin = await db
     .prepare(`SELECT id FROM users WHERE LOWER(email) IN (${ownerPlaceholders}) AND role = 'admin' LIMIT 1`)
     .get(...OWNER_ADMIN_EMAILS);
   const envPasscodeConfigured = Boolean(
@@ -174,11 +174,11 @@ authRouter.get('/bootstrap-status', (_req, res) => {
     ownerAdminExists: Boolean(ownerAdmin),
     requiresEnvPasscode: envPasscodeConfigured,
     requiresAccessPin: isAdminAccessPinRequired(),
-    adminGoogleOnly: getSystemSettings().adminGoogleOnly === 'true',
+    adminGoogleOnly: (await getSystemSettings()).adminGoogleOnly === 'true',
   });
 });
 
-authRouter.get('/providers', (_req, res) => {
+authRouter.get('/providers', async (_req, res) => {
   const otp = getOtpDeliveryStatus();
   res.json({
     googleConfigured: true,
@@ -207,7 +207,7 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
   const clientIp = getClientIp(req);
 
   if (isAdminPortalRequest) {
-    const ipLock = checkAdminLockout(clientIp);
+    const ipLock = await checkAdminLockout(clientIp);
     if (ipLock.locked) {
       res.setHeader('Retry-After', String(ipLock.retryAfterSec));
       res.status(429).json({
@@ -216,7 +216,7 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
       return;
     }
     if (isAdminAccessPinRequired() && !verifyAdminAccessPin(parsed.data.accessPin)) {
-      recordAdminLoginFailure(clientIp);
+      await recordAdminLoginFailure(clientIp);
       logAdminSecurityEvent({
         eventType: 'admin_google_pin_failed',
         ip: clientIp,
@@ -249,7 +249,7 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
   }
 
   const isOwnerAdmin = isOwnerAdminEmail(normalizedEmail);
-  const existingUser = db
+  const existingUser = await db
     .prepare('SELECT id, status, role, totp_secret, totp_enabled FROM users WHERE email = ?')
     .get(normalizedEmail) as
     | {
@@ -262,7 +262,7 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
     | undefined;
 
   if (isAdminPortalRequest) {
-    const accountLock = checkAdminLockout(clientIp, normalizedEmail);
+    const accountLock = await checkAdminLockout(clientIp, normalizedEmail);
     if (accountLock.locked) {
       res.setHeader('Retry-After', String(accountLock.retryAfterSec));
       res.status(429).json({
@@ -274,7 +274,7 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
     const authorizedAdmin =
       isOwnerAdmin || (existingUser && existingUser.role === 'admin');
     if (!authorizedAdmin) {
-      recordAdminLoginFailure(clientIp, normalizedEmail);
+      await recordAdminLoginFailure(clientIp, normalizedEmail);
       logAdminSecurityEvent({
         eventType: 'admin_google_denied',
         email: normalizedEmail,
@@ -299,7 +299,7 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
         return;
       }
       if (!verifyTotpCode(existingUser.totp_secret, parsed.data.totpCode)) {
-        const fail = recordAdminLoginFailure(clientIp, normalizedEmail);
+        const fail = await recordAdminLoginFailure(clientIp, normalizedEmail);
         logAdminSecurityEvent({
           eventType: 'admin_2fa_failed',
           email: normalizedEmail,
@@ -319,7 +319,7 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
     }
   } else if (isOwnerAdmin || existingUser?.role === 'admin') {
     // Prevent bypassing admin lockout, Access PIN, or 2FA via standard Google sign-in
-    const accountLock = checkAdminLockout(clientIp, normalizedEmail);
+    const accountLock = await checkAdminLockout(clientIp, normalizedEmail);
     if (accountLock.locked) {
       res.setHeader('Retry-After', String(accountLock.retryAfterSec));
       res.status(429).json({
@@ -332,7 +332,7 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
       isAdmin: true,
       method: 'google',
       viaAdminPortal: false,
-      adminGoogleOnly: getSystemSettings().adminGoogleOnly === 'true',
+      adminGoogleOnly: (await getSystemSettings()).adminGoogleOnly === 'true',
       totpEnabled: Boolean(existingUser && existingUser.totp_enabled === 1 && existingUser.totp_secret),
       accessPinRequired: isAdminAccessPinRequired(),
     });
@@ -356,7 +356,7 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
     }
     let effectiveRole: 'user' | 'admin' = existingUser.role;
     if (isOwnerAdmin && existingUser.role !== 'admin') {
-      db.prepare("UPDATE users SET role = 'admin', updated_at = ? WHERE id = ?").run(
+      await db.prepare("UPDATE users SET role = 'admin', updated_at = ? WHERE id = ?").run(
         new Date().toISOString(),
         existingUser.id
       );
@@ -375,7 +375,7 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
             : 'Verified Google admin login (4h session)',
       });
     }
-    const session = createSession(existingUser.id, {
+    const session = await createSession(existingUser.id, {
       role: effectiveRole,
       revokeExisting: isAdminPortalRequest,
     });
@@ -387,20 +387,20 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
         sessionTokenHash: hashSessionToken(session.token),
       });
     }
-    const user = loadUserProfile(existingUser.id);
+    const user = await loadUserProfile(existingUser.id);
     setSessionCookie(req, res, session.token, session.maxAgeSec);
     scheduleBackgroundAdminCloudSync(400);
     res.json({ token: session.token, expiresAt: session.expiresAt, user });
     return;
   }
 
-  const settings = getSystemSettings();
+  const settings = await getSystemSettings();
   if (settings.allowRegistration === 'false' && !isOwnerAdmin) {
     res.status(403).json({ error: 'New account registration is currently disabled by the administrator.' });
     return;
   }
 
-  const targetPlan = db
+  const targetPlan = await db
     .prepare(
       isOwnerAdmin
         ? "SELECT id, monthly_credits FROM subscription_plans WHERE slug = 'pro' OR id = 'plan-pro' LIMIT 1"
@@ -409,7 +409,7 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
     .get() as { id: string; monthly_credits: number } | undefined;
   const planId = targetPlan?.id ?? 'plan-free';
   const deviceId = extractDeviceFingerprint(req);
-  const eligibility = checkFreeCreditEligibility({
+  const eligibility = await checkFreeCreditEligibility({
     email: normalizedEmail,
     deviceId,
     ip: clientIp,
@@ -430,10 +430,10 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
   const nextRenewal = getNextCycleDate('monthly');
   const randomPassword = crypto.randomBytes(32).toString('hex');
 
-  const defaultModelId = getRuntimeConfig().defaultNewUserModelId || 'mdl-or-gpt6-luna';
+  const defaultModelId = (await getRuntimeConfig()).defaultNewUserModelId || 'mdl-or-gpt6-luna';
 
-  const tx = db.transaction(() => {
-    db.prepare(`
+  const result = await db.transaction(async () => {
+    await db.prepare(`
       INSERT INTO users (
         id, email, name, password_hash, role, status, credits_balance, plan_id,
         billing_cycle, cycle_renews_at, default_model_id, has_password,
@@ -459,7 +459,7 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
       nowIso
     );
 
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO subscriptions (
         id, user_id, plan_id, billing_cycle, status, gateway, external_sub_id,
         current_period_start, current_period_end, created_at, updated_at
@@ -467,16 +467,16 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
     `).run('sub-' + crypto.randomUUID(), userId, planId, nowIso, nextRenewal, nowIso, nowIso);
 
     if (defaultCredits > 0) {
-      db.prepare(`
+      await db.prepare(`
         INSERT INTO credit_transactions (id, user_id, amount, balance_after, type, description, idempotency_key, created_at)
         VALUES (?, ?, ?, ?, 'cycle_reset', 'Welcome monthly credit grant', ?, ?)
       `).run('ctx-' + crypto.randomUUID(), userId, defaultCredits, defaultCredits, `welcome:${userId}`, nowIso);
     }
   });
-  tx();
-  removeDeletedUserEmail(normalizedEmail);
 
-  const session = createSession(userId, {
+  await removeDeletedUserEmail(normalizedEmail);
+
+  const session = await createSession(userId, {
     role: isOwnerAdmin ? 'admin' : 'user',
   });
   if (isOwnerAdmin) {
@@ -487,7 +487,7 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
       sessionTokenHash: hashSessionToken(session.token),
     });
   }
-  const user = loadUserProfile(userId);
+  const user = await loadUserProfile(userId);
   setSessionCookie(req, res, session.token, session.maxAgeSec);
   scheduleBackgroundAdminCloudSync(400);
   res.status(201).json({ token: session.token, expiresAt: session.expiresAt, user });
@@ -515,7 +515,7 @@ authRouter.post('/otp/request', authRateLimit, async (req, res) => {
       return;
     }
     normalizedTarget = emailCheck.data;
-    exists = Boolean(db.prepare('SELECT id FROM users WHERE email = ?').get(normalizedTarget));
+    exists = Boolean(await db.prepare('SELECT id FROM users WHERE email = ?').get(normalizedTarget));
   } else {
     const phoneCheck = validatePhoneInput(parsed.data.target);
     if (!phoneCheck.valid) {
@@ -523,10 +523,10 @@ authRouter.post('/otp/request', authRateLimit, async (req, res) => {
       return;
     }
     normalizedTarget = phoneCheck.normalized;
-    exists = Boolean(db.prepare('SELECT id FROM users WHERE phone = ?').get(normalizedTarget));
+    exists = Boolean(await db.prepare('SELECT id FROM users WHERE phone = ?').get(normalizedTarget));
   }
 
-  const settings = getSystemSettings();
+  const settings = await getSystemSettings();
   const siteName = settings.siteName || 'SostaAI';
 
   try {
@@ -561,7 +561,7 @@ const otpVerifySchema = z.object({
   name: z.string().min(2).max(80).optional(),
 });
 
-authRouter.post('/otp/verify', authRateLimit, (req, res) => {
+authRouter.post('/otp/verify', authRateLimit, async (req, res) => {
   const parsed = otpVerifySchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Please enter the 6-digit verification code.' });
@@ -580,7 +580,7 @@ authRouter.post('/otp/verify', authRateLimit, (req, res) => {
     normalizedTarget = phoneCheck.normalized;
   }
 
-  const check = verifyOtpChallenge({
+  const check = await verifyOtpChallenge({
     challengeId: parsed.data.challengeId,
     channel: parsed.data.channel,
     target: normalizedTarget,
@@ -593,10 +593,10 @@ authRouter.post('/otp/verify', authRateLimit, (req, res) => {
 
   const existing = (
     parsed.data.channel === 'email'
-      ? db
+      ? await db
           .prepare('SELECT id, email, status, role, totp_enabled, totp_secret FROM users WHERE email = ?')
           .get(normalizedTarget)
-      : db
+      : await db
           .prepare('SELECT id, email, status, role, totp_enabled, totp_secret FROM users WHERE phone = ?')
           .get(normalizedTarget)
   ) as
@@ -621,7 +621,7 @@ authRouter.post('/otp/verify', authRateLimit, (req, res) => {
 
     if (isAdminAccount) {
       const clientIp = getClientIp(req);
-      const lock = checkAdminLockout(clientIp, existing.email);
+      const lock = await checkAdminLockout(clientIp, existing.email);
       if (lock.locked) {
         res.setHeader('Retry-After', String(lock.retryAfterSec));
         res.status(429).json({
@@ -633,7 +633,7 @@ authRouter.post('/otp/verify', authRateLimit, (req, res) => {
         isAdmin: true,
         method: 'otp',
         viaAdminPortal: false,
-        adminGoogleOnly: getSystemSettings().adminGoogleOnly === 'true',
+        adminGoogleOnly: (await getSystemSettings()).adminGoogleOnly === 'true',
         totpEnabled: Boolean(existing.totp_enabled === 1 && existing.totp_secret),
         accessPinRequired: isAdminAccessPinRequired(),
       });
@@ -652,27 +652,27 @@ authRouter.post('/otp/verify', authRateLimit, (req, res) => {
 
     let effectiveRole: 'user' | 'admin' = existing.role;
     if (parsed.data.channel === 'email' && isOwnerAdminEmail(normalizedTarget) && existing.role !== 'admin') {
-      db.prepare("UPDATE users SET role = 'admin', updated_at = ? WHERE id = ?").run(
+      await db.prepare("UPDATE users SET role = 'admin', updated_at = ? WHERE id = ?").run(
         new Date().toISOString(),
         existing.id
       );
       effectiveRole = 'admin';
     }
-    const session = createSession(existing.id, { role: effectiveRole });
-    const user = loadUserProfile(existing.id);
+    const session = await createSession(existing.id, { role: effectiveRole });
+    const user = await loadUserProfile(existing.id);
     setSessionCookie(req, res, session.token, session.maxAgeSec);
     res.json({ token: session.token, expiresAt: session.expiresAt, user });
     return;
   }
 
-  const settings = getSystemSettings();
+  const settings = await getSystemSettings();
   const isOwnerAdmin = parsed.data.channel === 'email' && isOwnerAdminEmail(normalizedTarget);
   if (settings.allowRegistration === 'false' && !isOwnerAdmin) {
     res.status(403).json({ error: 'New account registration is currently disabled by the administrator.' });
     return;
   }
 
-  const targetPlan = db
+  const targetPlan = await db
     .prepare(
       isOwnerAdmin
         ? "SELECT id, monthly_credits FROM subscription_plans WHERE slug = 'pro' OR id = 'plan-pro' LIMIT 1"
@@ -697,10 +697,10 @@ authRouter.post('/otp/verify', authRateLimit, (req, res) => {
     (parsed.data.channel === 'email' ? normalizedTarget.split('@')[0] : 'SostaAI User');
   const randomPassword = crypto.randomBytes(32).toString('hex');
 
-  const defaultModelId = getRuntimeConfig().defaultNewUserModelId || 'mdl-or-gpt6-luna';
+  const defaultModelId = (await getRuntimeConfig()).defaultNewUserModelId || 'mdl-or-gpt6-luna';
 
-  const tx = db.transaction(() => {
-    db.prepare(`
+  const result = await db.transaction(async () => {
+    await db.prepare(`
       INSERT INTO users (
         id, email, phone, name, password_hash, role, status, credits_balance, plan_id,
         billing_cycle, cycle_renews_at, default_model_id, has_password, created_at, updated_at
@@ -720,24 +720,23 @@ authRouter.post('/otp/verify', authRateLimit, (req, res) => {
       nowIso
     );
 
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO subscriptions (
         id, user_id, plan_id, billing_cycle, status, gateway, external_sub_id,
         current_period_start, current_period_end, created_at, updated_at
       ) VALUES (?, ?, ?, 'monthly', 'active', 'manual', NULL, ?, ?, ?, ?)
     `).run('sub-' + crypto.randomUUID(), userId, planId, nowIso, nextRenewal, nowIso, nowIso);
 
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO credit_transactions (id, user_id, amount, balance_after, type, description, idempotency_key, created_at)
       VALUES (?, ?, ?, ?, 'cycle_reset', 'Welcome monthly credit grant', ?, ?)
     `).run('ctx-' + crypto.randomUUID(), userId, defaultCredits, defaultCredits, `welcome:${userId}`, nowIso);
   });
-  tx();
 
-  const session = createSession(userId, { role: isOwnerAdmin ? 'admin' : 'user' });
-  const user = loadUserProfile(userId);
+  const session = await createSession(userId, { role: isOwnerAdmin ? 'admin' : 'user' });
+  const user = await loadUserProfile(userId);
   setSessionCookie(req, res, session.token, session.maxAgeSec);
-  removeDeletedUserEmail(emailValue);
+  await removeDeletedUserEmail(emailValue);
   scheduleBackgroundAdminCloudSync(400);
   res.status(201).json({ token: session.token, expiresAt: session.expiresAt, user });
 });
@@ -751,7 +750,7 @@ const identifySchema = z
     message: 'Please provide an email address or phone number.',
   });
 
-authRouter.post('/identify', authRateLimit, (req, res) => {
+authRouter.post('/identify', authRateLimit, async (req, res) => {
   const parsed = identifySchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid identifier.' });
@@ -760,7 +759,7 @@ authRouter.post('/identify', authRateLimit, (req, res) => {
 
   if (parsed.data.email) {
     const normalizedEmail = parsed.data.email.trim().toLowerCase();
-    const row = db.prepare('SELECT id FROM users WHERE email = ?').get(normalizedEmail);
+    const row = await db.prepare('SELECT id FROM users WHERE email = ?').get(normalizedEmail);
     res.json({ exists: Boolean(row), method: 'email' });
     return;
   }
@@ -770,7 +769,7 @@ authRouter.post('/identify', authRateLimit, (req, res) => {
     res.status(400).json({ error: phoneCheck.error });
     return;
   }
-  const row = db.prepare('SELECT id FROM users WHERE phone = ?').get(phoneCheck.normalized);
+  const row = await db.prepare('SELECT id FROM users WHERE phone = ?').get(phoneCheck.normalized);
   res.json({ exists: Boolean(row), method: 'phone', normalizedPhone: phoneCheck.normalized });
 });
 
@@ -782,9 +781,9 @@ const claimAdminSchema = z.object({
   accessPin: z.string().max(128).optional(),
 });
 
-authRouter.post('/claim-admin', adminAuthRateLimit, (req, res) => {
+authRouter.post('/claim-admin', adminAuthRateLimit, async (req, res) => {
   const clientIp = getClientIp(req);
-  const lock = checkAdminLockout(clientIp);
+  const lock = await checkAdminLockout(clientIp);
   if (lock.locked) {
     res.setHeader('Retry-After', String(lock.retryAfterSec));
     res.status(429).json({
@@ -809,7 +808,7 @@ authRouter.post('/claim-admin', adminAuthRateLimit, (req, res) => {
   }
 
   if (isAdminAccessPinRequired() && !verifyAdminAccessPin(accessPin)) {
-    recordAdminLoginFailure(clientIp, normalizedEmail);
+    await recordAdminLoginFailure(clientIp, normalizedEmail);
     logAdminSecurityEvent({
       eventType: 'admin_claim_pin_failed',
       email: normalizedEmail,
@@ -824,17 +823,17 @@ authRouter.post('/claim-admin', adminAuthRateLimit, (req, res) => {
   const configuredPasscode = process.env.ADMIN_BOOTSTRAP_PASSCODE?.trim();
   if (configuredPasscode) {
     if (!bootstrapPasscode || bootstrapPasscode !== configuredPasscode) {
-      recordAdminLoginFailure(clientIp, normalizedEmail);
+      await recordAdminLoginFailure(clientIp, normalizedEmail);
       res.status(403).json({ error: 'Invalid server admin bootstrap passcode.' });
       return;
     }
   }
 
-  const claimTx = db.transaction(() => {
+  const result = await db.transaction(async () => {
     const adminCount = (
-      db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'admin'").get() as { c: number }
+      await db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'admin'").get() as { c: number }
     ).c;
-    const ownerAdminRow = db
+    const ownerAdminRow = await db
       .prepare("SELECT id FROM users WHERE LOWER(email) = LOWER(?) AND role = 'admin' LIMIT 1")
       .get(normalizedEmail);
     const isOwnerClaim = isOwnerAdminEmail(normalizedEmail) && !ownerAdminRow;
@@ -856,12 +855,12 @@ authRouter.post('/claim-admin', adminAuthRateLimit, (req, res) => {
       };
     }
 
-    const existing = db.prepare('SELECT id, role FROM users WHERE email = ?').get(normalizedEmail) as
+    const existing = await db.prepare('SELECT id, role FROM users WHERE email = ?').get(normalizedEmail) as
       | { id: string; role: string }
       | undefined;
     if (existing) {
       if (isOwnerClaim) {
-        db.prepare("UPDATE users SET name = ?, password_hash = ?, has_password = 1, role = 'admin', updated_at = ? WHERE id = ?").run(
+        await db.prepare("UPDATE users SET name = ?, password_hash = ?, has_password = 1, role = 'admin', updated_at = ? WHERE id = ?").run(
           name.trim(),
           hashPassword(password),
           new Date().toISOString(),
@@ -872,7 +871,7 @@ authRouter.post('/claim-admin', adminAuthRateLimit, (req, res) => {
       return { error: 'An account with this email already exists.', status: 409 as const };
     }
 
-    const proPlan = db
+    const proPlan = await db
       .prepare("SELECT id, monthly_credits FROM subscription_plans WHERE slug = 'pro' OR id = 'plan-pro' LIMIT 1")
       .get() as { id: string; monthly_credits: number } | undefined;
     const planId = proPlan?.id ?? 'plan-free';
@@ -882,21 +881,21 @@ authRouter.post('/claim-admin', adminAuthRateLimit, (req, res) => {
     const nowIso = new Date().toISOString();
     const nextRenewal = getNextCycleDate('monthly');
 
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO users (
         id, email, name, password_hash, role, status, credits_balance, plan_id,
         billing_cycle, cycle_renews_at, default_model_id, created_at, updated_at
       ) VALUES (?, ?, ?, ?, 'admin', 'active', ?, ?, 'monthly', ?, 'mdl-or-gpt6-luna', ?, ?)
     `).run(userId, normalizedEmail, name.trim(), hashPassword(password), initialCredits, planId, nextRenewal, nowIso, nowIso);
 
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO subscriptions (
         id, user_id, plan_id, billing_cycle, status, gateway, external_sub_id,
         current_period_start, current_period_end, created_at, updated_at
       ) VALUES (?, ?, ?, 'monthly', 'active', 'manual', NULL, ?, ?, ?, ?)
     `).run('sub-' + crypto.randomUUID(), userId, planId, nowIso, nextRenewal, nowIso, nowIso);
 
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO credit_transactions (id, user_id, amount, balance_after, type, description, idempotency_key, created_at)
       VALUES (?, ?, ?, ?, 'plan_upgrade', ?, ?, ?)
     `).run(
@@ -912,9 +911,8 @@ authRouter.post('/claim-admin', adminAuthRateLimit, (req, res) => {
     return { userId, status: 201 as const };
   });
 
-  const result = claimTx();
   if ('error' in result) {
-    recordAdminLoginFailure(clientIp, normalizedEmail);
+    await recordAdminLoginFailure(clientIp, normalizedEmail);
     logAdminSecurityEvent({
       eventType: 'admin_claim_failed',
       email: normalizedEmail,
@@ -934,14 +932,14 @@ authRouter.post('/claim-admin', adminAuthRateLimit, (req, res) => {
     success: true,
     details: 'Owner administrator account initialized (4h session)',
   });
-  const session = createSession(result.userId, { role: 'admin', revokeExisting: true });
-  const user = loadUserProfile(result.userId);
+  const session = await createSession(result.userId, { role: 'admin', revokeExisting: true });
+  const user = await loadUserProfile(result.userId);
   setSessionCookie(req, res, session.token, session.maxAgeSec);
   res.status(201).json({ token: session.token, expiresAt: session.expiresAt, user });
 });
 
-authRouter.post('/register', authRateLimit, (req, res) => {
-  const settings = getSystemSettings();
+authRouter.post('/register', authRateLimit, async (req, res) => {
+  const settings = await getSystemSettings();
   if (settings.allowRegistration === 'false') {
     res.status(403).json({ error: 'New account registration is currently disabled by the administrator.' });
     return;
@@ -958,19 +956,19 @@ authRouter.post('/register', authRateLimit, (req, res) => {
   }
 
   const normalizedEmail = email.trim().toLowerCase();
-  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(normalizedEmail);
+  const existing = await db.prepare('SELECT id FROM users WHERE email = ?').get(normalizedEmail);
   if (existing) {
     res.status(409).json({ error: 'An account with this email already exists.' });
     return;
   }
 
-  const freePlan = db
+  const freePlan = await db
     .prepare("SELECT id, monthly_credits FROM subscription_plans WHERE slug = 'free' LIMIT 1")
     .get() as { id: string; monthly_credits: number } | undefined;
   const planId = freePlan?.id ?? 'plan-free';
   const clientIp = getClientIp(req);
   const deviceId = extractDeviceFingerprint(req);
-  const eligibility = checkFreeCreditEligibility({
+  const eligibility = await checkFreeCreditEligibility({
     email: normalizedEmail,
     deviceId,
     ip: clientIp,
@@ -983,10 +981,10 @@ authRouter.post('/register', authRateLimit, (req, res) => {
   const nowIso = new Date().toISOString();
   const nextRenewal = getNextCycleDate('monthly');
 
-  const defaultModelId = getRuntimeConfig().defaultNewUserModelId || 'mdl-or-gpt6-luna';
+  const defaultModelId = (await getRuntimeConfig()).defaultNewUserModelId || 'mdl-or-gpt6-luna';
 
-  const tx = db.transaction(() => {
-    db.prepare(`
+  const result = await db.transaction(async () => {
+    await db.prepare(`
       INSERT INTO users (
         id, email, name, password_hash, role, status, credits_balance, plan_id,
         billing_cycle, cycle_renews_at, default_model_id,
@@ -1011,7 +1009,7 @@ authRouter.post('/register', authRateLimit, (req, res) => {
       nowIso
     );
 
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO subscriptions (
         id, user_id, plan_id, billing_cycle, status, gateway, external_sub_id,
         current_period_start, current_period_end, created_at, updated_at
@@ -1019,18 +1017,17 @@ authRouter.post('/register', authRateLimit, (req, res) => {
     `).run('sub-' + crypto.randomUUID(), userId, planId, nowIso, nextRenewal, nowIso, nowIso);
 
     if (defaultCredits > 0) {
-      db.prepare(`
+      await db.prepare(`
         INSERT INTO credit_transactions (id, user_id, amount, balance_after, type, description, idempotency_key, created_at)
         VALUES (?, ?, ?, ?, 'cycle_reset', 'Welcome monthly credit grant', ?, ?)
       `).run('ctx-' + crypto.randomUUID(), userId, defaultCredits, defaultCredits, `welcome:${userId}`, nowIso);
     }
   });
-  tx();
 
-  const session = createSession(userId);
-  const user = loadUserProfile(userId);
+  const session = await createSession(userId);
+  const user = await loadUserProfile(userId);
   setSessionCookie(req, res, session.token);
-  removeDeletedUserEmail(normalizedEmail);
+  await removeDeletedUserEmail(normalizedEmail);
   scheduleBackgroundAdminCloudSync(400);
   res.status(201).json({ token: session.token, expiresAt: session.expiresAt, user });
 });
@@ -1040,7 +1037,7 @@ const loginSchema = z.object({
   password: z.string().min(1),
 });
 
-authRouter.post('/login', authRateLimit, (req, res) => {
+authRouter.post('/login', authRateLimit, async (req, res) => {
   const parsed = loginSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Please provide a valid email and password.' });
@@ -1049,7 +1046,7 @@ authRouter.post('/login', authRateLimit, (req, res) => {
 
   const normalizedEmail = parsed.data.email.trim().toLowerCase();
   const clientIp = getClientIp(req);
-  const row = db
+  const row = await db
     .prepare('SELECT id, email, password_hash, status, role, totp_enabled, totp_secret FROM users WHERE email = ?')
     .get(normalizedEmail) as
     | {
@@ -1064,7 +1061,7 @@ authRouter.post('/login', authRateLimit, (req, res) => {
     | undefined;
 
   if (row?.role === 'admin') {
-    const lock = checkAdminLockout(clientIp, normalizedEmail);
+    const lock = await checkAdminLockout(clientIp, normalizedEmail);
     if (lock.locked) {
       res.setHeader('Retry-After', String(lock.retryAfterSec));
       res.status(429).json({
@@ -1076,7 +1073,7 @@ authRouter.post('/login', authRateLimit, (req, res) => {
 
   if (!row || !verifyPassword(parsed.data.password, row.password_hash)) {
     if (row?.role === 'admin') {
-      recordAdminLoginFailure(clientIp, normalizedEmail);
+      await recordAdminLoginFailure(clientIp, normalizedEmail);
       logAdminSecurityEvent({
         eventType: 'admin_login_failed',
         email: normalizedEmail,
@@ -1099,7 +1096,7 @@ authRouter.post('/login', authRateLimit, (req, res) => {
       isAdmin: true,
       method: 'password',
       viaAdminPortal: false,
-      adminGoogleOnly: getSystemSettings().adminGoogleOnly === 'true',
+      adminGoogleOnly: (await getSystemSettings()).adminGoogleOnly === 'true',
       totpEnabled: Boolean(row.totp_enabled === 1 && row.totp_secret),
       accessPinRequired: isAdminAccessPinRequired(),
     });
@@ -1117,8 +1114,8 @@ authRouter.post('/login', authRateLimit, (req, res) => {
     clearAdminLoginFailures(clientIp, normalizedEmail);
   }
 
-  const session = createSession(row.id, { role: row.role });
-  const user = loadUserProfile(row.id);
+  const session = await createSession(row.id, { role: row.role });
+  const user = await loadUserProfile(row.id);
   setSessionCookie(req, res, session.token, session.maxAgeSec);
   res.json({ token: session.token, expiresAt: session.expiresAt, user });
 });
@@ -1130,7 +1127,7 @@ const adminLoginSchema = z.object({
   accessPin: z.string().max(128).optional(),
 });
 
-authRouter.post('/admin-login', adminAuthRateLimit, (req, res) => {
+authRouter.post('/admin-login', adminAuthRateLimit, async (req, res) => {
   const clientIp = getClientIp(req);
 
   const parsed = adminLoginSchema.safeParse(req.body);
@@ -1140,7 +1137,7 @@ authRouter.post('/admin-login', adminAuthRateLimit, (req, res) => {
   }
 
   const normalizedEmail = parsed.data.email.trim().toLowerCase();
-  const lock = checkAdminLockout(clientIp, normalizedEmail);
+  const lock = await checkAdminLockout(clientIp, normalizedEmail);
   if (lock.locked) {
     res.setHeader('Retry-After', String(lock.retryAfterSec));
     res.status(429).json({
@@ -1149,7 +1146,7 @@ authRouter.post('/admin-login', adminAuthRateLimit, (req, res) => {
     return;
   }
 
-  if (getSystemSettings().adminGoogleOnly === 'true') {
+  if ((await getSystemSettings()).adminGoogleOnly === 'true') {
     logAdminSecurityEvent({
       eventType: 'admin_password_blocked',
       email: normalizedEmail,
@@ -1164,7 +1161,7 @@ authRouter.post('/admin-login', adminAuthRateLimit, (req, res) => {
   }
 
   if (isAdminAccessPinRequired() && !verifyAdminAccessPin(parsed.data.accessPin)) {
-    const fail = recordAdminLoginFailure(clientIp, normalizedEmail);
+    const fail = await recordAdminLoginFailure(clientIp, normalizedEmail);
     logAdminSecurityEvent({
       eventType: 'admin_login_failed',
       email: normalizedEmail,
@@ -1176,7 +1173,7 @@ authRouter.post('/admin-login', adminAuthRateLimit, (req, res) => {
     return;
   }
 
-  const row = db
+  const row = await db
     .prepare('SELECT id, password_hash, role, status, totp_secret, totp_enabled FROM users WHERE email = ?')
     .get(normalizedEmail) as
     | {
@@ -1191,7 +1188,7 @@ authRouter.post('/admin-login', adminAuthRateLimit, (req, res) => {
 
   // Return identical generic 401 for missing user, wrong password, or non-admin role to block enumeration
   if (!row || row.role !== 'admin' || !verifyPassword(parsed.data.password, row.password_hash)) {
-    const fail = recordAdminLoginFailure(clientIp, normalizedEmail);
+    const fail = await recordAdminLoginFailure(clientIp, normalizedEmail);
     logAdminSecurityEvent({
       eventType: 'admin_login_failed',
       email: normalizedEmail,
@@ -1223,7 +1220,7 @@ authRouter.post('/admin-login', adminAuthRateLimit, (req, res) => {
       return;
     }
     if (!verifyTotpCode(row.totp_secret, parsed.data.totpCode)) {
-      const fail = recordAdminLoginFailure(clientIp, normalizedEmail);
+      const fail = await recordAdminLoginFailure(clientIp, normalizedEmail);
       logAdminSecurityEvent({
         eventType: 'admin_2fa_failed',
         email: normalizedEmail,
@@ -1248,8 +1245,8 @@ authRouter.post('/admin-login', adminAuthRateLimit, (req, res) => {
     success: true,
     details: row.totp_enabled === 1 ? 'Verified password + 2FA login (4h session)' : 'Verified password login (4h session)',
   });
-  const session = createSession(row.id, { role: 'admin', revokeExisting: true });
-  const user = loadUserProfile(row.id);
+  const session = await createSession(row.id, { role: 'admin', revokeExisting: true });
+  const user = await loadUserProfile(row.id);
   setSessionCookie(req, res, session.token, session.maxAgeSec);
   res.json({ token: session.token, expiresAt: session.expiresAt, user });
 });
@@ -1260,8 +1257,8 @@ const phoneRegisterSchema = z.object({
   password: z.string().min(8).max(128),
 });
 
-authRouter.post('/phone-register', authRateLimit, (req, res) => {
-  const settings = getSystemSettings();
+authRouter.post('/phone-register', authRateLimit, async (req, res) => {
+  const settings = await getSystemSettings();
   if (settings.allowRegistration === 'false') {
     res.status(403).json({ error: 'New account registration is currently disabled by the administrator.' });
     return;
@@ -1279,13 +1276,13 @@ authRouter.post('/phone-register', authRateLimit, (req, res) => {
     return;
   }
 
-  const existing = db.prepare('SELECT id FROM users WHERE phone = ?').get(phoneCheck.normalized);
+  const existing = await db.prepare('SELECT id FROM users WHERE phone = ?').get(phoneCheck.normalized);
   if (existing) {
     res.status(409).json({ error: 'An account with this phone number already exists.' });
     return;
   }
 
-  const freePlan = db
+  const freePlan = await db
     .prepare("SELECT id, monthly_credits FROM subscription_plans WHERE slug = 'free' LIMIT 1")
     .get() as { id: string; monthly_credits: number } | undefined;
   const planId = freePlan?.id ?? 'plan-free';
@@ -1295,10 +1292,10 @@ authRouter.post('/phone-register', authRateLimit, (req, res) => {
   const nowIso = new Date().toISOString();
   const nextRenewal = getNextCycleDate('monthly');
   const syntheticEmail = `phone_${phoneCheck.normalized.replace(/\D/g, '')}@phone.sostaai.local`;
-  const defaultModelId = getRuntimeConfig().defaultNewUserModelId || 'mdl-or-gpt6-luna';
+  const defaultModelId = (await getRuntimeConfig()).defaultNewUserModelId || 'mdl-or-gpt6-luna';
 
-  const tx = db.transaction(() => {
-    db.prepare(`
+  const result = await db.transaction(async () => {
+    await db.prepare(`
       INSERT INTO users (
         id, email, phone, name, password_hash, role, status, credits_balance, plan_id,
         billing_cycle, cycle_renews_at, default_model_id, created_at, updated_at
@@ -1317,24 +1314,23 @@ authRouter.post('/phone-register', authRateLimit, (req, res) => {
       nowIso
     );
 
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO subscriptions (
         id, user_id, plan_id, billing_cycle, status, gateway, external_sub_id,
         current_period_start, current_period_end, created_at, updated_at
       ) VALUES (?, ?, ?, 'monthly', 'active', 'manual', NULL, ?, ?, ?, ?)
     `).run('sub-' + crypto.randomUUID(), userId, planId, nowIso, nextRenewal, nowIso, nowIso);
 
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO credit_transactions (id, user_id, amount, balance_after, type, description, idempotency_key, created_at)
       VALUES (?, ?, ?, ?, 'cycle_reset', 'Welcome monthly credit grant', ?, ?)
     `).run('ctx-' + crypto.randomUUID(), userId, defaultCredits, defaultCredits, `welcome:${userId}`, nowIso);
   });
-  tx();
 
-  const session = createSession(userId);
-  const user = loadUserProfile(userId);
+  const session = await createSession(userId);
+  const user = await loadUserProfile(userId);
   setSessionCookie(req, res, session.token);
-  removeDeletedUserEmail(syntheticEmail);
+  await removeDeletedUserEmail(syntheticEmail);
   scheduleBackgroundAdminCloudSync(400);
   res.status(201).json({ token: session.token, expiresAt: session.expiresAt, user });
 });
@@ -1344,7 +1340,7 @@ const phoneLoginSchema = z.object({
   password: z.string().min(1),
 });
 
-authRouter.post('/phone-login', authRateLimit, (req, res) => {
+authRouter.post('/phone-login', authRateLimit, async (req, res) => {
   const parsed = phoneLoginSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Please provide a valid phone number and password.' });
@@ -1358,7 +1354,7 @@ authRouter.post('/phone-login', authRateLimit, (req, res) => {
   }
 
   const clientIp = getClientIp(req);
-  const row = db
+  const row = await db
     .prepare('SELECT id, email, password_hash, status, role, totp_enabled, totp_secret FROM users WHERE phone = ?')
     .get(phoneCheck.normalized) as
     | {
@@ -1373,7 +1369,7 @@ authRouter.post('/phone-login', authRateLimit, (req, res) => {
     | undefined;
 
   if (row?.role === 'admin') {
-    const lock = checkAdminLockout(clientIp, row.email);
+    const lock = await checkAdminLockout(clientIp, row.email);
     if (lock.locked) {
       res.setHeader('Retry-After', String(lock.retryAfterSec));
       res.status(429).json({
@@ -1385,7 +1381,7 @@ authRouter.post('/phone-login', authRateLimit, (req, res) => {
 
   if (!row || !verifyPassword(parsed.data.password, row.password_hash)) {
     if (row?.role === 'admin') {
-      recordAdminLoginFailure(clientIp, row.email);
+      await recordAdminLoginFailure(clientIp, row.email);
     }
     res.status(401).json({ error: 'Invalid phone number or password.' });
     return;
@@ -1401,7 +1397,7 @@ authRouter.post('/phone-login', authRateLimit, (req, res) => {
       isAdmin: true,
       method: 'password',
       viaAdminPortal: false,
-      adminGoogleOnly: getSystemSettings().adminGoogleOnly === 'true',
+      adminGoogleOnly: (await getSystemSettings()).adminGoogleOnly === 'true',
       totpEnabled: Boolean(row.totp_enabled === 1 && row.totp_secret),
       accessPinRequired: isAdminAccessPinRequired(),
     });
@@ -1419,32 +1415,32 @@ authRouter.post('/phone-login', authRateLimit, (req, res) => {
     clearAdminLoginFailures(clientIp, row.email);
   }
 
-  const session = createSession(row.id, { role: row.role });
-  const user = loadUserProfile(row.id);
+  const session = await createSession(row.id, { role: row.role });
+  const user = await loadUserProfile(row.id);
   setSessionCookie(req, res, session.token, session.maxAgeSec);
   res.json({ token: session.token, expiresAt: session.expiresAt, user });
 });
 
-authRouter.post('/logout', (req, res) => {
+authRouter.post('/logout', async (req, res) => {
   const token = extractBearerToken(req);
   if (token) {
     const tokenHash = hashSessionToken(token);
     clearAdminFirebaseTokenBySessionHash(tokenHash);
     markTokenRevoked(token);
-    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+    await db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
   }
   clearSessionCookie(req, res);
   res.json({ ok: true });
 });
 
-authRouter.get('/me', (req, res) => {
+authRouter.get('/me', async (req, res) => {
   const token = extractBearerToken(req);
   if (!token) {
     res.json({ user: null, authenticated: false });
     return;
   }
 
-  const lookup = authenticateSessionToken(token);
+  const lookup = await authenticateSessionToken(token);
   if (!lookup.row) {
     if (lookup.expired || lookup.revoked) {
       clearSessionCookie(req, res);
@@ -1459,16 +1455,16 @@ authRouter.get('/me', (req, res) => {
     return;
   }
 
-  const user = loadUserProfile(lookup.row.id);
+  const user = await loadUserProfile(lookup.row.id);
   res.json({ user, authenticated: true });
 });
 
-authRouter.post('/session/refresh', sessionRefreshRateLimit, requireAuth, (req, res) => {
+authRouter.post('/session/refresh', sessionRefreshRateLimit, requireAuth, async (req, res) => {
   const authUser = req.authUser!;
   const nowIso = new Date().toISOString();
-  db.prepare('DELETE FROM sessions WHERE user_id = ? AND expires_at <= ?').run(authUser.id, nowIso);
-  const session = createSession(authUser.id, { role: authUser.role, revokeExisting: false });
-  const user = loadUserProfile(authUser.id);
+  await db.prepare('DELETE FROM sessions WHERE user_id = ? AND expires_at <= ?').run(authUser.id, nowIso);
+  const session = await createSession(authUser.id, { role: authUser.role, revokeExisting: false });
+  const user = await loadUserProfile(authUser.id);
   setSessionCookie(req, res, session.token, session.maxAgeSec);
   res.json({ token: session.token, expiresAt: session.expiresAt, user });
 });
@@ -1478,7 +1474,7 @@ const updateProfileSchema = z.object({
   defaultModelId: z.string().min(1).max(100).optional(),
 });
 
-authRouter.patch('/profile', requireAuth, (req, res) => {
+authRouter.patch('/profile', requireAuth, async (req, res) => {
   const parsed = updateProfileSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid profile update.' });
@@ -1486,25 +1482,25 @@ authRouter.patch('/profile', requireAuth, (req, res) => {
   }
   const nowIso = new Date().toISOString();
   if (parsed.data.name) {
-    db.prepare('UPDATE users SET name = ?, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE users SET name = ?, updated_at = ? WHERE id = ?').run(
       parsed.data.name.trim(),
       nowIso,
       req.authUser!.id
     );
   }
   if (parsed.data.defaultModelId) {
-    const modelExists = db
+    const modelExists = await db
       .prepare('SELECT id FROM ai_models WHERE id = ? AND is_active = 1')
       .get(parsed.data.defaultModelId);
     if (modelExists) {
-      db.prepare('UPDATE users SET default_model_id = ?, updated_at = ? WHERE id = ?').run(
+      await db.prepare('UPDATE users SET default_model_id = ?, updated_at = ? WHERE id = ?').run(
         parsed.data.defaultModelId,
         nowIso,
         req.authUser!.id
       );
     }
   }
-  res.json({ user: loadUserProfile(req.authUser!.id) });
+  res.json({ user: await loadUserProfile(req.authUser!.id) });
 });
 
 const changePasswordSchema = z.object({
@@ -1512,14 +1508,14 @@ const changePasswordSchema = z.object({
   newPassword: z.string().min(8).max(128),
 });
 
-authRouter.post('/change-password', requireAuth, (req, res) => {
+authRouter.post('/change-password', requireAuth, async (req, res) => {
   const parsed = changePasswordSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'New password must be at least 8 characters.' });
     return;
   }
 
-  const row = db
+  const row = await db
     .prepare('SELECT password_hash, has_password FROM users WHERE id = ?')
     .get(req.authUser!.id) as { password_hash: string; has_password: number } | undefined;
 
@@ -1535,19 +1531,19 @@ authRouter.post('/change-password', requireAuth, (req, res) => {
     }
   }
 
-  db.prepare('UPDATE users SET password_hash = ?, has_password = 1, updated_at = ? WHERE id = ?').run(
+  await db.prepare('UPDATE users SET password_hash = ?, has_password = 1, updated_at = ? WHERE id = ?').run(
     hashPassword(parsed.data.newPassword),
     new Date().toISOString(),
     req.authUser!.id
   );
-  res.json({ ok: true, user: loadUserProfile(req.authUser!.id) });
+  res.json({ ok: true, user: await loadUserProfile(req.authUser!.id) });
 });
 
 const setAdminPasswordSchema = z.object({
   newPassword: z.string().min(12).max(128),
 });
 
-authRouter.post('/set-admin-password', requireAuth, (req, res) => {
+authRouter.post('/set-admin-password', requireAuth, async (req, res) => {
   if (req.authUser!.role !== 'admin') {
     res.status(403).json({ error: 'Administrator privileges are required.' });
     return;
@@ -1564,13 +1560,13 @@ authRouter.post('/set-admin-password', requireAuth, (req, res) => {
     res.status(400).json({ error: pwCheck.error });
     return;
   }
-  db.prepare('UPDATE users SET password_hash = ?, has_password = 1, updated_at = ? WHERE id = ?').run(
+  await db.prepare('UPDATE users SET password_hash = ?, has_password = 1, updated_at = ? WHERE id = ?').run(
     hashPassword(parsed.data.newPassword),
     new Date().toISOString(),
     req.authUser!.id
   );
   // Revoke all other active sessions for this administrator
-  const revoked = revokeUserSessions(req.authUser!.id, req.sessionTokenHash);
+  const revoked = await revokeUserSessions(req.authUser!.id, req.sessionTokenHash);
   logAdminSecurityEvent({
     eventType: 'admin_password_updated',
     email: req.authUser!.email,
@@ -1604,7 +1600,7 @@ authRouter.post('/password-reset/request', authRateLimit, async (req, res) => {
       return;
     }
     normalizedTarget = email;
-    userRow = db
+    userRow = await db
       .prepare('SELECT id, role, status, totp_enabled FROM users WHERE email = ?')
       .get(email) as { id: string; role: 'user' | 'admin'; status: string; totp_enabled: number } | undefined;
   } else {
@@ -1614,7 +1610,7 @@ authRouter.post('/password-reset/request', authRateLimit, async (req, res) => {
       return;
     }
     normalizedTarget = phoneCheck.normalized;
-    userRow = db
+    userRow = await db
       .prepare('SELECT id, role, status, totp_enabled FROM users WHERE phone = ?')
       .get(phoneCheck.normalized) as { id: string; role: 'user' | 'admin'; status: string; totp_enabled: number } | undefined;
   }
@@ -1634,7 +1630,7 @@ authRouter.post('/password-reset/request', authRateLimit, async (req, res) => {
     return;
   }
 
-  const settings = getSystemSettings();
+  const settings = await getSystemSettings();
   if (userRow.role === 'admin' && settings.adminGoogleOnly === 'true') {
     res.status(403).json({
       error: 'Administrator password reset is disabled while Google-only admin sign-in is enabled.',
@@ -1672,7 +1668,7 @@ const passwordResetConfirmSchema = z.object({
   newPassword: z.string().min(8).max(128),
 });
 
-authRouter.post('/password-reset/confirm', authRateLimit, (req, res) => {
+authRouter.post('/password-reset/confirm', authRateLimit, async (req, res) => {
   const parsed = passwordResetConfirmSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
@@ -1686,7 +1682,7 @@ authRouter.post('/password-reset/confirm', authRateLimit, (req, res) => {
 
   if (parsed.data.channel === 'email') {
     normalizedTarget = parsed.data.target.trim().toLowerCase();
-    userRow = db
+    userRow = await db
       .prepare('SELECT id, role, status, totp_enabled FROM users WHERE email = ?')
       .get(normalizedTarget) as
       | { id: string; role: 'user' | 'admin'; status: string; totp_enabled: number }
@@ -1698,7 +1694,7 @@ authRouter.post('/password-reset/confirm', authRateLimit, (req, res) => {
       return;
     }
     normalizedTarget = phoneCheck.normalized;
-    userRow = db
+    userRow = await db
       .prepare('SELECT id, role, status, totp_enabled FROM users WHERE phone = ?')
       .get(normalizedTarget) as
       | { id: string; role: 'user' | 'admin'; status: string; totp_enabled: number }
@@ -1711,7 +1707,7 @@ authRouter.post('/password-reset/confirm', authRateLimit, (req, res) => {
   }
 
   if (userRow.role === 'admin') {
-    const settings = getSystemSettings();
+    const settings = await getSystemSettings();
     if (settings.adminGoogleOnly === 'true') {
       res.status(403).json({
         error: 'Administrator password reset is disabled while Google-only admin sign-in is enabled.',
@@ -1725,7 +1721,7 @@ authRouter.post('/password-reset/confirm', authRateLimit, (req, res) => {
     }
   }
 
-  const verification = verifyOtpChallenge({
+  const verification = await verifyOtpChallenge({
     challengeId: parsed.data.challengeId,
     channel: parsed.data.channel,
     target: normalizedTarget,
@@ -1738,12 +1734,12 @@ authRouter.post('/password-reset/confirm', authRateLimit, (req, res) => {
     return;
   }
 
-  db.prepare('UPDATE users SET password_hash = ?, has_password = 1, updated_at = ? WHERE id = ?').run(
+  await db.prepare('UPDATE users SET password_hash = ?, has_password = 1, updated_at = ? WHERE id = ?').run(
     hashPassword(parsed.data.newPassword),
     new Date().toISOString(),
     userRow.id
   );
-  revokeUserSessions(userRow.id);
+  await revokeUserSessions(userRow.id);
 
   // Never auto-issue an admin session via password reset; enforce Admin Portal (PIN/2FA) sign-in.
   if (userRow.role === 'admin') {
@@ -1756,25 +1752,25 @@ authRouter.post('/password-reset/confirm', authRateLimit, (req, res) => {
     return;
   }
 
-  const session = createSession(userRow.id, { role: userRow.role });
-  const user = loadUserProfile(userRow.id);
+  const session = await createSession(userRow.id, { role: userRow.role });
+  const user = await loadUserProfile(userRow.id);
   setSessionCookie(req, res, session.token, session.maxAgeSec);
   res.json({ token: session.token, expiresAt: session.expiresAt, user });
 });
 
 /* ===================== ACCOUNT DATA EXPORT & DELETION ===================== */
-authRouter.get('/account/export', requireAuth, (req, res) => {
+authRouter.get('/account/export', requireAuth, async (req, res) => {
   const userId = req.authUser!.id;
-  const profile = loadUserProfile(userId);
-  const projects = db
+  const profile = await loadUserProfile(userId);
+  const projects = await db
     .prepare('SELECT id, name, created_at, updated_at FROM projects WHERE user_id = ? ORDER BY updated_at DESC')
     .all(userId);
-  const conversations = db
+  const conversations = await db
     .prepare(
       'SELECT id, title, mode, model_id, is_saved, is_pinned, project_id, created_at, updated_at FROM conversations WHERE user_id = ? ORDER BY updated_at DESC'
     )
     .all(userId) as Array<{ id: string }>;
-  const messages = db
+  const messages = await db
     .prepare(
       `SELECT m.id, m.conversation_id, m.role, m.content, m.model_id, m.input_tokens, m.output_tokens, m.credits_charged, m.created_at
        FROM messages m
@@ -1783,7 +1779,7 @@ authRouter.get('/account/export', requireAuth, (req, res) => {
        ORDER BY m.created_at ASC`
     )
     .all(userId);
-  const creditTransactions = db
+  const creditTransactions = await db
     .prepare(
       'SELECT id, amount, balance_after, type, description, created_at FROM credit_transactions WHERE user_id = ? ORDER BY created_at DESC LIMIT 500'
     )
@@ -1803,7 +1799,7 @@ const deleteAccountSchema = z.object({
   confirmation: z.literal('DELETE'),
 });
 
-authRouter.delete('/account', requireAuth, (req, res) => {
+authRouter.delete('/account', requireAuth, async (req, res) => {
   const parsed = deleteAccountSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Type DELETE to confirm permanent account deletion.' });
@@ -1820,7 +1816,7 @@ authRouter.delete('/account', requireAuth, (req, res) => {
 
   if (user.role === 'admin') {
     const adminCount = (
-      db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'admin'").get() as { c: number }
+      await db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'admin'").get() as { c: number }
     ).c;
     if (adminCount <= 1) {
       res.status(403).json({
@@ -1830,11 +1826,11 @@ authRouter.delete('/account', requireAuth, (req, res) => {
     }
   }
 
-  revokeUserSessions(user.id);
-  db.transaction(() => {
-    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
-    db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
-  })();
+  await revokeUserSessions(user.id);
+  await db.transaction(async (tx) => {
+    await tx.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+    await tx.prepare('DELETE FROM users WHERE id = ?').run(user.id);
+  });
 
   clearSessionCookie(req, res);
   res.json({ ok: true });

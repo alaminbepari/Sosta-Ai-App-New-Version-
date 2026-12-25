@@ -1,7 +1,7 @@
-import Database from 'better-sqlite3';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pgDb } from './pgDb';
 import type {
   CreditPackRecord,
   ManualAccountType,
@@ -60,23 +60,17 @@ import {
   type DecryptedMcpServer,
 } from './mcpClient';
 
-const dbPath = path.resolve(process.cwd(), process.env.DATABASE_PATH || './data/zelora.db');
-fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+export const db = pgDb;
 
-export const db = new Database(dbPath);
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
-db.pragma('busy_timeout = 5000');
-
-export function initDatabase(): void {
-  db.exec(`
+export async function initDatabase(): Promise<void> {
+  await db.exec(`
     CREATE TABLE IF NOT EXISTS subscription_plans (
       id TEXT PRIMARY KEY,
       slug TEXT UNIQUE NOT NULL,
       name TEXT NOT NULL,
       target_audience TEXT NOT NULL DEFAULT '',
-      monthly_price_usd REAL NOT NULL DEFAULT 0,
-      yearly_price_usd REAL NOT NULL DEFAULT 0,
+      monthly_price_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+      yearly_price_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
       monthly_credits INTEGER NOT NULL DEFAULT 100,
       allowed_model_ids_json TEXT NOT NULL DEFAULT '[]',
       max_input_tokens INTEGER NOT NULL DEFAULT 16000,
@@ -148,9 +142,9 @@ export function initDatabase(): void {
       description TEXT NOT NULL DEFAULT '',
       capabilities_json TEXT NOT NULL DEFAULT '["chat"]',
       credit_cost_base INTEGER NOT NULL DEFAULT 1,
-      credit_cost_per_1k_tokens REAL NOT NULL DEFAULT 1,
-      provider_input_cost_per_1m REAL NOT NULL DEFAULT 0.25,
-      provider_output_cost_per_1m REAL NOT NULL DEFAULT 0.75,
+      credit_cost_per_1k_tokens DOUBLE PRECISION NOT NULL DEFAULT 1,
+      provider_input_cost_per_1m DOUBLE PRECISION NOT NULL DEFAULT 0.25,
+      provider_output_cost_per_1m DOUBLE PRECISION NOT NULL DEFAULT 0.75,
       max_input_tokens INTEGER NOT NULL DEFAULT 128000,
       max_output_tokens INTEGER NOT NULL DEFAULT 8192,
       min_plan_tier INTEGER NOT NULL DEFAULT 0,
@@ -237,7 +231,7 @@ export function initDatabase(): void {
       input_tokens INTEGER NOT NULL DEFAULT 0,
       output_tokens INTEGER NOT NULL DEFAULT 0,
       credits_used INTEGER NOT NULL DEFAULT 0,
-      estimated_cost_usd REAL NOT NULL DEFAULT 0,
+      estimated_cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
       latency_ms INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL CHECK(status IN ('success', 'error', 'aborted')) DEFAULT 'success',
       error_message TEXT,
@@ -255,7 +249,7 @@ export function initDatabase(): void {
       input_tokens INTEGER NOT NULL DEFAULT 0,
       output_tokens INTEGER NOT NULL DEFAULT 0,
       credits_used INTEGER NOT NULL DEFAULT 0,
-      estimated_cost_usd REAL NOT NULL DEFAULT 0,
+      estimated_cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
       latency_ms_sum INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (day, model_id, provider_slug, mode)
     );
@@ -277,7 +271,7 @@ export function initDatabase(): void {
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       plan_id TEXT NOT NULL REFERENCES subscription_plans(id),
       billing_cycle TEXT NOT NULL CHECK(billing_cycle IN ('monthly', 'yearly')) DEFAULT 'monthly',
-      amount_usd REAL NOT NULL,
+      amount_usd DOUBLE PRECISION NOT NULL,
       currency TEXT NOT NULL DEFAULT 'USD',
       gateway TEXT NOT NULL CHECK(gateway IN ('stripe', 'sslcommerz', 'bkash', 'manual')),
       gateway_session_id TEXT,
@@ -516,69 +510,7 @@ export function initDatabase(): void {
     CREATE INDEX IF NOT EXISTS idx_shared_conversations_conv ON shared_conversations(conversation_id, created_at DESC);
   `);
 
-  // Safe migrations for pre-existing databases
-  const convCols = db.prepare('PRAGMA table_info(conversations)').all() as Array<{ name: string }>;
-  const colNames = new Set(convCols.map((c) => c.name));
-  if (!colNames.has('is_pinned')) {
-    db.exec('ALTER TABLE conversations ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0;');
-  }
-  if (!colNames.has('project_id')) {
-    db.exec('ALTER TABLE conversations ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE SET NULL;');
-  }
-
-  const chunkCols = db.prepare('PRAGMA table_info(project_knowledge_chunks)').all() as Array<{ name: string }>;
-  if (!chunkCols.some((c) => c.name === 'embedding_json')) {
-    db.exec("ALTER TABLE project_knowledge_chunks ADD COLUMN embedding_json TEXT NOT NULL DEFAULT '[]';");
-  }
-
-  const msgBranchCols = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>;
-  if (!msgBranchCols.some((c) => c.name === 'branch_group_id')) {
-    db.exec('ALTER TABLE messages ADD COLUMN branch_group_id TEXT;');
-  }
-
-  const planCols = db.prepare('PRAGMA table_info(subscription_plans)').all() as Array<{ name: string }>;
-  const planColNames = new Set(planCols.map((c) => c.name));
-  if (!planColNames.has('quota_limits_json')) {
-    db.exec("ALTER TABLE subscription_plans ADD COLUMN quota_limits_json TEXT NOT NULL DEFAULT '{}';");
-  }
-
-  const userCols = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
-  const userColNames = new Set(userCols.map((c) => c.name));
-  if (!userColNames.has('phone')) {
-    db.exec('ALTER TABLE users ADD COLUMN phone TEXT;');
-  }
-  if (!userColNames.has('totp_secret')) {
-    db.exec('ALTER TABLE users ADD COLUMN totp_secret TEXT;');
-  }
-  if (!userColNames.has('totp_enabled')) {
-    db.exec('ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0;');
-  }
-  if (!userColNames.has('has_password')) {
-    db.exec('ALTER TABLE users ADD COLUMN has_password INTEGER NOT NULL DEFAULT 1;');
-  }
-  if (!userColNames.has('topup_credits')) {
-    db.exec('ALTER TABLE users ADD COLUMN topup_credits INTEGER NOT NULL DEFAULT 0;');
-  }
-  if (!userColNames.has('canonical_email')) {
-    db.exec('ALTER TABLE users ADD COLUMN canonical_email TEXT;');
-  }
-  if (!userColNames.has('signup_ip')) {
-    db.exec('ALTER TABLE users ADD COLUMN signup_ip TEXT;');
-  }
-  if (!userColNames.has('device_id')) {
-    db.exec('ALTER TABLE users ADD COLUMN device_id TEXT;');
-  }
-  if (!userColNames.has('referral_code')) {
-    db.exec('ALTER TABLE users ADD COLUMN referral_code TEXT;');
-  }
-  if (!userColNames.has('referred_by_user_id')) {
-    db.exec('ALTER TABLE users ADD COLUMN referred_by_user_id TEXT;');
-  }
-  if (!userColNames.has('free_credits_granted')) {
-    db.exec('ALTER TABLE users ADD COLUMN free_credits_granted INTEGER NOT NULL DEFAULT 1;');
-  }
-
-  db.exec(`
+  await db.exec(`
     CREATE INDEX IF NOT EXISTS idx_users_canonical_email ON users(canonical_email);
     CREATE INDEX IF NOT EXISTS idx_users_device_id ON users(device_id);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_users_referral_code ON users(referral_code) WHERE referral_code IS NOT NULL;
@@ -630,92 +562,32 @@ export function initDatabase(): void {
       activity_counts_json TEXT NOT NULL DEFAULT '{}',
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS smart_brain_cache (
+      cache_key TEXT PRIMARY KEY,
+      model_id TEXT,
+      model_name TEXT,
+      mode TEXT,
+      full_text TEXT,
+      input_tokens INTEGER NOT NULL DEFAULT 0,
+      output_tokens INTEGER NOT NULL DEFAULT 0,
+      hit_count INTEGER NOT NULL DEFAULT 0,
+      cached_at BIGINT
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone) WHERE phone IS NOT NULL;
   `);
 
-  // Upgrade motion_video_jobs CHECK constraint on existing DBs to allow 'canceled'
-  const motionJobsTableSql = db
-    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'motion_video_jobs'")
-    .get() as { sql?: string } | undefined;
-  if (motionJobsTableSql?.sql && !motionJobsTableSql.sql.includes("'canceled'")) {
-    db.exec(`
-      PRAGMA foreign_keys = OFF;
-      BEGIN TRANSACTION;
-      CREATE TABLE motion_video_jobs_v2 (
-        id TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        session_id TEXT NOT NULL,
-        job_type TEXT NOT NULL DEFAULT 'motion-video',
-        prompt TEXT NOT NULL,
-        aspect_ratio TEXT NOT NULL DEFAULT '9:16',
-        story_model_id TEXT NOT NULL DEFAULT 'auto',
-        animation_model_id TEXT NOT NULL DEFAULT 'auto',
-        continuity_context TEXT,
-        status TEXT NOT NULL CHECK(status IN ('queued', 'planning', 'voicing', 'animating', 'verifying', 'completed', 'failed', 'canceled')) DEFAULT 'queued',
-        progress_pct INTEGER NOT NULL DEFAULT 5,
-        stage_message TEXT NOT NULL DEFAULT 'Queued for autonomous Duo AI...',
-        result_json TEXT,
-        error_message TEXT,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        completed_at TEXT
-      );
-      INSERT INTO motion_video_jobs_v2 SELECT * FROM motion_video_jobs;
-      DROP TABLE motion_video_jobs;
-      ALTER TABLE motion_video_jobs_v2 RENAME TO motion_video_jobs;
-      CREATE INDEX IF NOT EXISTS idx_motion_jobs_user ON motion_video_jobs(user_id, created_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_motion_jobs_status ON motion_video_jobs(status, updated_at DESC);
-      COMMIT;
-      PRAGMA foreign_keys = ON;
-    `);
-  }
-  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone) WHERE phone IS NOT NULL;');
-
-  const usageCols = db.prepare('PRAGMA table_info(usage_logs)').all() as Array<{ name: string }>;
-  const usageColNames = new Set(usageCols.map((c) => c.name));
-  if (!usageColNames.has('quota_weight')) {
-    db.exec('ALTER TABLE usage_logs ADD COLUMN quota_weight INTEGER NOT NULL DEFAULT 1;');
-  }
-  if (!usageColNames.has('is_trio')) {
-    db.exec('ALTER TABLE usage_logs ADD COLUMN is_trio INTEGER NOT NULL DEFAULT 0;');
-  }
-
-  const modelCols = db.prepare('PRAGMA table_info(ai_models)').all() as Array<{ name: string }>;
-  const modelColNames = new Set(modelCols.map((c) => c.name));
-  if (!modelColNames.has('assigned_family_id')) {
-    db.exec('ALTER TABLE ai_models ADD COLUMN assigned_family_id TEXT;');
-  }
-  if (!modelColNames.has('logo_url')) {
-    db.exec('ALTER TABLE ai_models ADD COLUMN logo_url TEXT;');
-  }
-
-  const msgCols = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>;
-  const msgColNames = new Set(msgCols.map((c) => c.name));
-  if (!msgColNames.has('agent_steps_json')) {
-    db.exec("ALTER TABLE messages ADD COLUMN agent_steps_json TEXT NOT NULL DEFAULT '[]';");
-  }
-  if (!msgColNames.has('generated_media_json')) {
-    db.exec("ALTER TABLE messages ADD COLUMN generated_media_json TEXT NOT NULL DEFAULT '[]';");
-  }
-  if (!msgColNames.has('feedback')) {
-    db.exec('ALTER TABLE messages ADD COLUMN feedback TEXT;');
-  }
-  if (!msgColNames.has('reasoning_text')) {
-    db.exec("ALTER TABLE messages ADD COLUMN reasoning_text TEXT NOT NULL DEFAULT '';");
-  }
-  if (!msgColNames.has('grounding_sources_json')) {
-    db.exec("ALTER TABLE messages ADD COLUMN grounding_sources_json TEXT NOT NULL DEFAULT '[]';");
-  }
-
-  seedInitialCatalog();
+  await seedInitialCatalog();
 }
 
-function seedInitialCatalog(): void {
+async function seedInitialCatalog(): Promise<void> {
   const now = new Date().toISOString();
 
   // 1. Seed Subscription Plans (only if empty so admin edits persist)
-  const planCount = (db.prepare('SELECT COUNT(*) as c FROM subscription_plans').get() as { c: number }).c;
+  const planCount = (await db.prepare('SELECT COUNT(*) as c FROM subscription_plans').get() as { c: number }).c;
   if (planCount === 0) {
-    const insertPlan = db.prepare(`
+    const insertPlan = await db.prepare(`
       INSERT INTO subscription_plans (
         id, slug, name, target_audience, monthly_price_usd, yearly_price_usd,
         monthly_credits, allowed_model_ids_json, max_input_tokens, max_output_tokens,
@@ -852,16 +724,16 @@ function seedInitialCatalog(): void {
       ],
     ];
 
-    const tx = db.transaction(() => {
-      for (const p of plans) insertPlan.run(...p);
+    await db.transaction(async () => {
+      for (const p of plans) await insertPlan.run(...p);
     });
-    tx();
+
   }
 
   // 2. Seed AI Providers
-  const providerCount = (db.prepare('SELECT COUNT(*) as c FROM ai_providers').get() as { c: number }).c;
+  const providerCount = ((await db.prepare('SELECT COUNT(*) as c FROM ai_providers').get()) as { c: number }).c;
   if (providerCount === 0) {
-    const insertProvider = db.prepare(`
+    const insertProvider = await db.prepare(`
       INSERT INTO ai_providers (
         id, slug, name, base_url, env_key_name, is_active, timeout_ms, max_retries, rate_limit_rpm, updated_at
       ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
@@ -870,10 +742,10 @@ function seedInitialCatalog(): void {
       ['prov-google', 'google', 'Google Gemini', 'https://generativelanguage.googleapis.com', 'GEMINI_API_KEY', 60000, 2, 120, now],
       ['prov-openai', 'openai', 'OpenAI', 'https://api.openai.com/v1', 'OPENAI_API_KEY', 60000, 2, 90, now],
     ];
-    const tx = db.transaction(() => {
-      for (const p of providers) insertProvider.run(...p);
+    await db.transaction(async () => {
+      for (const p of providers) await insertProvider.run(...p);
     });
-    tx();
+
   }
 
   // Only seed Groq provider & starter models when GROQ_API_KEY is configured in server env
@@ -885,9 +757,9 @@ function seedInitialCatalog(): void {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run('prov-groq', 'groq', 'Groq (Ultra-Fast)', 'https://api.groq.com/openai/v1', 'GROQ_API_KEY', groqActive, 45000, 2, 120, now);
 
-    const groqModelCount = (db.prepare("SELECT COUNT(*) as c FROM ai_models WHERE provider_id = 'prov-groq'").get() as { c: number }).c;
+    const groqModelCount = (await db.prepare("SELECT COUNT(*) as c FROM ai_models WHERE provider_id = 'prov-groq'").get() as { c: number }).c;
     if (groqModelCount === 0) {
-      const insertGroqModel = db.prepare(`
+      const insertGroqModel = await db.prepare(`
         INSERT OR IGNORE INTO ai_models (
           id, provider_id, model_key, display_name, description, capabilities_json,
           credit_cost_base, credit_cost_per_1k_tokens, provider_input_cost_per_1m,
@@ -921,17 +793,17 @@ function seedInitialCatalog(): void {
           1, 0.2, 0.11, 0.34, 131072, 8192, 0, groqActive, now, now,
         ],
       ];
-      const txGroq = db.transaction(() => {
-        for (const gm of groqModels) insertGroqModel.run(...gm);
+      await db.transaction(async () => {
+        for (const gm of groqModels) await insertGroqModel.run(...gm);
       });
-      txGroq();
+
     }
   }
 
   // 3. Seed AI Models
-  const modelCount = (db.prepare('SELECT COUNT(*) as c FROM ai_models').get() as { c: number }).c;
+  const modelCount = ((await db.prepare('SELECT COUNT(*) as c FROM ai_models').get()) as { c: number }).c;
   if (modelCount === 0) {
-    const insertModel = db.prepare(`
+    const insertModel = await db.prepare(`
       INSERT INTO ai_models (
         id, provider_id, model_key, display_name, description, capabilities_json,
         credit_cost_base, credit_cost_per_1k_tokens, provider_input_cost_per_1m,
@@ -1028,10 +900,10 @@ function seedInitialCatalog(): void {
       ],
     ];
 
-    const tx = db.transaction(() => {
-      for (const m of models) insertModel.run(...m);
+    await db.transaction(async () => {
+      for (const m of models) await insertModel.run(...m);
     });
-    tx();
+
   }
 
   // Ensure full Google Gemini model lineup exists on both fresh and pre-existing databases
@@ -1039,7 +911,7 @@ function seedInitialCatalog(): void {
     db.prepare("SELECT value FROM system_settings WHERE key = 'removeNonOpenRouterProvidersSyncV8'").get()
   );
   if (!isOpenRouterOnly) {
-    const upsertGeminiModel = db.prepare(`
+    const upsertGeminiModel = await db.prepare(`
     INSERT OR IGNORE INTO ai_models (
       id, provider_id, model_key, display_name, description, capabilities_json,
       credit_cost_base, credit_cost_per_1k_tokens, provider_input_cost_per_1m,
@@ -1048,7 +920,7 @@ function seedInitialCatalog(): void {
     ) VALUES (?, 'prov-google', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
   `);
 
-  upsertGeminiModel.run(
+  await upsertGeminiModel.run(
     'mdl-gemini-neon',
     'gemini-4-neon',
     'Gemini 4 Neon',
@@ -1065,7 +937,7 @@ function seedInitialCatalog(): void {
     now
   );
 
-  upsertGeminiModel.run(
+  await upsertGeminiModel.run(
     'mdl-gemini-carbon',
     'gemini-4-carbon',
     'Gemini 4 Carbon',
@@ -1082,7 +954,7 @@ function seedInitialCatalog(): void {
     now
   );
 
-  upsertGeminiModel.run(
+  await upsertGeminiModel.run(
     'mdl-gemini-nano-banana-21',
     'gemini-nano-banana-2.1',
     'Nano Banana 2.1 (1K–4K)',
@@ -1099,7 +971,7 @@ function seedInitialCatalog(): void {
     now
   );
 
-  upsertGeminiModel.run(
+  await upsertGeminiModel.run(
     'mdl-gemini-pro-image',
     'gemini-3-pro-image',
     'Gemini 3 Pro Image',
@@ -1116,7 +988,7 @@ function seedInitialCatalog(): void {
     now
   );
 
-  upsertGeminiModel.run(
+  await upsertGeminiModel.run(
     'mdl-gemini-video',
     'gemini-omni-1.2-flash',
     'Gemini Omni Video',
@@ -1141,7 +1013,7 @@ function seedInitialCatalog(): void {
     ) VALUES ('prov-openrouter', 'openrouter', 'OpenRouter', 'https://openrouter.ai/api/v1', 'OPENROUTER_API_KEY', 1, 90000, 2, 120, ?)
   `).run(now);
 
-  const upsertOpenRouterModel = db.prepare(`
+  const upsertOpenRouterModel = await db.prepare(`
     INSERT OR IGNORE INTO ai_models (
       id, provider_id, model_key, display_name, description, capabilities_json,
       credit_cost_base, credit_cost_per_1k_tokens, provider_input_cost_per_1m,
@@ -1601,31 +1473,31 @@ function seedInitialCatalog(): void {
   ];
 
   for (const m of openRouterModels) {
-    upsertOpenRouterModel.run(...m, now, now);
+    await upsertOpenRouterModel.run(...m, now, now);
   }
 
   // Strip provider name suffixes from existing model display names so only clean model names appear
   db.prepare(
     "UPDATE ai_models SET display_name = TRIM(REPLACE(display_name, '(OpenRouter)', '')) WHERE display_name LIKE '%(OpenRouter)%'"
   ).run();
-  db.prepare(
+  await db.prepare(
     "UPDATE ai_models SET display_name = 'Auto Router' WHERE id = 'mdl-or-auto' AND display_name = 'OpenRouter Auto Router'"
   ).run();
 
-  db.prepare(
+  await db.prepare(
     "UPDATE ai_models SET display_name = 'Gemini Flash Image (Nano Banana Lite)', description = 'Fast general-purpose Gemini image generation and editing across standard aspect ratios.' WHERE id = 'mdl-gemini-image'"
   ).run();
 
   // One-time migration for the Multi-Provider Header Switcher (Free Model, ChatGPT, Gemini, Claude).
   // Runs once so any subsequent Admin Panel toggles remain preserved across restarts.
-  const lineupMigrated = db
+  const lineupMigrated = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'providerSwitcherLineupV1'")
     .get() as { value: string } | undefined;
 
   if (!lineupMigrated) {
-    db.prepare("UPDATE ai_providers SET is_active = 1 WHERE slug IN ('openrouter', 'google')").run();
-    db.prepare("UPDATE ai_providers SET is_active = 0 WHERE slug NOT IN ('openrouter', 'google')").run();
-    db.prepare('UPDATE ai_models SET is_active = 0').run();
+    await db.prepare("UPDATE ai_providers SET is_active = 1 WHERE slug IN ('openrouter', 'google')").run();
+    await db.prepare("UPDATE ai_providers SET is_active = 0 WHERE slug NOT IN ('openrouter', 'google')").run();
+    await db.prepare('UPDATE ai_models SET is_active = 0').run();
 
     const freeOpenRouterIds = [
       'mdl-or-free-router',
@@ -1636,7 +1508,7 @@ function seedInitialCatalog(): void {
       'mdl-or-nemotron-lightning',
     ];
     for (const id of freeOpenRouterIds) {
-      db.prepare(
+      await db.prepare(
         'UPDATE ai_models SET min_plan_tier = 0, credit_cost_base = 0, credit_cost_per_1k_tokens = 0, is_active = 1 WHERE id = ?'
       ).run(id);
     }
@@ -1657,7 +1529,7 @@ function seedInitialCatalog(): void {
       ['mdl-or-claude-opus', 2],
     ];
     for (const [id, tier] of familyModelTiers) {
-      db.prepare('UPDATE ai_models SET min_plan_tier = ?, is_active = 1 WHERE id = ?').run(tier, id);
+      await db.prepare('UPDATE ai_models SET min_plan_tier = ?, is_active = 1 WHERE id = ?').run(tier, id);
     }
 
     const freeAllowedModels = JSON.stringify([
@@ -1674,7 +1546,7 @@ function seedInitialCatalog(): void {
       'mdl-gemini-flash-lite',
       'mdl-or-claude-haiku',
     ]);
-    db.prepare(
+    await db.prepare(
       "UPDATE subscription_plans SET allowed_model_ids_json = ?, features_json = ? WHERE id = 'plan-free'"
     ).run(
       freeAllowedModels,
@@ -1684,7 +1556,7 @@ function seedInitialCatalog(): void {
         'Fast entry models across ChatGPT & Gemini',
       ])
     );
-    db.prepare(
+    await db.prepare(
       "UPDATE subscription_plans SET allowed_model_ids_json = ?, features_json = ? WHERE id = 'plan-starter'"
     ).run(
       starterAllowedModels,
@@ -1695,19 +1567,19 @@ function seedInitialCatalog(): void {
       ])
     );
 
-    db.prepare(
+    await db.prepare(
       'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
     ).run('providerSwitcherLineupV1', 'true', now);
   }
 
   // One-time migration to 1M-scale credits, latest ChatGPT/Claude/Gemini models, and lower package pricing
-  const pricing1MMigrated = db
+  const pricing1MMigrated = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'pricing1MSegmentV1'")
     .get() as { value: string } | undefined;
 
   if (!pricing1MMigrated) {
-    db.prepare("UPDATE ai_providers SET is_active = 1 WHERE slug IN ('openrouter', 'google')").run();
-    db.prepare("UPDATE ai_providers SET is_active = 0 WHERE slug NOT IN ('openrouter', 'google')").run();
+    await db.prepare("UPDATE ai_providers SET is_active = 1 WHERE slug IN ('openrouter', 'google')").run();
+    await db.prepare("UPDATE ai_providers SET is_active = 0 WHERE slug NOT IN ('openrouter', 'google')").run();
 
     const freeOpenRouterIds = [
       'mdl-or-free-router',
@@ -1718,13 +1590,13 @@ function seedInitialCatalog(): void {
       'mdl-or-nemotron-lightning',
     ];
     for (const id of freeOpenRouterIds) {
-      db.prepare(
+      await db.prepare(
         'UPDATE ai_models SET min_plan_tier = 0, credit_cost_base = 0, credit_cost_per_1k_tokens = 0, is_active = 1, updated_at = ? WHERE id = ?'
       ).run(now, id);
     }
 
     // Retire superseded GPT-5.6 placeholders in favor of the active GPT-6 lineup
-    db.prepare(
+    await db.prepare(
       "UPDATE ai_models SET is_active = 0, updated_at = ? WHERE id IN ('mdl-or-gpt5-sol', 'mdl-or-gpt5-luna')"
     ).run(now);
 
@@ -1749,7 +1621,7 @@ function seedInitialCatalog(): void {
       ['mdl-gemini-video', 250000, 0, 2],
     ];
     for (const [id, baseCost, per1kCost, tier] of modelCalibration) {
-      db.prepare(
+      await db.prepare(
         'UPDATE ai_models SET credit_cost_base = ?, credit_cost_per_1k_tokens = ?, min_plan_tier = ?, is_active = 1, updated_at = ? WHERE id = ?'
       ).run(baseCost, per1kCost, tier, now, id);
     }
@@ -1774,14 +1646,14 @@ function seedInitialCatalog(): void {
       'mdl-or-nano-banana-21',
     ]);
 
-    const updatePlanStmt = db.prepare(`
+    const updatePlanStmt = await db.prepare(`
       UPDATE subscription_plans
       SET monthly_price_usd = ?, yearly_price_usd = ?, monthly_credits = ?,
           daily_request_limit = ?, allowed_model_ids_json = ?, features_json = ?, updated_at = ?
       WHERE id = ?
     `);
 
-    updatePlanStmt.run(
+    await updatePlanStmt.run(
       0,
       0,
       250000,
@@ -1796,7 +1668,7 @@ function seedInitialCatalog(): void {
       now,
       'plan-free'
     );
-    updatePlanStmt.run(
+    await updatePlanStmt.run(
       9,
       86,
       2000000,
@@ -1811,7 +1683,7 @@ function seedInitialCatalog(): void {
       now,
       'plan-starter'
     );
-    updatePlanStmt.run(
+    await updatePlanStmt.run(
       29,
       278,
       10000000,
@@ -1826,7 +1698,7 @@ function seedInitialCatalog(): void {
       now,
       'plan-pro'
     );
-    updatePlanStmt.run(
+    await updatePlanStmt.run(
       79,
       758,
       30000000,
@@ -1846,25 +1718,25 @@ function seedInitialCatalog(): void {
       'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
     ).run('defaultFreeCredits', '250000', now);
 
-    db.prepare(
+    await db.prepare(
       "UPDATE users SET credits_balance = 250000, updated_at = ? WHERE plan_id = 'plan-free' AND credits_balance <= 250"
     ).run(now);
 
-    db.prepare(
+    await db.prepare(
       'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
     ).run('pricing1MSegmentV1', 'true', now);
   }
 
   // One-time migration to OpenRouter-only gateway (disable Google Gemini & other direct providers)
-  const openrouterOnlyMigrated = db
+  const openrouterOnlyMigrated = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'openrouterOnlyProvidersV1'")
     .get() as { value: string } | undefined;
 
   if (!openrouterOnlyMigrated) {
-    db.prepare(
+    await db.prepare(
       "UPDATE ai_providers SET is_active = CASE WHEN slug = 'openrouter' THEN 1 ELSE 0 END, updated_at = ?"
     ).run(now);
-    db.prepare(
+    await db.prepare(
       'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
     ).run('openrouterOnlyProvidersV1', 'true', now);
   }
@@ -1874,57 +1746,57 @@ function seedInitialCatalog(): void {
   const hasDirectGeminiKey = Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
   const hasDirectOpenAiKey = Boolean(resolveProviderApiKey('OPENAI_API_KEY'));
   const hasDirectAnthropicKey = Boolean(resolveProviderApiKey('ANTHROPIC_API_KEY'));
-  db.prepare(`
+  await db.prepare(`
     INSERT OR IGNORE INTO ai_providers (
       id, slug, name, base_url, env_key_name, is_active, timeout_ms, max_retries, rate_limit_rpm, updated_at
     ) VALUES ('prov-freemodel', 'freemodel', 'FreeModel (freemodel.in)', 'https://freemodel.in/v1', 'FREEMODEL_API_KEY', 1, 90000, 2, 120, ?)
   `).run(now);
-  db.prepare(`
+  await db.prepare(`
     INSERT OR IGNORE INTO ai_providers (
       id, slug, name, base_url, env_key_name, is_active, timeout_ms, max_retries, rate_limit_rpm, updated_at
     ) VALUES ('prov-google', 'google', 'Google Gemini', 'https://generativelanguage.googleapis.com', 'GEMINI_API_KEY', ?, 60000, 2, 120, ?)
   `).run(hasDirectGeminiKey ? 1 : 0, now);
-  db.prepare(`
+  await db.prepare(`
     INSERT OR IGNORE INTO ai_providers (
       id, slug, name, base_url, env_key_name, is_active, timeout_ms, max_retries, rate_limit_rpm, updated_at
     ) VALUES ('prov-openai', 'openai', 'OpenAI', 'https://api.openai.com/v1', 'OPENAI_API_KEY', ?, 60000, 2, 90, ?)
   `).run(hasDirectOpenAiKey ? 1 : 0, now);
-  db.prepare(`
+  await db.prepare(`
     INSERT OR IGNORE INTO ai_providers (
       id, slug, name, base_url, env_key_name, is_active, timeout_ms, max_retries, rate_limit_rpm, updated_at
     ) VALUES ('prov-anthropic', 'anthropic', 'Anthropic (Claude)', 'https://api.anthropic.com/v1', 'ANTHROPIC_API_KEY', ?, 90000, 2, 60, ?)
   `).run(hasDirectAnthropicKey ? 1 : 0, now);
-  const legacyProviderCleanupDone = db
+  const legacyProviderCleanupDone = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'legacyProviderCleanupV1'")
     .get() as { value: string } | undefined;
   if (!legacyProviderCleanupDone) {
-    db.prepare(
+    await db.prepare(
       "DELETE FROM ai_providers WHERE slug NOT IN ('openrouter', 'freemodel', 'google', 'openai', 'anthropic')"
     ).run();
-    db.prepare(
+    await db.prepare(
       'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
     ).run('legacyProviderCleanupV1', 'true', now);
   }
-  const directProvidersSeededV2 = db
+  const directProvidersSeededV2 = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'directMultiProviderReadyV1'")
     .get() as { value: string } | undefined;
   if (!directProvidersSeededV2) {
     if (hasDirectGeminiKey) {
-      db.prepare("UPDATE ai_providers SET is_active = 1, updated_at = ? WHERE slug = 'google'").run(now);
+      await db.prepare("UPDATE ai_providers SET is_active = 1, updated_at = ? WHERE slug = 'google'").run(now);
     }
     if (hasDirectOpenAiKey) {
-      db.prepare("UPDATE ai_providers SET is_active = 1, updated_at = ? WHERE slug = 'openai'").run(now);
+      await db.prepare("UPDATE ai_providers SET is_active = 1, updated_at = ? WHERE slug = 'openai'").run(now);
     }
     if (hasDirectAnthropicKey) {
-      db.prepare("UPDATE ai_providers SET is_active = 1, updated_at = ? WHERE slug = 'anthropic'").run(now);
+      await db.prepare("UPDATE ai_providers SET is_active = 1, updated_at = ? WHERE slug = 'anthropic'").run(now);
     }
-    db.prepare(
+    await db.prepare(
       'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
     ).run('directMultiProviderReadyV1', 'true', now);
   }
 
   // Ensure direct Anthropic (Claude) & OpenAI reasoning models exist in catalog so direct env keys work immediately
-  const upsertDirectModel = db.prepare(`
+  const upsertDirectModel = await db.prepare(`
     INSERT OR IGNORE INTO ai_models (
       id, provider_id, model_key, display_name, description, capabilities_json,
       credit_cost_base, credit_cost_per_1k_tokens, provider_input_cost_per_1m,
@@ -2002,19 +1874,19 @@ function seedInitialCatalog(): void {
       now,
     ],
   ];
-  const seedDirectModelsTx = db.transaction(() => {
-    for (const m of directProviderModels) upsertDirectModel.run(...m);
+  await db.transaction(async () => {
+    for (const m of directProviderModels) await upsertDirectModel.run(...m);
   });
-  seedDirectModelsTx();
+
   }
 
   // One-time migration: Route all chat families (ChatGPT, Gemini, Claude, Grok) cleanly via OpenRouter and remove Free Model suite
-  const fourFamiliesMigrated = db
+  const fourFamiliesMigrated = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'openrouterFourFamiliesV1'")
     .get() as { value: string } | undefined;
 
   if (!fourFamiliesMigrated) {
-    db.prepare(
+    await db.prepare(
       "UPDATE ai_providers SET is_active = CASE WHEN slug = 'openrouter' THEN 1 ELSE 0 END, updated_at = ?"
     ).run(now);
 
@@ -2040,9 +1912,9 @@ function seedInitialCatalog(): void {
       'mdl-openai-4o',
       'mdl-openai-4o-mini',
     ];
-    const deleteModelStmt = db.prepare('DELETE FROM ai_models WHERE id = ?');
+    const deleteModelStmt = await db.prepare('DELETE FROM ai_models WHERE id = ?');
     for (const id of removedModelIds) {
-      deleteModelStmt.run(id);
+      await deleteModelStmt.run(id);
     }
 
     // Ensure all 19 latest OpenRouter chat models across ChatGPT, Gemini, Claude & Grok are active & calibrated
@@ -2078,7 +1950,7 @@ function seedInitialCatalog(): void {
     }
 
     // Enable all 4 provider families (ChatGPT, Gemini, Claude, Grok)
-    db.prepare(
+    await db.prepare(
       'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
     ).run(
       'providerFamilyVisibility',
@@ -2109,7 +1981,7 @@ function seedInitialCatalog(): void {
       'mdl-or-nano-banana-21',
     ]);
 
-    db.prepare(
+    await db.prepare(
       "UPDATE subscription_plans SET allowed_model_ids_json = ?, features_json = ?, updated_at = ? WHERE id = 'plan-free'"
     ).run(
       freeAllowed,
@@ -2121,7 +1993,7 @@ function seedInitialCatalog(): void {
       ]),
       now
     );
-    db.prepare(
+    await db.prepare(
       "UPDATE subscription_plans SET allowed_model_ids_json = ?, features_json = ?, updated_at = ? WHERE id = 'plan-starter'"
     ).run(
       starterAllowed,
@@ -2133,7 +2005,7 @@ function seedInitialCatalog(): void {
       ]),
       now
     );
-    db.prepare(
+    await db.prepare(
       "UPDATE subscription_plans SET features_json = ?, updated_at = ? WHERE id = 'plan-pro'"
     ).run(
       JSON.stringify([
@@ -2144,7 +2016,7 @@ function seedInitialCatalog(): void {
       ]),
       now
     );
-    db.prepare(
+    await db.prepare(
       "UPDATE subscription_plans SET features_json = ?, updated_at = ? WHERE id = 'plan-business'"
     ).run(
       JSON.stringify([
@@ -2156,17 +2028,17 @@ function seedInitialCatalog(): void {
       now
     );
 
-    db.prepare(
+    await db.prepare(
       'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
     ).run('defaultNewUserModelId', 'mdl-or-gpt6-luna', now);
 
-    db.prepare(
+    await db.prepare(
       'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
     ).run('openrouterFourFamiliesV1', 'true', now);
   }
 
   // One-time migration: Separate Image Models (GPT Image + Gemini Nano Banana) and Video Models (Gemini Omni) cleanly via OpenRouter
-  const separateImageVideoMigrated = db
+  const separateImageVideoMigrated = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'openrouterSeparateImageVideoV1'")
     .get() as { value: string } | undefined;
 
@@ -2179,9 +2051,9 @@ function seedInitialCatalog(): void {
       'mdl-gemini-pro-image',
       'mdl-gemini-video',
     ];
-    const delMediaStmt = db.prepare('DELETE FROM ai_models WHERE id = ?');
+    const delMediaStmt = await db.prepare('DELETE FROM ai_models WHERE id = ?');
     for (const id of legacyMediaIds) {
-      delMediaStmt.run(id);
+      await delMediaStmt.run(id);
     }
 
     // Activate & calibrate all 6 OpenRouter Image Models + 2 OpenRouter Video Models
@@ -2231,39 +2103,39 @@ function seedInitialCatalog(): void {
       'mdl-or-gpt5-image',
       'mdl-or-gemini-omni-11-video',
     ]);
-    db.prepare(
+    await db.prepare(
       "UPDATE subscription_plans SET allowed_model_ids_json = ?, updated_at = ? WHERE id = 'plan-free'"
     ).run(freeAllowedV2, now);
-    db.prepare(
+    await db.prepare(
       "UPDATE subscription_plans SET allowed_model_ids_json = ?, updated_at = ? WHERE id = 'plan-starter'"
     ).run(starterAllowedV2, now);
 
-    db.prepare(
+    await db.prepare(
       'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
     ).run('openrouterSeparateImageVideoV1', 'true', now);
   }
 
   // One-time migration: Direct OpenRouter USD pass-through credit pools ($1.00 = 10,000 credits) + 60% profit margin
-  const passthroughMigrated = db
+  const passthroughMigrated = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'openrouterPassthroughPricingV1'")
     .get() as { value: string } | undefined;
 
   if (!passthroughMigrated) {
     // Sync exact live OpenRouter USD input/output pricing per 1M tokens
-    db.prepare(
+    await db.prepare(
       "UPDATE ai_models SET provider_input_cost_per_1m = 0.825, provider_output_cost_per_1m = 4.125, updated_at = ? WHERE id = 'mdl-or-gemini-38-flash'"
     ).run(now);
 
     // Default 60% gross profit margin (2.5x retail multiplier over OpenRouter USD cost; user pays $1 -> 10,000 credits)
-    db.prepare(
+    await db.prepare(
       'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO NOTHING'
     ).run('openrouterProfitMarginPercent', String(DEFAULT_OPENROUTER_PROFIT_MARGIN_PERCENT), now);
 
     // Align subscription plan monthly credits 1-to-1 with USD ($1.00 = 10,000 retail credits)
-    const updatePlanCredits = db.prepare(
+    const updatePlanCredits = await db.prepare(
       'UPDATE subscription_plans SET monthly_credits = ?, features_json = ?, updated_at = ? WHERE id = ?'
     );
-    updatePlanCredits.run(
+    await updatePlanCredits.run(
       2500,
       JSON.stringify([
         '2,500 monthly credits (OpenRouter direct metering)',
@@ -2274,7 +2146,7 @@ function seedInitialCatalog(): void {
       now,
       'plan-free'
     );
-    updatePlanCredits.run(
+    await updatePlanCredits.run(
       90000,
       JSON.stringify([
         '90,000 monthly credits ($9 direct OpenRouter balance)',
@@ -2285,7 +2157,7 @@ function seedInitialCatalog(): void {
       now,
       'plan-starter'
     );
-    updatePlanCredits.run(
+    await updatePlanCredits.run(
       290000,
       JSON.stringify([
         '290,000 monthly credits ($29 direct OpenRouter balance)',
@@ -2296,7 +2168,7 @@ function seedInitialCatalog(): void {
       now,
       'plan-pro'
     );
-    updatePlanCredits.run(
+    await updatePlanCredits.run(
       790000,
       JSON.stringify([
         '790,000 monthly credits ($79 direct OpenRouter balance)',
@@ -2312,18 +2184,18 @@ function seedInitialCatalog(): void {
       'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
     ).run('defaultFreeCredits', '2500', now);
 
-    db.prepare(
+    await db.prepare(
       "UPDATE users SET credits_balance = 2500, updated_at = ? WHERE plan_id = 'plan-free' AND credits_balance >= 200000"
     ).run(now);
 
-    db.prepare(
+    await db.prepare(
       'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
     ).run('openrouterPassthroughPricingV1', 'true', now);
   }
 
   // One-time migration: BD-friendly $0/$3/$8/$20 packages (100K/1.5M/4M/10M credits @ 500,000 cr = $1.00)
   // + strict Tier 3 Business-only lock on $12-$24/1M flagship chat & premium media models
-  const costOptPackagesMigrated = db
+  const costOptPackagesMigrated = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'openrouterCostOptPackagesV1'")
     .get() as { value: string } | undefined;
 
@@ -2365,16 +2237,15 @@ function seedInitialCatalog(): void {
       'mdl-or-gemini-omni-12-video',
     ];
 
-    const setModelTier = db.prepare(
+    const setModelTier = await db.prepare(
       'UPDATE ai_models SET min_plan_tier = ?, updated_at = ? WHERE id = ?'
     );
-    const applyTiersTx = db.transaction(() => {
-      for (const id of tier0Models) setModelTier.run(0, now, id);
-      for (const id of tier1Models) setModelTier.run(1, now, id);
-      for (const id of tier2Models) setModelTier.run(2, now, id);
-      for (const id of tier3BusinessOnlyModels) setModelTier.run(3, now, id);
+    await db.transaction(async () => {
+      for (const id of tier0Models) await setModelTier.run(0, now, id);
+      for (const id of tier1Models) await setModelTier.run(1, now, id);
+      for (const id of tier2Models) await setModelTier.run(2, now, id);
+      for (const id of tier3BusinessOnlyModels) await setModelTier.run(3, now, id);
     });
-    applyTiersTx();
 
     const updatePlanFull = db.prepare(`
       UPDATE subscription_plans
@@ -2394,8 +2265,8 @@ function seedInitialCatalog(): void {
     const proAllowlist = JSON.stringify([...tier0Models, ...tier1Models, ...tier2Models]);
     const businessAllowlist = JSON.stringify(['*']);
 
-    const applyPlansTx = db.transaction(() => {
-      updatePlanFull.run(
+    await db.transaction(async () => {
+      await updatePlanFull.run(
         0,
         0,
         100_000,
@@ -2412,7 +2283,7 @@ function seedInitialCatalog(): void {
         'plan-free'
       );
 
-      updatePlanFull.run(
+      await updatePlanFull.run(
         3,
         29,
         1_500_000,
@@ -2429,7 +2300,7 @@ function seedInitialCatalog(): void {
         'plan-starter'
       );
 
-      updatePlanFull.run(
+      await updatePlanFull.run(
         8,
         77,
         4_000_000,
@@ -2446,7 +2317,7 @@ function seedInitialCatalog(): void {
         'plan-pro'
       );
 
-      updatePlanFull.run(
+      await updatePlanFull.run(
         20,
         192,
         10_000_000,
@@ -2468,57 +2339,57 @@ function seedInitialCatalog(): void {
       ).run('defaultFreeCredits', '100000', now);
 
       // Migrate legacy 10k/$1 balances cleanly to the new 500k/$1 scale
-      db.prepare(
+      await db.prepare(
         "UPDATE users SET credits_balance = 100000, updated_at = ? WHERE plan_id = 'plan-free' AND credits_balance > 0 AND credits_balance <= 2500"
       ).run(now);
-      db.prepare(
+      await db.prepare(
         "UPDATE users SET credits_balance = 1500000, updated_at = ? WHERE plan_id = 'plan-starter' AND credits_balance > 0 AND credits_balance <= 90000"
       ).run(now);
-      db.prepare(
+      await db.prepare(
         "UPDATE users SET credits_balance = 4000000, updated_at = ? WHERE plan_id = 'plan-pro' AND credits_balance > 0 AND credits_balance <= 290000"
       ).run(now);
-      db.prepare(
+      await db.prepare(
         "UPDATE users SET credits_balance = 10000000, updated_at = ? WHERE plan_id = 'plan-business' AND credits_balance > 0 AND credits_balance <= 790000"
       ).run(now);
 
-      db.prepare(
+      await db.prepare(
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       ).run('openrouterCostOptPackagesV1', 'true', now);
     });
-    applyPlansTx();
+
   }
 
   // One-time migration: Align image model fallback unit USD costs with live OpenRouter per-image pricing
   // so 1.5x media billing never under-reserves credits on 1K/2K/4K generations
-  const imageCostSynced = db
+  const imageCostSynced = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'imageFallbackCostSyncV1'")
     .get() as { value: string } | undefined;
 
   if (!imageCostSynced) {
-    const updateImgCost = db.prepare(
+    const updateImgCost = await db.prepare(
       'UPDATE ai_models SET provider_input_cost_per_1m = ?, provider_output_cost_per_1m = ?, updated_at = ? WHERE id = ?'
     );
-    const imgCostTx = db.transaction(() => {
-      updateImgCost.run(0.04, 0.04, now, 'mdl-or-nano-banana-2-lite'); // ~$0.039/1K
-      updateImgCost.run(0.07, 0.07, now, 'mdl-or-nano-banana-2'); // ~$0.067/1K
-      updateImgCost.run(0.04, 0.04, now, 'mdl-or-nano-banana-21'); // ~$0.039/1K
-      updateImgCost.run(0.05, 0.05, now, 'mdl-or-gpt5-image'); // ~$0.042/medium
-      updateImgCost.run(0.14, 0.14, now, 'mdl-or-nano-banana-pro'); // ~$0.134/1K (4K scaled 1.8x)
-      updateImgCost.run(0.04, 0.04, now, 'mdl-or-gpt54-image-2'); // ~$0.032/medium
+    await db.transaction(async () => {
+      await updateImgCost.run(0.04, 0.04, now, 'mdl-or-nano-banana-2-lite'); // ~$0.039/1K
+      await updateImgCost.run(0.07, 0.07, now, 'mdl-or-nano-banana-2'); // ~$0.067/1K
+      await updateImgCost.run(0.04, 0.04, now, 'mdl-or-nano-banana-21'); // ~$0.039/1K
+      await updateImgCost.run(0.05, 0.05, now, 'mdl-or-gpt5-image'); // ~$0.042/medium
+      await updateImgCost.run(0.14, 0.14, now, 'mdl-or-nano-banana-pro'); // ~$0.134/1K (4K scaled 1.8x)
+      await updateImgCost.run(0.04, 0.04, now, 'mdl-or-gpt54-image-2'); // ~$0.032/medium
       db.prepare(
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       ).run('imageFallbackCostSyncV1', 'true', now);
     });
-    imgCostTx();
+
   }
 
   // One-time migration: Budget-friendly high-value packages with progressive volume bonuses (+20% / +33% / +50%)
-  const valuePackagesV2 = db
+  const valuePackagesV2 = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'openrouterValuePackagesV2'")
     .get() as { value: string } | undefined;
 
   if (!valuePackagesV2) {
-    const updatePlanValue = db.prepare(`
+    const updatePlanValue = await db.prepare(`
       UPDATE subscription_plans
       SET target_audience = ?,
           monthly_price_usd = ?,
@@ -2532,8 +2403,8 @@ function seedInitialCatalog(): void {
       WHERE id = ?
     `);
 
-    const v2Tx = db.transaction(() => {
-      updatePlanValue.run(
+    await db.transaction(async () => {
+      await updatePlanValue.run(
         'For students & everyday AI exploration',
         0,
         0,
@@ -2551,7 +2422,7 @@ function seedInitialCatalog(): void {
         'plan-free'
       );
 
-      updatePlanValue.run(
+      await updatePlanValue.run(
         'Best budget pack for creators & daily builders',
         2.5,
         24,
@@ -2569,7 +2440,7 @@ function seedInitialCatalog(): void {
         'plan-starter'
       );
 
-      updatePlanValue.run(
+      await updatePlanValue.run(
         'Most popular for engineers & power creators',
         7.5,
         72,
@@ -2587,7 +2458,7 @@ function seedInitialCatalog(): void {
         'plan-pro'
       );
 
-      updatePlanValue.run(
+      await updatePlanValue.run(
         'Unrestricted frontier AI for teams & heavy work',
         18,
         172,
@@ -2609,25 +2480,25 @@ function seedInitialCatalog(): void {
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       ).run('defaultFreeCredits', '150000', now);
 
-      db.prepare(
+      await db.prepare(
         "UPDATE users SET credits_balance = 150000, updated_at = ? WHERE plan_id = 'plan-free' AND credits_balance = 100000"
       ).run(now);
 
-      db.prepare(
+      await db.prepare(
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       ).run('openrouterValuePackagesV2', 'true', now);
     });
-    v2Tx();
+
   }
 
   // One-time migration: 5-Package BD Pricing (Free, Student Lite ৳490, Student Pro ৳990,
   // Developer Pro ৳3,490, Business Ultra ৳9,990) + Exact 4-Brand Model Filtering (Gemini, GPT, Claude, Grok)
-  const fiveTierMigrated = db
+  const fiveTierMigrated = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'bdFiveTierFourBrandPackagesV1'")
     .get() as { value: string } | undefined;
 
   if (!fiveTierMigrated) {
-    const fiveTierTx = db.transaction(() => {
+    await db.transaction(async () => {
       // 1. Exact 27 curated 4-brand package models & their minimum tier (0..4)
       const packageModelTiers: Array<[string, number]> = [
         // Tier 0 — Free (৳0)
@@ -2665,12 +2536,12 @@ function seedInitialCatalog(): void {
       ];
 
       // Disable every model first, then enable ONLY the exact package models
-      db.prepare('UPDATE ai_models SET is_active = 0, updated_at = ?').run(now);
-      const enableModelStmt = db.prepare(
+      await db.prepare('UPDATE ai_models SET is_active = 0, updated_at = ?').run(now);
+      const enableModelStmt = await db.prepare(
         'UPDATE ai_models SET is_active = 1, min_plan_tier = ?, updated_at = ? WHERE id = ?'
       );
       for (const [modelId, tier] of packageModelTiers) {
-        enableModelStmt.run(tier, now, modelId);
+        await enableModelStmt.run(tier, now, modelId);
       }
 
       const idsUpToTier = (maxTier: number) =>
@@ -2701,7 +2572,7 @@ function seedInitialCatalog(): void {
       `);
 
       // 1. Free — ৳0/mo (Tier 0)
-      upsertPlanStmt.run(
+      await upsertPlanStmt.run(
         'plan-free',
         'free',
         'Free',
@@ -2725,7 +2596,7 @@ function seedInitialCatalog(): void {
       );
 
       // 2. Student Lite — ৳490/mo ($4.08 × 120 = ৳490, Yearly ৳4,900) (Tier 1)
-      upsertPlanStmt.run(
+      await upsertPlanStmt.run(
         'plan-starter',
         'student-lite',
         'Student Lite',
@@ -2749,7 +2620,7 @@ function seedInitialCatalog(): void {
       );
 
       // 3. Student Pro — ৳990/mo ($8.25 × 120 = ৳990, Yearly ৳9,900) (Tier 2)
-      upsertPlanStmt.run(
+      await upsertPlanStmt.run(
         'plan-pro',
         'student-pro',
         'Student Pro',
@@ -2773,7 +2644,7 @@ function seedInitialCatalog(): void {
       );
 
       // 4. Developer Pro — ৳3,490/mo ($29.08 × 120 = ৳3,490, Yearly ৳34,900) (Tier 3)
-      upsertPlanStmt.run(
+      await upsertPlanStmt.run(
         'plan-business',
         'developer-pro',
         'Developer Pro',
@@ -2797,7 +2668,7 @@ function seedInitialCatalog(): void {
       );
 
       // 5. Business Ultra — ৳9,990/mo ($83.25 × 120 = ৳9,990, Yearly ৳99,900) (Tier 4)
-      upsertPlanStmt.run(
+      await upsertPlanStmt.run(
         'plan-business-ultra',
         'business-ultra',
         'Business Ultra',
@@ -2874,24 +2745,24 @@ function seedInitialCatalog(): void {
       const upsertSetting = db.prepare(
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       );
-      upsertSetting.run('trioAgentConfigJson', JSON.stringify(trioConfig), now);
-      upsertSetting.run('defaultFreeCredits', '150000', now);
-      upsertSetting.run('manualPaymentEnabled', 'true', now);
-      upsertSetting.run('manualBkashEnabled', 'true', now);
-      upsertSetting.run('manualNagadEnabled', 'true', now);
-      upsertSetting.run('bdFiveTierFourBrandPackagesV1', 'true', now);
+      await upsertSetting.run('trioAgentConfigJson', JSON.stringify(trioConfig), now);
+      await upsertSetting.run('defaultFreeCredits', '150000', now);
+      await upsertSetting.run('manualPaymentEnabled', 'true', now);
+      await upsertSetting.run('manualBkashEnabled', 'true', now);
+      await upsertSetting.run('manualNagadEnabled', 'true', now);
+      await upsertSetting.run('bdFiveTierFourBrandPackagesV1', 'true', now);
     });
-    fiveTierTx();
+
   }
 
   // One-time migration: Replace Credit-based limits with 3-Layer Daily + Weekly Reset + Monthly Media Quotas
-  const quotaSystemMigrated = db
+  const quotaSystemMigrated = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'bdQuotaSystemNoCreditsV1'")
     .get() as { value: string } | undefined;
 
   if (!quotaSystemMigrated) {
-    const quotaTx = db.transaction(() => {
-      const updateQuotaPlan = db.prepare(`
+    await db.transaction(async () => {
+      const updateQuotaPlan = await db.prepare(`
         UPDATE subscription_plans
         SET quota_limits_json = ?, daily_request_limit = ?, features_json = ?, updated_at = ?
         WHERE id = ?
@@ -2950,7 +2821,7 @@ function seedInitialCatalog(): void {
 
       for (const item of planQuotaUpdates) {
         const limits = DEFAULT_PLAN_QUOTAS[item.id];
-        updateQuotaPlan.run(
+        await updateQuotaPlan.run(
           JSON.stringify(limits),
           getPlanTotalDailyChat(limits),
           JSON.stringify(item.features),
@@ -2963,17 +2834,17 @@ function seedInitialCatalog(): void {
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       ).run('bdQuotaSystemNoCreditsV1', 'true', now);
     });
-    quotaTx();
+
   }
 
   // One-time migration: SostaAI 5-Package BDT Catalog (Free ৳0, Starter ৳490, Pro ৳1,190,
   // Business ৳2,990, Agency ৳9,990) + all 31 live verified 4-brand OpenRouter models
-  const sostaV2Migrated = db
+  const sostaV2Migrated = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'sostaPackagesBdtV2'")
     .get() as { value: string } | undefined;
 
   if (!sostaV2Migrated) {
-    const sostaV2Tx = db.transaction(() => {
+    await db.transaction(async () => {
       const curatedModelTiers: Array<[string, number]> = [
         // Tier 0 — Free (৳0)
         ['mdl-or-gpt6-luna', 0],
@@ -3014,12 +2885,12 @@ function seedInitialCatalog(): void {
       ];
 
       // Keep every selected package model live (is_active = 1) and disable dormant extras
-      db.prepare('UPDATE ai_models SET is_active = 0, updated_at = ?').run(now);
-      const enableModelStmt = db.prepare(
+      await db.prepare('UPDATE ai_models SET is_active = 0, updated_at = ?').run(now);
+      const enableModelStmt = await db.prepare(
         'UPDATE ai_models SET is_active = 1, min_plan_tier = ?, updated_at = ? WHERE id = ?'
       );
       for (const [modelId, tier] of curatedModelTiers) {
-        enableModelStmt.run(tier, now, modelId);
+        await enableModelStmt.run(tier, now, modelId);
       }
 
       const idsUpToTier = (maxTier: number) =>
@@ -3169,7 +3040,7 @@ function seedInitialCatalog(): void {
 
       for (const p of sostaPlans) {
         const limits = DEFAULT_PLAN_QUOTAS[p.id];
-        upsertSostaPlan.run(
+        await upsertSostaPlan.run(
           p.id,
           p.slug,
           p.name,
@@ -3193,15 +3064,15 @@ function seedInitialCatalog(): void {
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       ).run('sostaPackagesBdtV2', 'true', now);
     });
-    sostaV2Tx();
+
   }
 
   // One-time migration: align Monthly Plans to $0-$20 (৳0-৳2,400) tiering
-  const packagesUsd20Migrated = db
+  const packagesUsd20Migrated = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'sostaPackagesUsd20V3'")
     .get() as { value: string } | undefined;
   if (!packagesUsd20Migrated) {
-    const updatePlanPrices = db.prepare(
+    const updatePlanPrices = await db.prepare(
       'UPDATE subscription_plans SET target_audience = ?, monthly_price_usd = ?, yearly_price_usd = ?, monthly_credits = ?, updated_at = ? WHERE id = ?'
     );
     const usd20Plans = [
@@ -3210,19 +3081,19 @@ function seedInitialCatalog(): void {
       { id: 'plan-business', audience: '৳1,440/mo ($12) · Full-stack engineers & indie SaaS builders', m: 12.0, y: 115.2, c: 5_500_000 },
       { id: 'plan-business-ultra', audience: '৳2,400/mo ($20) · Agencies, startups & commercial AI teams', m: 20.0, y: 192.0, c: 10_000_000 },
     ];
-    const txUsd20 = db.transaction(() => {
+    await db.transaction(async () => {
       for (const p of usd20Plans) {
-        updatePlanPrices.run(p.audience, p.m, p.y, p.c, now, p.id);
+        await updatePlanPrices.run(p.audience, p.m, p.y, p.c, now, p.id);
       }
       db.prepare(
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       ).run('sostaPackagesUsd20V3', 'true', now);
     });
-    txUsd20();
+
   }
 
   // Ensure users whose default_model_id pointed to a paused/removed model fall back cleanly to GPT-6 Luna
-  db.prepare(
+  await db.prepare(
     `UPDATE users SET default_model_id = 'mdl-or-gpt6-luna'
      WHERE default_model_id NOT IN (
        SELECT m.id FROM ai_models m
@@ -3230,7 +3101,7 @@ function seedInitialCatalog(): void {
        WHERE m.is_active = 1 AND p.is_active = 1
      )`
   ).run();
-  db.prepare(
+  await db.prepare(
     `UPDATE system_settings SET value = 'mdl-or-gpt6-luna', updated_at = ?
      WHERE key = 'defaultNewUserModelId'
        AND value NOT IN (
@@ -3240,19 +3111,19 @@ function seedInitialCatalog(): void {
        )`
   ).run(now);
 
-  const freemodelActiveMigrated = db
+  const freemodelActiveMigrated = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'freemodelActiveDefaultV1'")
     .get() as { value: string } | undefined;
   if (!freemodelActiveMigrated) {
-    db.prepare(
+    await db.prepare(
       'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
     ).run('freemodelActiveDefaultV1', 'true', now);
   }
 
   // 4. Seed System Settings
-  const settingCount = (db.prepare('SELECT COUNT(*) as c FROM system_settings').get() as { c: number }).c;
+  const settingCount = (await db.prepare('SELECT COUNT(*) as c FROM system_settings').get() as { c: number }).c;
   if (settingCount === 0) {
-    const insertSetting = db.prepare(
+    const insertSetting = await db.prepare(
       'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?)'
     );
     const defaults: Array<[string, string]> = [
@@ -3264,30 +3135,29 @@ function seedInitialCatalog(): void {
       ['maintenanceMode', 'false'],
       ['appColorTheme', DEFAULT_APP_COLOR_THEME],
     ];
-    const tx = db.transaction(() => {
-      for (const [k, v] of defaults) insertSetting.run(k, v, now);
+    await db.transaction(async () => {
+      for (const [k, v] of defaults) await insertSetting.run(k, v, now);
     });
-    tx();
+
   } else {
     db.prepare(
       "UPDATE system_settings SET value = 'SostaAI', updated_at = ? WHERE key = 'siteName' AND LOWER(TRIM(value)) = 'zelora ai'"
     ).run(now);
-    db.prepare(
+    await db.prepare(
       "UPDATE system_settings SET value = 'support@sostaai.com', updated_at = ? WHERE key = 'supportEmail' AND LOWER(TRIM(value)) = 'support@zelora.ai'"
     ).run(now);
   }
 
   // 5. Ensure no legacy demo/sample seed rows remain in the database (real user & workspace data only)
-  const cleanupDemoTx = db.transaction(() => {
-    db.prepare("DELETE FROM usage_logs WHERE id LIKE 'usg-seed-%' OR user_id LIKE 'usr-seed-%'").run();
-    db.prepare("DELETE FROM payments WHERE id LIKE 'pay-seed-%' OR user_id LIKE 'usr-seed-%'").run();
-    db.prepare("DELETE FROM subscriptions WHERE id LIKE 'sub-seed-%' OR user_id LIKE 'usr-seed-%'").run();
-    db.prepare("DELETE FROM users WHERE id LIKE 'usr-seed-%'").run();
+  await db.transaction(async () => {
+    await db.prepare("DELETE FROM usage_logs WHERE id LIKE 'usg-seed-%' OR user_id LIKE 'usr-seed-%'").run();
+    await db.prepare("DELETE FROM payments WHERE id LIKE 'pay-seed-%' OR user_id LIKE 'usr-seed-%'").run();
+    await db.prepare("DELETE FROM subscriptions WHERE id LIKE 'sub-seed-%' OR user_id LIKE 'usr-seed-%'").run();
+    await db.prepare("DELETE FROM users WHERE id LIKE 'usr-seed-%'").run();
   });
-  cleanupDemoTx();
 
   // 6. Idempotently seed built-in official MCP connectors
-  const insertBuiltinMcp = db.prepare(`
+  const insertBuiltinMcp = await db.prepare(`
     INSERT OR IGNORE INTO mcp_servers (
       id, scope, owner_user_id, name, description, connector_type, endpoint_url,
       auth_header_name, auth_header_encrypted, is_enabled, is_verified,
@@ -3295,8 +3165,8 @@ function seedInitialCatalog(): void {
       created_at, updated_at
     ) VALUES (?, 'global', NULL, ?, ?, ?, ?, NULL, NULL, 1, 1, '[]', ?, ?, 'ready', NULL, ?, ?)
   `);
-  const seedBuiltinMcpTx = db.transaction(() => {
-    insertBuiltinMcp.run(
+  await db.transaction(async () => {
+    await insertBuiltinMcp.run(
       'mcp-builtin-web',
       'Web Search & Fetch',
       'Search the live web and read public documentation or articles in real time.',
@@ -3307,7 +3177,7 @@ function seedInitialCatalog(): void {
       now,
       now
     );
-    insertBuiltinMcp.run(
+    await insertBuiltinMcp.run(
       'mcp-builtin-context7',
       'Context7 Live Docs',
       'Fetch up-to-date framework & library documentation (Next.js, React, Supabase, Tailwind, Prisma, etc.).',
@@ -3318,7 +3188,7 @@ function seedInitialCatalog(): void {
       now,
       now
     );
-    insertBuiltinMcp.run(
+    await insertBuiltinMcp.run(
       'mcp-builtin-github',
       'GitHub Code Explorer',
       'Search public GitHub repositories, inspect directory trees, read files, and check issues.',
@@ -3330,10 +3200,9 @@ function seedInitialCatalog(): void {
       now
     );
   });
-  seedBuiltinMcpTx();
 
   // One-time migration: Align package card copy and model allowlists with Credit-based Daily/Weekly/Monthly limits
-  const creditPackageCopySynced = db
+  const creditPackageCopySynced = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'creditPackageCopySyncV2'")
     .get() as { value: string } | undefined;
 
@@ -3399,7 +3268,7 @@ function seedInitialCatalog(): void {
       'mdl-gemini-video',
     ]);
 
-    const updatePlanCopy = db.prepare(`
+    const updatePlanCopy = await db.prepare(`
       UPDATE subscription_plans
       SET target_audience = ?,
           allowed_model_ids_json = ?,
@@ -3408,8 +3277,8 @@ function seedInitialCatalog(): void {
       WHERE id = ?
     `);
 
-    const syncTx = db.transaction(() => {
-      updatePlanCopy.run(
+    await db.transaction(async () => {
+      await updatePlanCopy.run(
         'For everyone · Try GPT, Gemini, Claude & DeepSeek free',
         freeModels,
         JSON.stringify([
@@ -3421,7 +3290,7 @@ function seedInitialCatalog(): void {
         now,
         'plan-free'
       );
-      updatePlanCopy.run(
+      await updatePlanCopy.run(
         'Students, daily chat, coding & image creation',
         starterModels,
         JSON.stringify([
@@ -3433,7 +3302,7 @@ function seedInitialCatalog(): void {
         now,
         'plan-starter'
       );
-      updatePlanCopy.run(
+      await updatePlanCopy.run(
         'Freelancers, developers, research & video creators',
         proModels,
         JSON.stringify([
@@ -3445,7 +3314,7 @@ function seedInitialCatalog(): void {
         now,
         'plan-pro'
       );
-      updatePlanCopy.run(
+      await updatePlanCopy.run(
         'Full-stack engineers, teams & heavy AI workloads',
         JSON.stringify(['*']),
         JSON.stringify([
@@ -3457,7 +3326,7 @@ function seedInitialCatalog(): void {
         now,
         'plan-business'
       );
-      updatePlanCopy.run(
+      await updatePlanCopy.run(
         'Agencies & power builders · Maximum daily & weekly limits',
         JSON.stringify(['*']),
         JSON.stringify([
@@ -3474,17 +3343,17 @@ function seedInitialCatalog(): void {
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       ).run('creditPackageCopySyncV2', 'true', now);
     });
-    syncTx();
+
   }
 
   // One-time migration: Remove daily/weekly limits copy on Free tier
-  const freeNoLimitSynced = db
+  const freeNoLimitSynced = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'freeNoLimitCopySyncV3'")
     .get() as { value: string } | undefined;
 
   if (!freeNoLimitSynced) {
-    const txFree = db.transaction(() => {
-      db.prepare(
+    await db.transaction(async () => {
+      await db.prepare(
         'UPDATE subscription_plans SET features_json = ?, updated_at = ? WHERE id = ?'
       ).run(
         JSON.stringify([
@@ -3496,21 +3365,21 @@ function seedInitialCatalog(): void {
         now,
         'plan-free'
       );
-      db.prepare(
+      await db.prepare(
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       ).run('freeNoLimitCopySyncV3', 'true', now);
     });
-    txFree();
+
   }
 
   // One-time migration: Remove daily/weekly limits copy on Starter & Pro tiers
-  const starterProNoLimitSynced = db
+  const starterProNoLimitSynced = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'starterProNoLimitCopySyncV4'")
     .get() as { value: string } | undefined;
 
   if (!starterProNoLimitSynced) {
-    const txStarterPro = db.transaction(() => {
-      db.prepare(
+    await db.transaction(async () => {
+      await db.prepare(
         'UPDATE subscription_plans SET features_json = ?, updated_at = ? WHERE id = ?'
       ).run(
         JSON.stringify([
@@ -3522,7 +3391,7 @@ function seedInitialCatalog(): void {
         now,
         'plan-starter'
       );
-      db.prepare(
+      await db.prepare(
         'UPDATE subscription_plans SET features_json = ?, updated_at = ? WHERE id = ?'
       ).run(
         JSON.stringify([
@@ -3534,21 +3403,21 @@ function seedInitialCatalog(): void {
         now,
         'plan-pro'
       );
-      db.prepare(
+      await db.prepare(
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       ).run('starterProNoLimitCopySyncV4', 'true', now);
     });
-    txStarterPro();
+
   }
 
   // One-time migration: Unlock Motion Video in Starter package copy and model allowlist
-  const starterVideoUnlocked = db
+  const starterVideoUnlocked = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'starterMotionVideoUnlockSyncV5'")
     .get() as { value: string } | undefined;
 
   if (!starterVideoUnlocked) {
-    const txStarterVideo = db.transaction(() => {
-      const starterRow = db
+    await db.transaction(async () => {
+      const starterRow = await db
         .prepare('SELECT allowed_model_ids_json FROM subscription_plans WHERE id = ?')
         .get('plan-starter') as { allowed_model_ids_json: string } | undefined;
       let starterIds: string[] = [];
@@ -3562,7 +3431,7 @@ function seedInitialCatalog(): void {
           starterIds.push(vidId);
         }
       }
-      db.prepare(
+      await db.prepare(
         'UPDATE subscription_plans SET target_audience = ?, allowed_model_ids_json = ?, features_json = ?, updated_at = ? WHERE id = ?'
       ).run(
         'Students, daily chat, coding, images & motion video',
@@ -3576,21 +3445,21 @@ function seedInitialCatalog(): void {
         now,
         'plan-starter'
       );
-      db.prepare(
+      await db.prepare(
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       ).run('starterMotionVideoUnlockSyncV5', 'true', now);
     });
-    txStarterVideo();
+
   }
 
   // One-time migration: Keep Motion Video off in Starter package
-  const starterVideoLocked = db
+  const starterVideoLocked = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'starterMotionVideoLockSyncV6'")
     .get() as { value: string } | undefined;
 
   if (!starterVideoLocked) {
-    const txStarterLock = db.transaction(() => {
-      const starterRow = db
+    await db.transaction(async () => {
+      const starterRow = await db
         .prepare('SELECT allowed_model_ids_json FROM subscription_plans WHERE id = ?')
         .get('plan-starter') as { allowed_model_ids_json: string } | undefined;
       let starterIds: string[] = [];
@@ -3602,7 +3471,7 @@ function seedInitialCatalog(): void {
       const filteredIds = starterIds.filter(
         (id) => id !== 'mdl-or-gemini-omni-11-video' && id !== 'mdl-gemini-video'
       );
-      db.prepare(
+      await db.prepare(
         'UPDATE subscription_plans SET target_audience = ?, allowed_model_ids_json = ?, features_json = ?, updated_at = ? WHERE id = ?'
       ).run(
         'Students, daily chat, coding & image creation',
@@ -3616,7 +3485,7 @@ function seedInitialCatalog(): void {
         now,
         'plan-starter'
       );
-      const motionCfgRow = db
+      const motionCfgRow = await db
         .prepare("SELECT value FROM system_settings WHERE key = 'motionVideoConfigJson'")
         .get() as { value: string } | undefined;
       if (motionCfgRow?.value) {
@@ -3624,7 +3493,7 @@ function seedInitialCatalog(): void {
           const parsed = JSON.parse(motionCfgRow.value) as { allowedPlanSlugs?: string[] };
           if (Array.isArray(parsed.allowedPlanSlugs)) {
             parsed.allowedPlanSlugs = parsed.allowedPlanSlugs.filter((s) => s !== 'starter');
-            db.prepare(
+            await db.prepare(
               'UPDATE system_settings SET value = ?, updated_at = ? WHERE key = ?'
             ).run(JSON.stringify(parsed), now, 'motionVideoConfigJson');
           }
@@ -3632,33 +3501,33 @@ function seedInitialCatalog(): void {
           // ignore invalid JSON
         }
       }
-      db.prepare(
+      await db.prepare(
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       ).run('starterMotionVideoLockSyncV6', 'true', now);
     });
-    txStarterLock();
+
   }
 
   // One-time migration: Disable all providers except OpenRouter and route all active models via OpenRouter
-  const openrouterOnlySynced = db
+  const openrouterOnlySynced = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'openrouterOnlyModeSyncV7'")
     .get() as { value: string } | undefined;
 
   if (!openrouterOnlySynced) {
-    const txOrOnly = db.transaction(() => {
-      db.prepare(
+    await db.transaction(async () => {
+      await db.prepare(
         "UPDATE ai_providers SET is_active = CASE WHEN id = 'prov-openrouter' THEN 1 ELSE 0 END, updated_at = ?"
       ).run(now);
-      db.prepare(
+      await db.prepare(
         "UPDATE ai_models SET is_active = 0, updated_at = ? WHERE provider_id != 'prov-openrouter'"
       ).run(now);
-      db.prepare(
+      await db.prepare(
         "UPDATE ai_models SET is_active = 1, updated_at = ? WHERE provider_id = 'prov-openrouter'"
       ).run(now);
-      db.prepare(
+      await db.prepare(
         "UPDATE users SET default_model_id = 'mdl-or-gpt6-luna', updated_at = ? WHERE default_model_id NOT IN (SELECT id FROM ai_models WHERE provider_id = 'prov-openrouter')"
       ).run(now);
-      db.prepare(
+      await db.prepare(
         "UPDATE subscription_plans SET features_json = ?, updated_at = ? WHERE id = 'plan-free'"
       ).run(
         JSON.stringify([
@@ -3669,31 +3538,31 @@ function seedInitialCatalog(): void {
         ]),
         now
       );
-      db.prepare(
+      await db.prepare(
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       ).run('openrouterOnlyModeSyncV7', 'true', now);
     });
-    txOrOnly();
+
   }
 
   // One-time migration: Enforce OpenRouter-only initial cleanup (future providers added via .env or Admin Dashboard are preserved)
-  const nonOrCleaned = db
+  const nonOrCleaned = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'removeNonOpenRouterProvidersSyncV8'")
     .get() as { value: string } | undefined;
 
   if (!nonOrCleaned) {
-    const txCleanProviders = db.transaction(() => {
-      db.prepare("DELETE FROM ai_models WHERE provider_id != 'prov-openrouter'").run();
-      db.prepare("DELETE FROM ai_providers WHERE id != 'prov-openrouter'").run();
-      db.prepare(
+    await db.transaction(async () => {
+      await db.prepare("DELETE FROM ai_models WHERE provider_id != 'prov-openrouter'").run();
+      await db.prepare("DELETE FROM ai_providers WHERE id != 'prov-openrouter'").run();
+      await db.prepare(
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       ).run('removeNonOpenRouterProvidersSyncV8', 'true', now);
     });
-    txCleanProviders();
+
   }
 
   // One-time migration: Keep ONLY the models required by subscription packages active
-  const packageModelsOnly = db
+  const packageModelsOnly = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'packageModelsOnlyActiveSyncV9'")
     .get() as { value: string } | undefined;
 
@@ -3736,36 +3605,36 @@ function seedInitialCatalog(): void {
       'mdl-or-gemini-omni-12-video',
     ];
     const placeholders = activePackageModelIds.map(() => '?').join(', ');
-    const txPkgModels = db.transaction(() => {
-      db.prepare('UPDATE ai_models SET is_active = 0, updated_at = ?').run(now);
-      db.prepare(
+    await db.transaction(async () => {
+      await db.prepare('UPDATE ai_models SET is_active = 0, updated_at = ?').run(now);
+      await db.prepare(
         `UPDATE ai_models SET is_active = 1, updated_at = ? WHERE id IN (${placeholders})`
       ).run(now, ...activePackageModelIds);
-      db.prepare(
+      await db.prepare(
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       ).run('packageModelsOnlyActiveSyncV9', 'true', now);
     });
-    txPkgModels();
+
   }
 
-  const grokMultiEnabled = db
+  const grokMultiEnabled = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'enableGrok420MultiAgentSyncV10'")
     .get() as { value: string } | undefined;
   if (!grokMultiEnabled) {
-    const txGrok = db.transaction(() => {
-      db.prepare(
+    await db.transaction(async () => {
+      await db.prepare(
         "UPDATE ai_models SET is_active = 1, updated_at = ? WHERE id = 'mdl-or-grok-420-multi'"
       ).run(now);
-      db.prepare(
+      await db.prepare(
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       ).run('enableGrok420MultiAgentSyncV10', 'true', now);
     });
-    txGrok();
+
   }
 
   // One-time migration: Align all 5 monthly plans to the exact approved screenshot specs
   // Guarded by system_settings flag so future Admin Panel edits persist across restarts
-  const screenshotPlansSynced = db
+  const screenshotPlansSynced = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'screenshotMonthlyPlansSyncV1'")
     .get() as { value: string } | undefined;
   if (!screenshotPlansSynced) {
@@ -3862,7 +3731,7 @@ function seedInitialCatalog(): void {
       },
     ];
 
-    const getQuotaStmt = db.prepare(
+    const getQuotaStmt = await db.prepare(
       'SELECT quota_limits_json, tier_level FROM subscription_plans WHERE id = ?'
     );
     const updatePlanStmt = db.prepare(`
@@ -3883,9 +3752,9 @@ function seedInitialCatalog(): void {
       'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
     );
 
-    const txScreenshotPlans = db.transaction(() => {
+    await db.transaction(async () => {
       for (const p of planUpdates) {
-        const existing = getQuotaStmt.get(p.id) as
+        const existing = await getQuotaStmt.get(p.id) as
           | { quota_limits_json: string; tier_level: number }
           | undefined;
         if (!existing) continue;
@@ -3905,7 +3774,7 @@ function seedInitialCatalog(): void {
           p.id,
           existing.tier_level
         );
-        updatePlanStmt.run(
+        await updatePlanStmt.run(
           p.name,
           p.targetAudience,
           p.monthlyPriceUsd,
@@ -3918,38 +3787,38 @@ function seedInitialCatalog(): void {
           p.id
         );
       }
-      upsertSettingStmt.run('screenshotMonthlyPlansSyncV1', 'true', now);
-      const existingLocalMod = db
+      await upsertSettingStmt.run('screenshotMonthlyPlansSyncV1', 'true', now);
+      const existingLocalMod = await db
         .prepare("SELECT value FROM system_settings WHERE key = 'localAdminModifiedAt'")
         .get() as { value: string } | undefined;
       if (existingLocalMod?.value) {
-        upsertSettingStmt.run('localAdminModifiedAt', now, now);
+        await upsertSettingStmt.run('localAdminModifiedAt', now, now);
       }
     });
-    txScreenshotPlans();
+
   }
 
   // One-time migration: unify OpenRouter gross profit margin to 50% (2x multiplier) across chat, text & media
-  const margin50Migrated = db
+  const margin50Migrated = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'profitMargin50SyncV1'")
     .get() as { value: string } | undefined;
   if (!margin50Migrated) {
-    const upsertSettingStmt = db.prepare(
+    const upsertSettingStmt = await db.prepare(
       'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
     );
-    upsertSettingStmt.run('openrouterProfitMarginPercent', '50', now);
-    upsertSettingStmt.run('profitMargin50SyncV1', 'true', now);
-    const existingLocalMod = db
+    await upsertSettingStmt.run('openrouterProfitMarginPercent', '50', now);
+    await upsertSettingStmt.run('profitMargin50SyncV1', 'true', now);
+    const existingLocalMod = await db
       .prepare("SELECT value FROM system_settings WHERE key = 'localAdminModifiedAt'")
       .get() as { value: string } | undefined;
     if (existingLocalMod?.value) {
-      upsertSettingStmt.run('localAdminModifiedAt', now, now);
+      await upsertSettingStmt.run('localAdminModifiedAt', now, now);
     }
   }
 }
 
-export function getSystemSettings(): Record<string, string> {
-  const rows = db.prepare('SELECT key, value FROM system_settings').all() as Array<{
+export async function getSystemSettings(): Promise<Record<string, string>> {
+  const rows = await db.prepare('SELECT key, value FROM system_settings').all() as Array<{
     key: string;
     value: string;
   }>;
@@ -3960,22 +3829,22 @@ export function getSystemSettings(): Record<string, string> {
 
 let suppressAdminModifiedTracking = false;
 
-export function markLocalAdminModified(): void {
+export async function markLocalAdminModified(): Promise<void> {
   if (suppressAdminModifiedTracking) return;
   const nowIso = new Date().toISOString();
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO system_settings (key, value, updated_at)
     VALUES ('localAdminModifiedAt', ?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
   `).run(nowIso, nowIso);
   try {
-    db.pragma('wal_checkpoint(PASSIVE)');
+
   } catch {
     // Ignore checkpoint errors if WAL mode is not active
   }
 }
 
-export function withSuppressedAdminModifiedTracking<T>(fn: () => T): T {
+export async function withSuppressedAdminModifiedTracking<T>(fn: () => Promise<T> | T): Promise<T> {
   const prev = suppressAdminModifiedTracking;
   suppressAdminModifiedTracking = true;
   try {
@@ -3985,36 +3854,36 @@ export function withSuppressedAdminModifiedTracking<T>(fn: () => T): T {
   }
 }
 
-export function getProviderFamilyVisibility(): ProviderFamilyVisibilityMap {
-  const raw = getSystemSettings();
+export async function getProviderFamilyVisibility(): Promise<ProviderFamilyVisibilityMap> {
+  const raw = await getSystemSettings();
   return parseProviderFamilyVisibility(raw.providerFamilyVisibility);
 }
 
-export function saveProviderFamilyVisibility(
+export async function saveProviderFamilyVisibility(
   patch: Partial<ProviderFamilyVisibilityMap>
-): ProviderFamilyVisibilityMap {
-  const current = getProviderFamilyVisibility();
+): Promise<ProviderFamilyVisibilityMap> {
+  const current = await getProviderFamilyVisibility();
   const next = parseProviderFamilyVisibility({ ...current, ...patch });
   const nowIso = new Date().toISOString();
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO system_settings (key, value, updated_at)
     VALUES ('providerFamilyVisibility', ?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
   `).run(JSON.stringify(next), nowIso);
-  markLocalAdminModified();
+  await markLocalAdminModified();
   return next;
 }
 
-export function getProviderFamilyBranding(): ProviderFamilyBrandingMap {
-  const raw = getSystemSettings();
+export async function getProviderFamilyBranding(): Promise<ProviderFamilyBrandingMap> {
+  const raw = await getSystemSettings();
   return parseProviderFamilyBranding(raw.providerFamilyBranding);
 }
 
-export function saveProviderFamilyBranding(
+export async function saveProviderFamilyBranding(
   familyId: string,
   override: ProviderFamilyBrandOverride | null
-): ProviderFamilyBrandingMap {
-  const current = getProviderFamilyBranding();
+): Promise<ProviderFamilyBrandingMap> {
+  const current = await getProviderFamilyBranding();
   const normalizedKey = familyId.trim().toLowerCase();
   const next: ProviderFamilyBrandingMap = { ...current };
   if (!override) {
@@ -4029,34 +3898,34 @@ export function saveProviderFamilyBranding(
   }
   const validated = parseProviderFamilyBranding(next);
   const nowIso = new Date().toISOString();
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO system_settings (key, value, updated_at)
     VALUES ('providerFamilyBranding', ?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
   `).run(JSON.stringify(validated), nowIso);
-  markLocalAdminModified();
+  await markLocalAdminModified();
   return validated;
 }
 
-export function getPromoCampaignConfig(): PromoCampaignConfig {
-  const raw = getSystemSettings();
+export async function getPromoCampaignConfig(): Promise<PromoCampaignConfig> {
+  const raw = await getSystemSettings();
   return parsePromoCampaign(raw.promoCampaign);
 }
 
-export function savePromoCampaignConfig(cfg: PromoCampaignConfig): PromoCampaignConfig {
+export async function savePromoCampaignConfig(cfg: PromoCampaignConfig): Promise<PromoCampaignConfig> {
   const clean = parsePromoCampaign(cfg);
   const nowIso = new Date().toISOString();
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO system_settings (key, value, updated_at)
     VALUES ('promoCampaign', ?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
   `).run(JSON.stringify(clean), nowIso);
-  markLocalAdminModified();
-  return getPromoCampaignConfig();
+  await markLocalAdminModified();
+  return await getPromoCampaignConfig();
 }
 
-export function getRuntimeConfig() {
-  const raw = getSystemSettings();
+export async function getRuntimeConfig() {
+  const raw = await getSystemSettings();
   const parsedGuestLimit = Number.parseInt(raw.guestChatLimit ?? '5', 10);
   const guestChatLimit = Number.isFinite(parsedGuestLimit)
     ? Math.max(0, Math.min(100, parsedGuestLimit))
@@ -4083,29 +3952,29 @@ export function getRuntimeConfig() {
     ),
     globalSystemPrompt: raw.globalSystemPrompt?.trim() || '',
     providerFamilyVisibility: parseProviderFamilyVisibility(raw.providerFamilyVisibility),
-    providerFamilyBranding: getProviderFamilyBranding(),
-    promoCampaign: getPromoCampaignConfig(),
-    creditPacks: getCreditPacks(),
-    yearlyDiscountBadgePercent: getYearlyDiscountBadgePercent(),
-    trioAgentConfig: getTrioAgentConfig(),
+    providerFamilyBranding: await getProviderFamilyBranding(),
+    promoCampaign: await getPromoCampaignConfig(),
+    creditPacks: await getCreditPacks(),
+    yearlyDiscountBadgePercent: await getYearlyDiscountBadgePercent(),
+    trioAgentConfig: await getTrioAgentConfig(),
   };
 }
 
-export function getYearlyDiscountBadgePercent(): number {
-  const raw = getSystemSettings();
+export async function getYearlyDiscountBadgePercent(): Promise<number> {
+  const raw = await getSystemSettings();
   if (raw.yearlyDiscountBadgePercent === undefined) return 20;
   const parsed = Number.parseInt(raw.yearlyDiscountBadgePercent, 10);
   if (!Number.isFinite(parsed)) return 20;
   return Math.max(0, Math.min(90, parsed));
 }
 
-export function saveYearlyDiscountBadgePercent(percent: number): number {
+export async function saveYearlyDiscountBadgePercent(percent: number): Promise<number> {
   const clamped = Math.max(0, Math.min(90, Math.round(Number(percent) || 0)));
   const nowIso = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
   ).run('yearlyDiscountBadgePercent', String(clamped), nowIso);
-  markLocalAdminModified();
+  await markLocalAdminModified();
   return clamped;
 }
 
@@ -4187,8 +4056,8 @@ export function normalizeCreditPacks(raw: unknown): CreditPackRecord[] {
   return cleaned.length > 0 ? cleaned : DEFAULT_CREDIT_PACKS;
 }
 
-export function getCreditPacks(): CreditPackRecord[] {
-  const raw = getSystemSettings();
+export async function getCreditPacks(): Promise<CreditPackRecord[]> {
+  const raw = await getSystemSettings();
   if (!raw.creditPacksJson) return DEFAULT_CREDIT_PACKS;
   try {
     return normalizeCreditPacks(JSON.parse(raw.creditPacksJson));
@@ -4197,73 +4066,73 @@ export function getCreditPacks(): CreditPackRecord[] {
   }
 }
 
-export function saveCreditPacks(packs: CreditPackRecord[]): CreditPackRecord[] {
+export async function saveCreditPacks(packs: CreditPackRecord[]): Promise<CreditPackRecord[]> {
   const normalized = normalizeCreditPacks(packs);
   const nowIso = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
   ).run('creditPacksJson', JSON.stringify(normalized), nowIso);
-  markLocalAdminModified();
+  await markLocalAdminModified();
   return normalized;
 }
 
-export function getTrioAgentConfig(): TrioAgentConfig {
-  const raw = getSystemSettings();
+export async function getTrioAgentConfig(): Promise<TrioAgentConfig> {
+  const raw = await getSystemSettings();
   return normalizeTrioAgentConfig(raw.trioAgentConfigJson);
 }
 
-export function saveTrioAgentConfig(config: TrioAgentConfig): TrioAgentConfig {
+export async function saveTrioAgentConfig(config: TrioAgentConfig): Promise<TrioAgentConfig> {
   const normalized = normalizeTrioAgentConfig(config);
   const nowIso = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
   ).run('trioAgentConfigJson', JSON.stringify(normalized), nowIso);
-  markLocalAdminModified();
+  await markLocalAdminModified();
   return normalized;
 }
 
-export function getVisualBrowserConfig(): VisualBrowserConfig {
-  const raw = getSystemSettings();
+export async function getVisualBrowserConfig(): Promise<VisualBrowserConfig> {
+  const raw = await getSystemSettings();
   return normalizeVisualBrowserConfig(raw.visualBrowserConfigJson);
 }
 
-export function saveVisualBrowserConfig(config: VisualBrowserConfig): VisualBrowserConfig {
+export async function saveVisualBrowserConfig(config: VisualBrowserConfig): Promise<VisualBrowserConfig> {
   const normalized = normalizeVisualBrowserConfig(config);
   const nowIso = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
   ).run('visualBrowserConfigJson', JSON.stringify(normalized), nowIso);
-  markLocalAdminModified();
+  await markLocalAdminModified();
   return normalized;
 }
 
-export function getMotionVideoConfig(): MotionVideoAdminConfig {
-  const raw = getSystemSettings();
+export async function getMotionVideoConfig(): Promise<MotionVideoAdminConfig> {
+  const raw = await getSystemSettings();
   return normalizeMotionVideoConfig(raw.motionVideoConfigJson);
 }
 
-export function saveMotionVideoConfig(config: MotionVideoAdminConfig): MotionVideoAdminConfig {
+export async function saveMotionVideoConfig(config: MotionVideoAdminConfig): Promise<MotionVideoAdminConfig> {
   const normalized = normalizeMotionVideoConfig(config);
   const nowIso = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
   ).run('motionVideoConfigJson', JSON.stringify(normalized), nowIso);
-  markLocalAdminModified();
+  await markLocalAdminModified();
   return normalized;
 }
 
-export function getFileStudioConfig(): FileStudioAdminConfig {
-  const raw = getSystemSettings();
+export async function getFileStudioConfig(): Promise<FileStudioAdminConfig> {
+  const raw = await getSystemSettings();
   return normalizeFileStudioConfig(raw.fileStudioConfigJson);
 }
 
-export function saveFileStudioConfig(config: FileStudioAdminConfig): FileStudioAdminConfig {
+export async function saveFileStudioConfig(config: FileStudioAdminConfig): Promise<FileStudioAdminConfig> {
   const normalized = normalizeFileStudioConfig(config);
   const nowIso = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
   ).run('fileStudioConfigJson', JSON.stringify(normalized), nowIso);
-  markLocalAdminModified();
+  await markLocalAdminModified();
   return normalized;
 }
 
@@ -4272,8 +4141,8 @@ function parseAccountType(rawVal: string | undefined): ManualAccountType {
   return 'personal';
 }
 
-export function getManualPaymentConfig(): ManualPaymentConfig {
-  const raw = getSystemSettings();
+export async function getManualPaymentConfig(): Promise<ManualPaymentConfig> {
+  const raw = await getSystemSettings();
   const parsedRate = Number.parseFloat(raw.manualBdtRate ?? String(DEFAULT_MANUAL_BDT_RATE));
   const bdtRate =
     Number.isFinite(parsedRate) && parsedRate >= 50 && parsedRate <= 500
@@ -4295,9 +4164,9 @@ export function getManualPaymentConfig(): ManualPaymentConfig {
   };
 }
 
-export function saveManualPaymentConfig(cfg: ManualPaymentConfig): ManualPaymentConfig {
+export async function saveManualPaymentConfig(cfg: ManualPaymentConfig): Promise<ManualPaymentConfig> {
   const nowIso = new Date().toISOString();
-  const upsert = db.prepare(
+  const upsert = await db.prepare(
     'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
   );
   const cleanBkash = cfg.bkashNumber.trim() ? normalizeBdMobileNumber(cfg.bkashNumber) : '';
@@ -4307,24 +4176,24 @@ export function saveManualPaymentConfig(cfg: ManualPaymentConfig): ManualPayment
       ? Math.round(cfg.bdtRate)
       : DEFAULT_MANUAL_BDT_RATE;
 
-  const tx = db.transaction(() => {
-    upsert.run('manualPaymentEnabled', String(Boolean(cfg.enabled)), nowIso);
-    upsert.run('manualBkashEnabled', String(Boolean(cfg.bkashEnabled)), nowIso);
-    upsert.run('manualBkashNumber', cleanBkash, nowIso);
-    upsert.run('manualBkashAccountType', parseAccountType(cfg.bkashAccountType), nowIso);
-    upsert.run('manualNagadEnabled', String(Boolean(cfg.nagadEnabled)), nowIso);
-    upsert.run('manualNagadNumber', cleanNagad, nowIso);
-    upsert.run('manualNagadAccountType', parseAccountType(cfg.nagadAccountType), nowIso);
-    upsert.run('manualBdtRate', String(safeRate), nowIso);
-    upsert.run('manualPaymentInstructions', cfg.instructions.trim().slice(0, 600), nowIso);
+  await db.transaction(async () => {
+    await upsert.run('manualPaymentEnabled', String(Boolean(cfg.enabled)), nowIso);
+    await upsert.run('manualBkashEnabled', String(Boolean(cfg.bkashEnabled)), nowIso);
+    await upsert.run('manualBkashNumber', cleanBkash, nowIso);
+    await upsert.run('manualBkashAccountType', parseAccountType(cfg.bkashAccountType), nowIso);
+    await upsert.run('manualNagadEnabled', String(Boolean(cfg.nagadEnabled)), nowIso);
+    await upsert.run('manualNagadNumber', cleanNagad, nowIso);
+    await upsert.run('manualNagadAccountType', parseAccountType(cfg.nagadAccountType), nowIso);
+    await upsert.run('manualBdtRate', String(safeRate), nowIso);
+    await upsert.run('manualPaymentInstructions', cfg.instructions.trim().slice(0, 600), nowIso);
   });
-  tx();
-  markLocalAdminModified();
-  return getManualPaymentConfig();
+
+  await markLocalAdminModified();
+  return await getManualPaymentConfig();
 }
 
 export async function hydratePaymentConfigFromFirestore(): Promise<boolean> {
-  const current = getManualPaymentConfig();
+  const current = await getManualPaymentConfig();
   if (current.bkashNumber.trim() || current.nagadNumber.trim()) {
     return false;
   }
@@ -4382,7 +4251,7 @@ export async function hydratePaymentConfigFromFirestore(): Promise<boolean> {
         ? Math.round(rawRate)
         : DEFAULT_MANUAL_BDT_RATE;
 
-    saveManualPaymentConfig({
+    await saveManualPaymentConfig({
       enabled: f.enabled?.booleanValue !== false,
       bkashEnabled: f.bkashEnabled?.booleanValue !== false,
       bkashNumber,
@@ -4399,13 +4268,13 @@ export async function hydratePaymentConfigFromFirestore(): Promise<boolean> {
   }
 }
 
-export function logAdminActivity(params: {
+export async function logAdminActivity(params: {
   adminUserId: string;
   action: string;
   targetType: string;
   targetId: string;
   details?: Record<string, unknown>;
-}): void {
+}): Promise<void> {
   db.prepare(`
     INSERT INTO admin_activity_logs (id, admin_user_id, action, target_type, target_id, details_json, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -4418,7 +4287,7 @@ export function logAdminActivity(params: {
     JSON.stringify(params.details ?? {}),
     new Date().toISOString()
   );
-  markLocalAdminModified();
+  await markLocalAdminModified();
 }
 
 // ============================================================================
@@ -4464,8 +4333,8 @@ export function normalizeMcpGlobalConfig(raw: unknown): McpGlobalConfig {
   };
 }
 
-export function getMcpGlobalConfig(): McpGlobalConfig {
-  const raw = getSystemSettings();
+export async function getMcpGlobalConfig(): Promise<McpGlobalConfig> {
+  const raw = await getSystemSettings();
   if (!raw.mcpGlobalConfigJson) return { ...DEFAULT_MCP_GLOBAL_CONFIG };
   try {
     return normalizeMcpGlobalConfig(JSON.parse(raw.mcpGlobalConfigJson));
@@ -4474,15 +4343,15 @@ export function getMcpGlobalConfig(): McpGlobalConfig {
   }
 }
 
-export function saveMcpGlobalConfig(cfg: Partial<McpGlobalConfig>): McpGlobalConfig {
-  const merged = normalizeMcpGlobalConfig({ ...getMcpGlobalConfig(), ...cfg });
+export async function saveMcpGlobalConfig(cfg: Partial<McpGlobalConfig>): Promise<McpGlobalConfig> {
+  const merged = normalizeMcpGlobalConfig({ ...await getMcpGlobalConfig(), ...cfg });
   const nowIso = new Date().toISOString();
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO system_settings (key, value, updated_at)
     VALUES ('mcpGlobalConfigJson', ?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
   `).run(JSON.stringify(merged), nowIso);
-  markLocalAdminModified();
+  await markLocalAdminModified();
   return merged;
 }
 
@@ -4550,12 +4419,12 @@ export function mapMcpServerRow(row: Record<string, unknown>): McpServerRecord {
   };
 }
 
-export function listAccessibleMcpServersForUser(
+export async function listAccessibleMcpServersForUser(
   userId: string,
   planSlug: string,
   isAdmin = false
-): McpServerRecord[] {
-  const globalRows = db
+): Promise<McpServerRecord[]> {
+  const globalRows = await db
     .prepare(
       `SELECT * FROM mcp_servers
        WHERE scope = 'global' AND is_enabled = 1
@@ -4563,7 +4432,7 @@ export function listAccessibleMcpServersForUser(
     )
     .all() as Array<Record<string, unknown>>;
 
-  const userRows = db
+  const userRows = await db
     .prepare(
       `SELECT * FROM mcp_servers
        WHERE scope = 'user' AND owner_user_id = ?
@@ -4579,13 +4448,13 @@ export function listAccessibleMcpServersForUser(
   return [...accessibleGlobal, ...ownServers];
 }
 
-export function loadDecryptedMcpServersByIds(params: {
+export async function loadDecryptedMcpServersByIds(params: {
   userId: string;
   planSlug: string;
   isAdmin?: boolean;
   serverIds: string[];
-}): DecryptedMcpServer[] {
-  const cfg = getMcpGlobalConfig();
+}): Promise<DecryptedMcpServer[]> {
+  const cfg = await getMcpGlobalConfig();
   if (!cfg.enabled && !params.isAdmin) return [];
   if (!isPlanAllowedForMcp(params.planSlug, cfg.allowedPlanSlugs, Boolean(params.isAdmin))) {
     return [];
@@ -4597,7 +4466,7 @@ export function loadDecryptedMcpServersByIds(params: {
   if (uniqueIds.length === 0) return [];
 
   const placeholders = uniqueIds.map(() => '?').join(',');
-  const rows = db
+  const rows = await db
     .prepare(`SELECT * FROM mcp_servers WHERE id IN (${placeholders})`)
     .all(...uniqueIds) as Array<Record<string, unknown>>;
 
@@ -4635,8 +4504,8 @@ export function loadDecryptedMcpServersByIds(params: {
   return result;
 }
 
-export function getDeletedUserEmails(): string[] {
-  const row = db
+export async function getDeletedUserEmails(): Promise<string[]> {
+  const row = await db
     .prepare("SELECT value FROM system_settings WHERE key = 'deletedUserEmailsJson' LIMIT 1")
     .get() as { value?: string } | undefined;
   if (!row?.value) return [];
@@ -4655,7 +4524,7 @@ export function getDeletedUserEmails(): string[] {
   }
 }
 
-export function saveDeletedUserEmails(emails: string[]): void {
+export async function saveDeletedUserEmails(emails: string[]): Promise<void> {
   const normalized = Array.from(
     new Set(
       emails
@@ -4663,27 +4532,27 @@ export function saveDeletedUserEmails(emails: string[]): void {
         .filter((email) => email.includes('@') && email.length <= 254)
     )
   ).slice(0, 200);
-  db.prepare(
+  await db.prepare(
     `INSERT INTO system_settings (key, value, updated_at)
      VALUES ('deletedUserEmailsJson', ?, ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
   ).run(JSON.stringify(normalized), new Date().toISOString());
 }
 
-export function recordDeletedUserEmail(email: string): void {
+export async function recordDeletedUserEmail(email: string): Promise<void> {
   const clean = String(email || '').trim().toLowerCase();
   if (!clean.includes('@')) return;
-  const current = getDeletedUserEmails().filter((item) => item !== clean);
+  const current = (await getDeletedUserEmails()).filter((item) => item !== clean);
   current.unshift(clean);
-  saveDeletedUserEmails(current.slice(0, 200));
+  await saveDeletedUserEmails(current.slice(0, 200));
 }
 
-export function removeDeletedUserEmail(email: string): void {
+export async function removeDeletedUserEmail(email: string): Promise<void> {
   const clean = String(email || '').trim().toLowerCase();
   if (!clean.includes('@')) return;
-  const current = getDeletedUserEmails();
+  const current = await getDeletedUserEmails();
   if (!current.includes(clean)) return;
-  saveDeletedUserEmails(current.filter((item) => item !== clean));
+  await saveDeletedUserEmails(current.filter((item) => item !== clean));
 }
 
 export function mapUserSkillRow(row: Record<string, unknown>): UserSkillRecord {
@@ -4700,8 +4569,8 @@ export function mapUserSkillRow(row: Record<string, unknown>): UserSkillRecord {
   };
 }
 
-export function listUserSkills(userId: string): UserSkillRecord[] {
-  const rows = db
+export async function listUserSkills(userId: string): Promise<UserSkillRecord[]> {
+  const rows = await db
     .prepare(
       `SELECT * FROM user_skills
        WHERE user_id = ?
@@ -4711,10 +4580,10 @@ export function listUserSkills(userId: string): UserSkillRecord[] {
   return rows.map(mapUserSkillRow);
 }
 
-export function loadOwnedActiveSkillsByIds(
+export async function loadOwnedActiveSkillsByIds(
   userId: string,
   skillIds: string[]
-): UserSkillRecord[] {
+): Promise<UserSkillRecord[]> {
   const uniqueIds = Array.from(
     new Set(
       skillIds
@@ -4725,7 +4594,7 @@ export function loadOwnedActiveSkillsByIds(
   if (uniqueIds.length === 0) return [];
 
   const placeholders = uniqueIds.map(() => '?').join(',');
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT * FROM user_skills
        WHERE user_id = ? AND is_enabled = 1 AND id IN (${placeholders})`

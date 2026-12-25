@@ -267,8 +267,8 @@ interface ActiveImageModelRow {
   base_url: string;
 }
 
-function findActiveCartoonImageModel(): ActiveImageModelRow | undefined {
-  return db
+async function findActiveCartoonImageModel(): Promise<ActiveImageModelRow | undefined> {
+  return await db
     .prepare(
       `SELECT m.model_key, p.slug as provider_slug, p.base_url
        FROM ai_models m
@@ -472,7 +472,7 @@ export async function generateCartoonStoryPlan(params: {
   const castSummary = Array.from(castMap.values());
   const secondaryCast = castSummary[1] || { name: 'Tania', role: 'girl' as FacetalkCharacterRole };
 
-  const imageModel = findActiveCartoonImageModel();
+  const imageModel = await findActiveCartoonImageModel();
   const sceneImageUrls: Array<string | undefined> = imageModel
     ? await Promise.all(
         beats.map(async (b) => {

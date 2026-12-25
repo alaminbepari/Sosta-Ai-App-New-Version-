@@ -138,9 +138,9 @@ export class AgentWorkspaceStore {
     }
   }
 
-  seedFromDatabase(conversationId?: string, priorAssistantContents: string[] = []): void {
+  async seedFromDatabase(conversationId?: string, priorAssistantContents: string[] = []): Promise<void> {
     if (conversationId) {
-      const rows = db
+      const rows = await db
         .prepare(
           'SELECT file_path, language, content FROM workspace_files WHERE conversation_id = ? ORDER BY file_path ASC'
         )
@@ -170,17 +170,17 @@ export class AgentWorkspaceStore {
     }
   }
 
-  persistToDatabase(conversationId?: string): void {
+  async persistToDatabase(conversationId?: string): Promise<void> {
     if (!conversationId) return;
     const nowIso = new Date().toISOString();
-    const tx = db.transaction(() => {
-      db.prepare('DELETE FROM workspace_files WHERE conversation_id = ?').run(conversationId);
-      const insertStmt = db.prepare(`
+    await db.transaction(async (tx) => {
+      await tx.prepare('DELETE FROM workspace_files WHERE conversation_id = ?').run(conversationId);
+      const insertStmt = tx.prepare(`
         INSERT INTO workspace_files (id, conversation_id, file_path, language, content, updated_at)
         VALUES (?, ?, ?, ?, ?, ?)
       `);
       for (const f of this.files.values()) {
-        insertStmt.run(
+        await insertStmt.run(
           'wf-' + crypto.randomUUID().slice(0, 12),
           conversationId,
           f.path,
@@ -190,7 +190,6 @@ export class AgentWorkspaceStore {
         );
       }
     });
-    tx();
   }
 
   listFiles(): WorkspaceFileEntry[] {

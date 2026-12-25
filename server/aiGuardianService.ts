@@ -50,9 +50,9 @@ const MARKET_CACHE_TTL_MS = 15 * 60 * 1000;
 let cachedMarketModels: { fetchedAt: number; models: GuardianMarketModel[] } | null = null;
 let schedulerHandle: ReturnType<typeof setInterval> | null = null;
 
-function safeCount(sql: string, ...params: unknown[]): number {
+async function safeCount(sql: string, ...params: unknown[]): Promise<number> {
   try {
-    const row = db.prepare(sql).get(...params) as { c?: number } | undefined;
+    const row = await db.prepare(sql).get(...params) as { c?: number } | undefined;
     return Number(row?.c ?? 0);
   } catch {
     return 0;
@@ -75,7 +75,7 @@ async function fetchOpenRouterMarketModels(forceRefresh = false): Promise<Guardi
 
   const existingKeys = new Set<string>(
     (
-      db.prepare('SELECT model_key FROM ai_models').all() as Array<{ model_key: string }>
+      await db.prepare('SELECT model_key FROM ai_models').all() as Array<{ model_key: string }>
     ).map((r) => String(r.model_key).toLowerCase())
   );
 
@@ -179,32 +179,29 @@ export async function generateGuardianReport(options?: {
 }): Promise<GuardianReport> {
   const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
-  const totalUsers = safeCount('SELECT COUNT(*) as c FROM users');
-  const newUsers24h = safeCount('SELECT COUNT(*) as c FROM users WHERE created_at >= ?', since24h);
-  const totalRequests24h = safeCount(
-    'SELECT COUNT(*) as c FROM usage_logs WHERE created_at >= ?',
-    since24h
-  );
-  const errorRequests24h = safeCount(
-    "SELECT COUNT(*) as c FROM usage_logs WHERE created_at >= ? AND status != 'success'",
-    since24h
-  );
-  const pendingPayments = safeCount(
-    "SELECT COUNT(*) as c FROM payments WHERE status = 'pending'"
-  );
-  const failedLogins24h = safeCount(
-    'SELECT COUNT(*) as c FROM admin_login_attempts WHERE attempted_at >= ? AND success = 0',
-    since24h
-  );
-  const securityEvents24h = safeCount(
-    'SELECT COUNT(*) as c FROM admin_security_events WHERE created_at >= ?',
-    since24h
-  );
-  const activeModelsCount = safeCount('SELECT COUNT(*) as c FROM ai_models WHERE is_active = 1');
+  const [
+    totalUsers,
+    newUsers24h,
+    totalRequests24h,
+    errorRequests24h,
+    pendingPayments,
+    failedLogins24h,
+    securityEvents24h,
+    activeModelsCount,
+  ] = await Promise.all([
+    safeCount('SELECT COUNT(*) as c FROM users'),
+    safeCount('SELECT COUNT(*) as c FROM users WHERE created_at >= ?', since24h),
+    safeCount('SELECT COUNT(*) as c FROM usage_logs WHERE created_at >= ?', since24h),
+    safeCount("SELECT COUNT(*) as c FROM usage_logs WHERE created_at >= ? AND status != 'success'", since24h),
+    safeCount("SELECT COUNT(*) as c FROM payments WHERE status = 'pending'"),
+    safeCount('SELECT COUNT(*) as c FROM admin_login_attempts WHERE attempted_at >= ? AND success = 0', since24h),
+    safeCount('SELECT COUNT(*) as c FROM admin_security_events WHERE created_at >= ?', since24h),
+    safeCount('SELECT COUNT(*) as c FROM ai_models WHERE is_active = 1'),
+  ]);
 
   let userIssues: GuardianUserIssueSummary[] = [];
   try {
-    userIssues = db
+    userIssues = await db
       .prepare(
         `SELECT mode, model_id as modelId, COUNT(*) as errorCount, MAX(created_at) as lastErrorAt
          FROM usage_logs
@@ -356,7 +353,7 @@ export async function generateGuardianReport(options?: {
   };
 
   try {
-    db.prepare(
+    await db.prepare(
       `INSERT INTO system_settings (key, value, updated_at) VALUES ('ai_guardian_last_report', ?, ?)
        ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`
     ).run(JSON.stringify(report), report.generatedAt);
@@ -443,12 +440,12 @@ export async function chatWithAiGuardian(params: {
   };
 }
 
-export function addMarketModelToCatalog(params: {
+export async function addMarketModelToCatalog(params: {
   modelKey: string;
   name: string;
   kind: 'chat' | 'image' | 'video';
   description?: string;
-}): { id: string; displayName: string } {
+}): Promise<{ id: string; displayName: string }> {
   const now = new Date().toISOString();
   const slug = params.modelKey
     .toLowerCase()
@@ -464,7 +461,7 @@ export function addMarketModelToCatalog(params: {
         : ['chat', 'writing', 'coding'];
   const creditBase = params.kind === 'video' ? 150000 : params.kind === 'image' ? 5000 : 1;
 
-  db.prepare(
+  await db.prepare(
     `INSERT INTO ai_models (
       id, provider_id, model_key, display_name, description, capabilities_json,
       credit_cost_base, credit_cost_per_1k_tokens, provider_input_cost_per_1m,
@@ -488,7 +485,7 @@ export function addMarketModelToCatalog(params: {
     now
   );
 
-  db.prepare(
+  await db.prepare(
     `INSERT INTO system_settings (key, value, updated_at) VALUES ('localAdminModifiedAt', ?, ?)
      ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`
   ).run(now, now);

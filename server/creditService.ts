@@ -6,9 +6,9 @@ import {
 } from '../shared/billingLogic';
 import { db } from './db';
 
-export function refreshUserBillingCycleIfDue(userId: string): void {
-  const tx = db.transaction(() => {
-    const row = db
+export async function refreshUserBillingCycleIfDue(userId: string): Promise<void> {
+  await db.transaction(async () => {
+    const row = await db
       .prepare(
         `SELECT u.id, u.credits_balance, u.billing_cycle, u.cycle_renews_at,
                 p.monthly_credits, p.name as plan_name
@@ -34,11 +34,11 @@ export function refreshUserBillingCycleIfDue(userId: string): void {
     const nextRenewal = getNextCycleDate(row.billing_cycle);
     const delta = row.monthly_credits - row.credits_balance;
 
-    db.prepare(
+    await db.prepare(
       'UPDATE users SET credits_balance = ?, cycle_renews_at = ?, updated_at = ? WHERE id = ?'
     ).run(row.monthly_credits, nextRenewal, nowIso, userId);
 
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO credit_transactions (id, user_id, amount, balance_after, type, description, idempotency_key, created_at)
       VALUES (?, ?, ?, ?, 'cycle_reset', ?, ?, ?)
     `).run(
@@ -51,7 +51,7 @@ export function refreshUserBillingCycleIfDue(userId: string): void {
       nowIso
     );
   });
-  tx();
+
 }
 
 export interface UserCreditQuotaSnapshot {
@@ -65,8 +65,8 @@ export interface UserCreditQuotaSnapshot {
   role: 'user' | 'admin';
 }
 
-export function getUserCreditQuotaSnapshot(userId: string): UserCreditQuotaSnapshot | null {
-  const row = db
+export async function getUserCreditQuotaSnapshot(userId: string): Promise<UserCreditQuotaSnapshot | null> {
+  const row = await db
     .prepare(
       `SELECT u.credits_balance, COALESCE(u.topup_credits, 0) as topup_credits, u.role,
               p.id as plan_id, p.tier_level, p.monthly_credits
@@ -90,7 +90,7 @@ export function getUserCreditQuotaSnapshot(userId: string): UserCreditQuotaSnaps
   dayStart.setUTCHours(0, 0, 0, 0);
   const weekStart = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
 
-  const dailyRow = db
+  const dailyRow = await db
     .prepare(
       `SELECT COALESCE(SUM(credits_used), 0) as total
        FROM usage_logs
@@ -98,7 +98,7 @@ export function getUserCreditQuotaSnapshot(userId: string): UserCreditQuotaSnaps
     )
     .get(userId, dayStart.toISOString()) as { total: number } | undefined;
 
-  const weeklyRow = db
+  const weeklyRow = await db
     .prepare(
       `SELECT COALESCE(SUM(credits_used), 0) as total
        FROM usage_logs
@@ -127,17 +127,17 @@ export function getUserCreditQuotaSnapshot(userId: string): UserCreditQuotaSnaps
   };
 }
 
-export function deductCreditsAtomic(params: {
+export async function deductCreditsAtomic(params: {
   userId: string;
   amount: number;
   description: string;
   idempotencyKey: string;
   preferTopup?: boolean;
-}): { ok: true; balanceAfter: number; alreadyCharged?: boolean } | { ok: false; error: string } {
+}): Promise<{ ok: true; balanceAfter: number; alreadyCharged?: boolean } | { ok: false; error: string }> {
   const safeAmount = Math.max(1, Math.ceil(params.amount));
 
-  const tx = db.transaction(() => {
-    const existing = db
+  return await db.transaction(async () => {
+    const existing = await db
       .prepare('SELECT balance_after FROM credit_transactions WHERE idempotency_key = ?')
       .get(params.idempotencyKey) as { balance_after: number } | undefined;
 
@@ -145,7 +145,7 @@ export function deductCreditsAtomic(params: {
       return { ok: true as const, balanceAfter: existing.balance_after, alreadyCharged: true };
     }
 
-    const userRow = db
+    const userRow = await db
       .prepare('SELECT credits_balance, COALESCE(topup_credits, 0) as topup_credits FROM users WHERE id = ?')
       .get(params.userId) as { credits_balance: number; topup_credits: number } | undefined;
 
@@ -184,14 +184,14 @@ export function deductCreditsAtomic(params: {
 
     const nowIso = new Date().toISOString();
 
-    db.prepare('UPDATE users SET credits_balance = ?, topup_credits = ?, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE users SET credits_balance = ?, topup_credits = ?, updated_at = ? WHERE id = ?').run(
       nextMonthly,
       nextTopup,
       nowIso,
       params.userId
     );
 
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO credit_transactions (id, user_id, amount, balance_after, type, description, idempotency_key, created_at)
       VALUES (?, ?, ?, ?, 'usage', ?, ?, ?)
     `).run(
@@ -206,20 +206,18 @@ export function deductCreditsAtomic(params: {
 
     return { ok: true as const, balanceAfter: nextMonthly };
   });
-
-  return tx();
 }
 
-export function adjustCreditsAtomic(params: {
+export async function adjustCreditsAtomic(params: {
   userId: string;
   delta: number;
   type: 'admin_adjustment' | 'plan_upgrade' | 'refund';
   description: string;
   idempotencyKey?: string;
-}): { ok: true; balanceAfter: number; alreadyApplied?: boolean } | { ok: false; error: string } {
-  const tx = db.transaction(() => {
+}): Promise<{ ok: true; balanceAfter: number; alreadyApplied?: boolean } | { ok: false; error: string }> {
+  return await db.transaction(async () => {
     if (params.idempotencyKey) {
-      const existing = db
+      const existing = await db
         .prepare('SELECT balance_after FROM credit_transactions WHERE idempotency_key = ?')
         .get(params.idempotencyKey) as { balance_after: number } | undefined;
       if (existing) {
@@ -227,7 +225,7 @@ export function adjustCreditsAtomic(params: {
       }
     }
 
-    const userRow = db
+    const userRow = await db
       .prepare('SELECT credits_balance FROM users WHERE id = ?')
       .get(params.userId) as { credits_balance: number } | undefined;
     if (!userRow) {
@@ -238,13 +236,13 @@ export function adjustCreditsAtomic(params: {
     const appliedDelta = nextBalance - userRow.credits_balance;
     const nowIso = new Date().toISOString();
 
-    db.prepare('UPDATE users SET credits_balance = ?, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE users SET credits_balance = ?, updated_at = ? WHERE id = ?').run(
       nextBalance,
       nowIso,
       params.userId
     );
 
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO credit_transactions (id, user_id, amount, balance_after, type, description, idempotency_key, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
@@ -260,6 +258,4 @@ export function adjustCreditsAtomic(params: {
 
     return { ok: true as const, balanceAfter: nextBalance };
   });
-
-  return tx();
 }

@@ -86,8 +86,8 @@ const MAX_STORED_JOBS_PER_USER = 40;
 const runningJobs = new Set<string>();
 const jobAbortControllers = new Map<string, AbortController>();
 
-function isJobCanceledInDb(jobId: string): boolean {
-  const row = db
+async function isJobCanceledInDb(jobId: string): Promise<boolean> {
+  const row = await db
     .prepare('SELECT status FROM motion_video_jobs WHERE id = ? LIMIT 1')
     .get(jobId) as { status?: string } | undefined;
   return !row || row.status === 'canceled';
@@ -124,23 +124,23 @@ function mapSummary(row: RawJobRow): MotionVideoJobSummary {
   };
 }
 
-function updateJobProgress(
+async function updateJobProgress(
   jobId: string,
   status: MotionJobStatus,
   progressPct: number,
   stageMessage: string
 ) {
   const now = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     `UPDATE motion_video_jobs
      SET status = ?, progress_pct = ?, stage_message = ?, updated_at = ?
      WHERE id = ? AND status != 'canceled'`
   ).run(status, Math.max(0, Math.min(100, Math.round(progressPct))), stageMessage, now, jobId);
 }
 
-function completeJob(jobId: string, result: MotionVideoJobResult) {
+async function completeJob(jobId: string, result: MotionVideoJobResult) {
   const now = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     `UPDATE motion_video_jobs
      SET status = 'completed',
          progress_pct = 100,
@@ -153,9 +153,9 @@ function completeJob(jobId: string, result: MotionVideoJobResult) {
   ).run(JSON.stringify(result), now, now, jobId);
 }
 
-function failJob(jobId: string, errorMessage: string) {
+async function failJob(jobId: string, errorMessage: string) {
   const now = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     `UPDATE motion_video_jobs
      SET status = 'failed',
          stage_message = 'Video generation paused with an error.',
@@ -165,7 +165,7 @@ function failJob(jobId: string, errorMessage: string) {
   ).run(errorMessage, now, jobId);
 }
 
-function logAutonomousUsage(params: {
+async function logAutonomousUsage(params: {
   userId: string;
   modelId: string;
   providerSlug: string;
@@ -179,14 +179,14 @@ function logAutonomousUsage(params: {
       totalTokens > 0
         ? Math.max(5000, Math.min(45000, Math.round(params.inputTokens * 1.5 + params.outputTokens * 6)))
         : 0;
-    const snap = getUserCreditQuotaSnapshot(params.userId);
+    const snap = await getUserCreditQuotaSnapshot(params.userId);
     const preferTopup = Boolean(
       snap && (snap.dailyCreditsUsed >= snap.dailyCreditLimit || snap.weeklyCreditsUsed >= snap.weeklyCreditLimit)
     );
     const idempKey = 'motion-job-' + crypto.randomUUID();
     let actualCreditsUsed = 0;
     if (creditsToCharge > 0) {
-      const deductRes = deductCreditsAtomic({
+      const deductRes = await deductCreditsAtomic({
         userId: params.userId,
         amount: creditsToCharge,
         description: `Autonomous Motion Video (${params.modelId})`,
@@ -199,7 +199,7 @@ function logAutonomousUsage(params: {
     }
     const estimatedUsd = Number((actualCreditsUsed / 500_000).toFixed(6));
 
-    db.prepare(`
+    await db.prepare(`
       INSERT OR IGNORE INTO usage_logs (
         id, user_id, conversation_id, model_id, provider_slug, mode,
         input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
@@ -225,9 +225,9 @@ function logAutonomousUsage(params: {
   }
 }
 
-function pruneOldUserJobs(userId: string) {
+async function pruneOldUserJobs(userId: string) {
   try {
-    db.prepare(
+    await db.prepare(
       `DELETE FROM motion_video_jobs
        WHERE user_id = ?
          AND status IN ('completed', 'failed', 'canceled')
@@ -257,7 +257,7 @@ async function executeMotionVideoJob(jobId: string): Promise<void> {
 
   const startedAt = Date.now();
   try {
-    const row = db
+    const row = await db
       .prepare('SELECT * FROM motion_video_jobs WHERE id = ? LIMIT 1')
       .get(jobId) as RawJobRow | undefined;
     if (!row) return;
@@ -314,7 +314,7 @@ async function executeMotionVideoJob(jobId: string): Promise<void> {
     let voiceWarning: string | undefined;
     let durationInSeconds = Math.max(8, Math.round(finalScript.split(/\s+/).length / 2.2));
 
-    const adminCfg = getMotionVideoConfig();
+    const adminCfg = await getMotionVideoConfig();
     if (adminCfg.voiceoverEnabled) {
       if (checkCanceled()) return;
       updateJobProgress(
@@ -451,7 +451,7 @@ async function executeMotionVideoJob(jobId: string): Promise<void> {
   }
 }
 
-export function enqueueMotionVideoJob(params: {
+export async function enqueueMotionVideoJob(params: {
   userId: string;
   sessionId: string;
   prompt: string;
@@ -459,8 +459,8 @@ export function enqueueMotionVideoJob(params: {
   storyModelId: string;
   animationModelId: string;
   continuityContext?: string;
-}): MotionVideoJobSummary {
-  const activeCountRow = db
+}): Promise<MotionVideoJobSummary> {
+  const activeCountRow = await db
     .prepare(
       `SELECT COUNT(*) AS cnt FROM motion_video_jobs
        WHERE user_id = ? AND status IN ('queued', 'planning', 'voicing', 'animating', 'verifying')`
@@ -476,7 +476,7 @@ export function enqueueMotionVideoJob(params: {
   const id = `mvjob-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
   const now = new Date().toISOString();
 
-  db.prepare(
+  await db.prepare(
     `INSERT INTO motion_video_jobs (
       id, user_id, session_id, job_type, prompt, aspect_ratio,
       story_model_id, animation_model_id, continuity_context,
@@ -501,15 +501,15 @@ export function enqueueMotionVideoJob(params: {
     void executeMotionVideoJob(id);
   });
 
-  const created = db
+  const created = await db
     .prepare('SELECT * FROM motion_video_jobs WHERE id = ? LIMIT 1')
     .get(id) as RawJobRow;
   return mapSummary(created);
 }
 
-export function listUserMotionJobs(userId: string, limit = 30): MotionVideoJobSummary[] {
+export async function listUserMotionJobs(userId: string, limit = 30): Promise<MotionVideoJobSummary[]> {
   const safeLimit = Math.max(1, Math.min(50, Math.round(limit)));
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT id, user_id, session_id, job_type, prompt, aspect_ratio,
               story_model_id, animation_model_id, continuity_context,
@@ -525,8 +525,8 @@ export function listUserMotionJobs(userId: string, limit = 30): MotionVideoJobSu
   return rows.map(mapSummary);
 }
 
-export function getUserMotionJob(userId: string, jobId: string): MotionVideoJobDetail | null {
-  const row = db
+export async function getUserMotionJob(userId: string, jobId: string): Promise<MotionVideoJobDetail | null> {
+  const row = await db
     .prepare('SELECT * FROM motion_video_jobs WHERE id = ? AND user_id = ? LIMIT 1')
     .get(jobId, userId) as RawJobRow | undefined;
   if (!row) return null;
@@ -546,8 +546,8 @@ export function getUserMotionJob(userId: string, jobId: string): MotionVideoJobD
   };
 }
 
-export function retryUserMotionJob(userId: string, jobId: string): MotionVideoJobSummary | null {
-  const row = db
+export async function retryUserMotionJob(userId: string, jobId: string): Promise<MotionVideoJobSummary | null> {
+  const row = await db
     .prepare('SELECT * FROM motion_video_jobs WHERE id = ? AND user_id = ? LIMIT 1')
     .get(jobId, userId) as RawJobRow | undefined;
   if (!row) return null;
@@ -563,7 +563,7 @@ export function retryUserMotionJob(userId: string, jobId: string): MotionVideoJo
   }
 
   const now = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     `UPDATE motion_video_jobs
      SET status = 'queued',
          progress_pct = 5,
@@ -579,7 +579,7 @@ export function retryUserMotionJob(userId: string, jobId: string): MotionVideoJo
     void executeMotionVideoJob(jobId);
   });
 
-  const updated = db
+  const updated = await db
     .prepare('SELECT * FROM motion_video_jobs WHERE id = ? AND user_id = ? LIMIT 1')
     .get(jobId, userId) as RawJobRow;
   return mapSummary(updated);
@@ -589,8 +589,8 @@ export function retryUserMotionJob(userId: string, jobId: string): MotionVideoJo
  * Cancels an active autonomous Motion Video job owned by the requesting user
  * and aborts its live upstream AI request immediately.
  */
-export function cancelUserMotionJob(userId: string, jobId: string): MotionVideoJobSummary | null {
-  const row = db
+export async function cancelUserMotionJob(userId: string, jobId: string): Promise<MotionVideoJobSummary | null> {
+  const row = await db
     .prepare('SELECT * FROM motion_video_jobs WHERE id = ? AND user_id = ? LIMIT 1')
     .get(jobId, userId) as RawJobRow | undefined;
   if (!row) return null;
@@ -600,7 +600,7 @@ export function cancelUserMotionJob(userId: string, jobId: string): MotionVideoJ
   }
 
   const now = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     `UPDATE motion_video_jobs
      SET status = 'canceled',
          stage_message = 'Generation stopped by user.',
@@ -619,7 +619,7 @@ export function cancelUserMotionJob(userId: string, jobId: string): MotionVideoJ
     jobAbortControllers.delete(jobId);
   }
 
-  const updated = db
+  const updated = await db
     .prepare('SELECT * FROM motion_video_jobs WHERE id = ? AND user_id = ? LIMIT 1')
     .get(jobId, userId) as RawJobRow;
   return mapSummary(updated);
@@ -629,9 +629,9 @@ export function cancelUserMotionJob(userId: string, jobId: string): MotionVideoJ
  * Resumes any motion video jobs that were in-flight before a server restart
  * so users never lose videos even if the server reloads mid-generation.
  */
-export function resumeInterruptedMotionJobs(): number {
+export async function resumeInterruptedMotionJobs(): Promise<number> {
   try {
-    const staleRows = db
+    const staleRows = await db
       .prepare(
         `SELECT id FROM motion_video_jobs
          WHERE status IN ('queued', 'planning', 'voicing', 'animating', 'verifying')

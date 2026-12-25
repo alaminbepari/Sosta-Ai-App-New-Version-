@@ -64,8 +64,8 @@ function detectCodingStack(prompt: string): string | null {
   return null;
 }
 
-export function getUserBehaviorBrain(userId: string): UserBehaviorBrainProfile {
-  const row = db
+export async function getUserBehaviorBrain(userId: string): Promise<UserBehaviorBrainProfile> {
+  const row = await db
     .prepare(
       `SELECT user_id, preferred_language, response_preference, work_domain, coding_stack,
               image_style, video_style, recent_topics_json, activity_counts_json, updated_at
@@ -131,29 +131,29 @@ export function getUserBehaviorBrain(userId: string): UserBehaviorBrainProfile {
   };
 }
 
-export function resetUserBehaviorBrain(userId: string): void {
-  db.prepare('DELETE FROM user_behavior_brain WHERE user_id = ?').run(userId);
+export async function resetUserBehaviorBrain(userId: string): Promise<void> {
+  await db.prepare('DELETE FROM user_behavior_brain WHERE user_id = ?').run(userId);
 }
 
 /**
  * Learns from every user interaction across Chat, Code Studio, Image Studio, Motion Video, and File Studio
  * with zero extra LLM calls.
  */
-export function learnFromUserActivity(params: {
+export async function learnFromUserActivity(params: {
   userId: string;
   mode: BrainActivityMode;
   prompt: string;
   aspectRatio?: string;
   styleHint?: string;
-}): UserBehaviorBrainProfile | null {
+}): Promise<UserBehaviorBrainProfile | null> {
   if (!params.userId) return null;
-  const prefs = getUserCustomInstructions(params.userId);
+  const prefs = await getUserCustomInstructions(params.userId);
   if (!prefs.autoMemoryEnabled) return null;
 
   const cleanPrompt = (params.prompt || '').trim();
   if (cleanPrompt.length < 3) return null;
 
-  const current = getUserBehaviorBrain(params.userId);
+  const current = await getUserBehaviorBrain(params.userId);
   const detectedLang =
     params.mode === 'image' || params.mode === 'video'
       ? null
@@ -191,7 +191,7 @@ export function learnFromUserActivity(params: {
     : [snippet, ...current.recentTopics.filter((t) => t !== snippet)].slice(0, 6);
 
   const now = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     `INSERT INTO user_behavior_brain (
       user_id, preferred_language, response_preference, work_domain, coding_stack,
       image_style, video_style, recent_topics_json, activity_counts_json, updated_at
@@ -236,12 +236,12 @@ export function learnFromUserActivity(params: {
 /**
  * Builds the unified cross-studio Brain context injected into Chat, Code Studio, Image Studio, Motion Video, and File Studio.
  */
-export function buildUnifiedUserBrainPrompt(
+export async function buildUnifiedUserBrainPrompt(
   userId: string,
   activeMode: BrainActivityMode
-): string {
-  const baseMemory = buildMemoryAndInstructionsPrompt(userId);
-  const brain = getUserBehaviorBrain(userId);
+): Promise<string> {
+  const baseMemory = await buildMemoryAndInstructionsPrompt(userId);
+  const brain = await getUserBehaviorBrain(userId);
   const lines: string[] = [];
 
   if (brain.preferredLanguage) lines.push(`- Preferred Language: ${brain.preferredLanguage}`);

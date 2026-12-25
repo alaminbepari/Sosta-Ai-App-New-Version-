@@ -315,12 +315,12 @@ function mapModelRow(
 }
 
 // Public branding & pricing catalog (for Landing Page + Billing)
-workspaceRouter.get('/public/catalog', (_req, res) => {
+workspaceRouter.get('/public/catalog', async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  const planRows = db
+  const planRows = await db
     .prepare('SELECT * FROM subscription_plans WHERE is_active = 1 ORDER BY tier_level ASC')
     .all() as Array<Record<string, unknown>>;
-  const modelRows = db
+  const modelRows = await db
     .prepare(
       `SELECT m.*, p.slug as provider_slug, p.name as provider_name, p.env_key_name, p.is_active as provider_active
        FROM ai_models m
@@ -330,8 +330,8 @@ workspaceRouter.get('/public/catalog', (_req, res) => {
     )
     .all() as Array<Record<string, unknown>>;
 
-  const settings = getSystemSettings();
-  const { globalSystemPrompt: _hiddenPrompt, ...publicRuntimeConfig } = getRuntimeConfig();
+  const settings = await getSystemSettings();
+  const { globalSystemPrompt: _hiddenPrompt, ...publicRuntimeConfig } = await getRuntimeConfig();
   const visibleModels = modelRows
     .map((r) => {
       const m = mapModelRow(r);
@@ -361,22 +361,22 @@ workspaceRouter.get('/public/catalog', (_req, res) => {
         isProviderEnvConfigured('ELEVENLABS_API_KEY') ||
         isProviderEnvConfigured('OPENROUTER_API_KEY'),
     },
-    bdtRate: getManualPaymentConfig().bdtRate,
+    bdtRate: (await getManualPaymentConfig()).bdtRate,
   });
 });
 
-function isProviderActiveBySlug(slug: string): boolean {
-  const row = db
+async function isProviderActiveBySlug(slug: string): Promise<boolean> {
+  const row = await db
     .prepare('SELECT is_active FROM ai_providers WHERE slug = ?')
     .get(slug) as { is_active: number } | undefined;
   return Boolean(row?.is_active);
 }
 
-function enforceMaintenanceGate(
+async function enforceMaintenanceGate(
   req: import('express').Request,
   res: import('express').Response
-): boolean {
-  const runtime = getRuntimeConfig();
+): Promise<boolean> {
+  const runtime = await getRuntimeConfig();
   if (runtime.maintenanceMode && req.authUser?.role !== 'admin') {
     res.status(503).json({
       code: 'MAINTENANCE_MODE',
@@ -387,15 +387,15 @@ function enforceMaintenanceGate(
   return false;
 }
 
-function composeSystemInstruction(
+async function composeSystemInstruction(
   mode: 'chat' | 'writing' | 'coding' | 'file',
   modeOptions?: Record<string, string>,
   isVoiceMode = false
-): string {
+): Promise<string> {
   const base = buildModeSystemInstruction(mode, modeOptions, isVoiceMode);
   const todayIso = new Date().toISOString().slice(0, 10);
   const concisenessDirective = `Today's Date: ${todayIso}. Match answer depth to the user's question—concise for quick queries, structured and thorough for complex ones—without unnecessary repetition.`;
-  const globalPrompt = getRuntimeConfig().globalSystemPrompt;
+  const globalPrompt = (await getRuntimeConfig()).globalSystemPrompt;
   const parts = [base, concisenessDirective];
   if (globalPrompt) {
     parts.push(`Global platform instructions:\n${globalPrompt}`);
@@ -417,11 +417,11 @@ function getGuestTrackingKeys(req: import('express').Request): string[] {
   return keys;
 }
 
-function getGuestChatCount(keys: string[]): number {
+async function getGuestChatCount(keys: string[]): Promise<number> {
   let maxCount = 0;
   const stmt = db.prepare('SELECT chat_count FROM guest_usage WHERE guest_key = ?');
   for (const key of keys) {
-    const row = stmt.get(key) as { chat_count: number } | undefined;
+    const row = (await stmt.get(key)) as { chat_count: number } | undefined;
     if (row && row.chat_count > maxCount) {
       maxCount = row.chat_count;
     }
@@ -429,28 +429,30 @@ function getGuestChatCount(keys: string[]): number {
   return maxCount;
 }
 
-const incrementGuestChatCount = db.transaction((keys: string[]): number => {
-  const current = getGuestChatCount(keys);
-  const nextCount = current + 1;
-  const nowIso = new Date().toISOString();
-  const upsert = db.prepare(`
-    INSERT INTO guest_usage (guest_key, chat_count, updated_at)
-    VALUES (?, ?, ?)
-    ON CONFLICT(guest_key) DO UPDATE SET
-      chat_count = MAX(guest_usage.chat_count, excluded.chat_count),
-      updated_at = excluded.updated_at
-  `);
-  for (const key of keys) {
-    upsert.run(key, nextCount, nowIso);
-  }
-  return nextCount;
-});
+async function incrementGuestChatCount(keys: string[]): Promise<number> {
+  return await db.transaction(async (tx) => {
+    const current = await getGuestChatCount(keys);
+    const nextCount = current + 1;
+    const nowIso = new Date().toISOString();
+    const upsert = tx.prepare(`
+      INSERT INTO guest_usage (guest_key, chat_count, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(guest_key) DO UPDATE SET
+        chat_count = GREATEST(guest_usage.chat_count, excluded.chat_count),
+        updated_at = excluded.updated_at
+    `);
+    for (const key of keys) {
+      await upsert.run(key, nextCount, nowIso);
+    }
+    return nextCount;
+  });
+}
 
-workspaceRouter.get('/chat/guest-status', (req, res) => {
-  const runtime = getRuntimeConfig();
+workspaceRouter.get('/chat/guest-status', async (req, res) => {
+  const runtime = await getRuntimeConfig();
   const limit = runtime.guestChatEnabled ? runtime.guestChatLimit : 0;
   const keys = getGuestTrackingKeys(req);
-  const used = getGuestChatCount(keys);
+  const used = await getGuestChatCount(keys);
   const quota = evaluateGuestChatQuota(used, limit);
   res.json(quota);
 });
@@ -693,9 +695,9 @@ const guestStreamSchema = z.object({
 });
 
 workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+  if (await enforceMaintenanceGate(req, res)) return;
 
-  const runtime = getRuntimeConfig();
+  const runtime = await getRuntimeConfig();
   if (!runtime.guestChatEnabled || runtime.guestChatLimit <= 0) {
     res.status(401).json({
       code: 'GUEST_LIMIT_REACHED',
@@ -716,7 +718,7 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
 
   const activeGuestLimit = runtime.guestChatLimit ?? GUEST_FREE_CHAT_LIMIT;
   const keys = getGuestTrackingKeys(req);
-  const usedBefore = getGuestChatCount(keys);
+  const usedBefore = await getGuestChatCount(keys);
   const quotaCheck = evaluateGuestChatQuota(usedBefore, activeGuestLimit);
 
   if (!quotaCheck.allowed) {
@@ -731,8 +733,8 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
   const requestedModelId = parsed.data.modelId?.trim();
   const fallbackModelId = runtime.defaultNewUserModelId || 'mdl-or-gpt6-luna';
 
-  const loadModelForGuest = (id: string) =>
-    db
+  const loadModelForGuest = async (id: string) =>
+    (await db
       .prepare(
         `SELECT m.*, p.slug as provider_slug, p.name as provider_name, p.base_url,
                 p.env_key_name, p.is_active as provider_active, p.max_retries
@@ -740,9 +742,9 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
          JOIN ai_providers p ON p.id = m.provider_id
          WHERE m.id = ? AND m.is_active = 1 AND p.is_active = 1`
       )
-      .get(id) as Record<string, unknown> | undefined;
+      .get(id)) as Record<string, unknown> | undefined;
 
-  let modelRow = loadModelForGuest(requestedModelId || fallbackModelId);
+  let modelRow = await loadModelForGuest(requestedModelId || fallbackModelId);
   if (modelRow) {
     const candidate = mapModelRow(modelRow);
     const familyAllowed = isModelVisibleForFamilySettings(
@@ -771,7 +773,7 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
   }
 
   if (!modelRow && !requestedModelId) {
-    const freeChatRows = db
+    const freeChatRows = await db
       .prepare(
         `SELECT m.*, p.slug as provider_slug, p.name as provider_name, p.base_url,
                 p.env_key_name, p.is_active as provider_active, p.max_retries
@@ -810,7 +812,7 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
   });
   const effectiveGuestMode: 'chat' | 'writing' | 'coding' =
     guestIntent.kind === 'coding' ? 'coding' : parsed.data.mode;
-  const trioConfig = getTrioAgentConfig();
+  const trioConfig = await getTrioAgentConfig();
   const guestTrioDecision = shouldActivateTrioAgent({
     config: trioConfig,
     requestedAgentMode: parsed.data.agentMode,
@@ -822,7 +824,7 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
   });
   const isGuestTrio = guestTrioDecision.active;
   const guestCandidateRows = isGuestTrio
-    ? (db
+    ? (await db
         .prepare(
           `SELECT m.*, p.slug as provider_slug, p.name as provider_name, p.base_url,
                   p.env_key_name, p.is_active as provider_active, p.max_retries
@@ -840,7 +842,7 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
     configuredGuestBgId !== 'auto' &&
     (parsed.data.autoMode || effectiveGuestMode === 'writing')
   ) {
-    const bgRow = db
+    const bgRow = await db
       .prepare(
         `SELECT m.*, p.slug as provider_slug, p.name as provider_name, p.base_url,
                 p.env_key_name, p.is_active as provider_active, p.max_retries
@@ -881,7 +883,7 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
   });
 
   const startedAt = Date.now();
-  const systemInstruction = composeSystemInstruction(
+  const systemInstruction = await composeSystemInstruction(
     effectiveGuestMode,
     parsed.data.modeOptions,
     Boolean(parsed.data.isVoiceMode)
@@ -912,7 +914,7 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
           ? 'Inline **Image, Poster & Thumbnail Generation** inside SostaAI Chat requires a free signed-in account so your generated images can be saved and downloaded. Click **Sign up for free** or **Log in** at the top right, then ask again right here!'
           : 'Inline **Video Generation** inside SostaAI Chat requires a signed-in account so your generated videos can be saved to your Library. Click **Sign up for free** or **Log in** at the top right, then ask again right here!';
       sendEvent('chunk', { text: signInMsg });
-      const newUsedCount = incrementGuestChatCount(keys);
+      const newUsedCount = await incrementGuestChatCount(keys);
       const updatedQuota = evaluateGuestChatQuota(newUsedCount, activeGuestLimit);
       sendEvent('done', {
         assistantMessageId: 'guest-msg-' + crypto.randomUUID(),
@@ -970,7 +972,7 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
     const guestPriorAssistantContents = (parsed.data.history ?? [])
       .filter((h) => h.role === 'assistant')
       .map((h) => h.content);
-    const guestVisualBrowserCfg = getVisualBrowserConfig();
+    const guestVisualBrowserCfg = await getVisualBrowserConfig();
     const guestVisualBrowserEnabled =
       effectiveGuestMode === 'coding' &&
       guestVisualBrowserCfg.enabled &&
@@ -1091,7 +1093,7 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
       });
     }
 
-    const newUsedCount = incrementGuestChatCount(keys);
+    const newUsedCount = await incrementGuestChatCount(keys);
     const updatedQuota = evaluateGuestChatQuota(newUsedCount, activeGuestLimit);
 
     sendEvent('done', {
@@ -1120,15 +1122,15 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
 });
 
 // Authenticated Models list with plan eligibility
-workspaceRouter.get('/models', requireAuth, (req, res) => {
+workspaceRouter.get('/models', requireAuth, async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  const planRow = db
+  const planRow = await db
     .prepare('SELECT * FROM subscription_plans WHERE id = ?')
     .get(req.authUser!.plan_id) as Record<string, unknown> | undefined;
   const plan = planRow ? mapPlanRow(planRow) : undefined;
-  const runtime = getRuntimeConfig();
+  const runtime = await getRuntimeConfig();
 
-  const modelRows = db
+  const modelRows = await db
     .prepare(
       `SELECT m.*, p.slug as provider_slug, p.name as provider_name, p.env_key_name, p.is_active as provider_active
        FROM ai_models m
@@ -1157,8 +1159,8 @@ workspaceRouter.get('/models', requireAuth, (req, res) => {
 });
 
 // Projects CRUD
-workspaceRouter.get('/projects', requireAuth, (req, res) => {
-  const rows = db
+workspaceRouter.get('/projects', requireAuth, async (req, res) => {
+  const rows = await db
     .prepare(
       `SELECT p.*, (SELECT COUNT(*) FROM conversations c WHERE c.project_id = p.id) as conversation_count
        FROM projects p
@@ -1183,7 +1185,7 @@ const createProjectSchema = z.object({
   name: z.string().min(1).max(80),
 });
 
-workspaceRouter.post('/projects', requireAuth, (req, res) => {
+workspaceRouter.post('/projects', requireAuth, async (req, res) => {
   const parsed = createProjectSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: 'Project name must be between 1 and 80 characters.' });
@@ -1193,7 +1195,7 @@ workspaceRouter.post('/projects', requireAuth, (req, res) => {
   const id = 'proj-' + crypto.randomUUID();
   const name = parsed.data.name.trim();
 
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO projects (id, user_id, name, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?)
   `).run(id, req.authUser!.id, name, nowIso, nowIso);
@@ -1210,8 +1212,8 @@ workspaceRouter.post('/projects', requireAuth, (req, res) => {
   });
 });
 
-workspaceRouter.delete('/projects/:id', requireAuth, (req, res) => {
-  const existing = db
+workspaceRouter.delete('/projects/:id', requireAuth, async (req, res) => {
+  const existing = await db
     .prepare('SELECT user_id FROM projects WHERE id = ?')
     .get(req.params.id) as { user_id: string } | undefined;
 
@@ -1220,14 +1222,14 @@ workspaceRouter.delete('/projects/:id', requireAuth, (req, res) => {
     return;
   }
 
-  const result = db
+  const result = await db
     .prepare('DELETE FROM projects WHERE id = ? AND user_id = ?')
     .run(req.params.id, req.authUser!.id);
   res.json({ ok: true, deleted: result.changes > 0 });
 });
 
 // Conversations CRUD
-workspaceRouter.get('/conversations', requireAuth, (req, res) => {
+workspaceRouter.get('/conversations', requireAuth, async (req, res) => {
   const search = typeof req.query.q === 'string' ? req.query.q.trim() : '';
   const savedOnly = req.query.saved === '1';
   const projectId = typeof req.query.projectId === 'string' ? req.query.projectId.trim() : '';
@@ -1247,12 +1249,12 @@ workspaceRouter.get('/conversations', requireAuth, (req, res) => {
     params.push(projectId);
   }
   if (search) {
-    sql += ' AND c.title LIKE ?';
+    sql += ' AND c.title ILIKE ?';
     params.push(`%${search}%`);
   }
   sql += ' ORDER BY c.is_pinned DESC, c.updated_at DESC LIMIT 100';
 
-  const rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+  const rows = await db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
   const conversations: Conversation[] = rows.map((r) => ({
     id: String(r.id),
     userId: String(r.user_id),
@@ -1276,7 +1278,7 @@ const createConversationSchema = z.object({
   projectId: z.string().min(1).max(100).nullable().optional(),
 });
 
-workspaceRouter.post('/conversations', requireAuth, (req, res) => {
+workspaceRouter.post('/conversations', requireAuth, async (req, res) => {
   const parsed = createConversationSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid conversation parameters.' });
@@ -1288,7 +1290,7 @@ workspaceRouter.post('/conversations', requireAuth, (req, res) => {
   const modelId = parsed.data.modelId || req.authUser!.default_model_id || 'mdl-or-gpt6-luna';
   const projectId = parsed.data.projectId ?? null;
   if (projectId) {
-    const ownedProject = db
+    const ownedProject = await db
       .prepare('SELECT id FROM projects WHERE id = ? AND user_id = ?')
       .get(projectId, req.authUser!.id);
     if (!ownedProject) {
@@ -1297,7 +1299,7 @@ workspaceRouter.post('/conversations', requireAuth, (req, res) => {
     }
   }
 
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO conversations (id, user_id, title, mode, model_id, is_saved, is_pinned, project_id, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?)
   `).run(id, req.authUser!.id, title, parsed.data.mode, modelId, projectId, nowIso, nowIso);
@@ -1319,8 +1321,8 @@ workspaceRouter.post('/conversations', requireAuth, (req, res) => {
   });
 });
 
-workspaceRouter.get('/conversations/:id', requireAuth, (req, res) => {
-  const conv = db
+workspaceRouter.get('/conversations/:id', requireAuth, async (req, res) => {
+  const conv = await db
     .prepare('SELECT * FROM conversations WHERE id = ? AND user_id = ?')
     .get(req.params.id, req.authUser!.id) as Record<string, unknown> | undefined;
 
@@ -1329,7 +1331,7 @@ workspaceRouter.get('/conversations/:id', requireAuth, (req, res) => {
     return;
   }
 
-  const msgRows = db
+  const msgRows = await db
     .prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at ASC')
     .all(req.params.id) as Array<Record<string, unknown>>;
 
@@ -1398,14 +1400,14 @@ const patchConversationSchema = z.object({
   modelId: z.string().min(1).max(100).optional(),
 });
 
-workspaceRouter.patch('/conversations/:id', requireAuth, (req, res) => {
+workspaceRouter.patch('/conversations/:id', requireAuth, async (req, res) => {
   const parsed = patchConversationSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid conversation update.' });
     return;
   }
 
-  const existing = db
+  const existing = await db
     .prepare('SELECT id FROM conversations WHERE id = ? AND user_id = ?')
     .get(req.params.id, req.authUser!.id);
   if (!existing) {
@@ -1415,28 +1417,28 @@ workspaceRouter.patch('/conversations/:id', requireAuth, (req, res) => {
 
   const nowIso = new Date().toISOString();
   if (parsed.data.title !== undefined) {
-    db.prepare('UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?').run(
       parsed.data.title.trim(),
       nowIso,
       req.params.id
     );
   }
   if (parsed.data.isSaved !== undefined) {
-    db.prepare('UPDATE conversations SET is_saved = ?, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE conversations SET is_saved = ?, updated_at = ? WHERE id = ?').run(
       parsed.data.isSaved ? 1 : 0,
       nowIso,
       req.params.id
     );
   }
   if (parsed.data.isPinned !== undefined) {
-    db.prepare('UPDATE conversations SET is_pinned = ?, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE conversations SET is_pinned = ?, updated_at = ? WHERE id = ?').run(
       parsed.data.isPinned ? 1 : 0,
       nowIso,
       req.params.id
     );
   }
   if (parsed.data.projectId !== undefined && parsed.data.projectId !== null) {
-    const ownedProject = db
+    const ownedProject = await db
       .prepare('SELECT id FROM projects WHERE id = ? AND user_id = ?')
       .get(parsed.data.projectId, req.authUser!.id);
     if (!ownedProject) {
@@ -1445,7 +1447,7 @@ workspaceRouter.patch('/conversations/:id', requireAuth, (req, res) => {
     }
   }
   if (parsed.data.modelId !== undefined) {
-    const validModel = db
+    const validModel = await db
       .prepare('SELECT id FROM ai_models WHERE id = ? AND is_active = 1')
       .get(parsed.data.modelId);
     if (!validModel) {
@@ -1455,21 +1457,21 @@ workspaceRouter.patch('/conversations/:id', requireAuth, (req, res) => {
   }
 
   if (parsed.data.projectId !== undefined) {
-    db.prepare('UPDATE conversations SET project_id = ?, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE conversations SET project_id = ?, updated_at = ? WHERE id = ?').run(
       parsed.data.projectId,
       nowIso,
       req.params.id
     );
   }
   if (parsed.data.modelId !== undefined) {
-    db.prepare('UPDATE conversations SET model_id = ?, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE conversations SET model_id = ?, updated_at = ? WHERE id = ?').run(
       parsed.data.modelId,
       nowIso,
       req.params.id
     );
   }
 
-  const updated = db
+  const updated = await db
     .prepare('SELECT * FROM conversations WHERE id = ?')
     .get(req.params.id) as Record<string, unknown>;
   res.json({
@@ -1488,8 +1490,8 @@ workspaceRouter.patch('/conversations/:id', requireAuth, (req, res) => {
   });
 });
 
-workspaceRouter.delete('/conversations/:id', requireAuth, (req, res) => {
-  const existing = db
+workspaceRouter.delete('/conversations/:id', requireAuth, async (req, res) => {
+  const existing = await db
     .prepare('SELECT user_id FROM conversations WHERE id = ?')
     .get(req.params.id) as { user_id: string } | undefined;
 
@@ -1500,15 +1502,14 @@ workspaceRouter.delete('/conversations/:id', requireAuth, (req, res) => {
 
   let deleted = false;
   if (existing) {
-    const deleteTx = db.transaction((convId: string, ownerId: string) => {
-      db.prepare('DELETE FROM messages WHERE conversation_id = ?').run(convId);
-      db.prepare('DELETE FROM workspace_files WHERE conversation_id = ?').run(convId);
-      const result = db
+    deleted = await db.transaction(async (tx) => {
+      await tx.prepare('DELETE FROM messages WHERE conversation_id = ?').run(req.params.id);
+      await tx.prepare('DELETE FROM workspace_files WHERE conversation_id = ?').run(req.params.id);
+      const result = await tx
         .prepare('DELETE FROM conversations WHERE id = ? AND user_id = ?')
-        .run(convId, ownerId);
+        .run(req.params.id, req.authUser!.id);
       return result.changes > 0;
     });
-    deleted = deleteTx(req.params.id, req.authUser!.id);
   }
 
   res.json({ ok: true, deleted });
@@ -1518,14 +1519,14 @@ const messageFeedbackSchema = z.object({
   feedback: z.enum(['like', 'dislike']).nullable(),
 });
 
-workspaceRouter.post('/messages/:id/feedback', requireAuth, (req, res) => {
+workspaceRouter.post('/messages/:id/feedback', requireAuth, async (req, res) => {
   const parsed = messageFeedbackSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid feedback payload.' });
     return;
   }
 
-  const owned = db
+  const owned = await db
     .prepare(
       `SELECT m.id
        FROM messages m
@@ -1539,7 +1540,7 @@ workspaceRouter.post('/messages/:id/feedback', requireAuth, (req, res) => {
     return;
   }
 
-  db.prepare('UPDATE messages SET feedback = ? WHERE id = ?').run(
+  await db.prepare('UPDATE messages SET feedback = ? WHERE id = ?').run(
     parsed.data.feedback,
     req.params.id
   );
@@ -1592,7 +1593,7 @@ const streamChatSchema = z.object({
 });
 
 workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+  if (await enforceMaintenanceGate(req, res)) return;
 
   const parsed = streamChatSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -1601,12 +1602,12 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
   }
 
   const userId = req.authUser!.id;
-  refreshUserBillingCycleIfDue(userId);
+  await refreshUserBillingCycleIfDue(userId);
 
-  const userRow = db
+  const userRow = await db
     .prepare('SELECT id, credits_balance, plan_id FROM users WHERE id = ?')
     .get(userId) as { id: string; credits_balance: number; plan_id: string } | undefined;
-  const planRow = db
+  const planRow = await db
     .prepare('SELECT * FROM subscription_plans WHERE id = ?')
     .get(userRow?.plan_id) as Record<string, unknown> | undefined;
 
@@ -1619,7 +1620,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
   // Validate attachments against admin kill-switch & plan file size limits
   const attachments: AttachmentPayload[] = parsed.data.attachments ?? [];
   if (attachments.length > 0) {
-    if (!getRuntimeConfig().fileUploadEnabled && req.authUser?.role !== 'admin') {
+    if (!(await getRuntimeConfig()).fileUploadEnabled && req.authUser?.role !== 'admin') {
       res.status(403).json({ error: 'File uploads are currently disabled by the administrator.' });
       return;
     }
@@ -1631,7 +1632,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
   }
 
   // Load model + provider
-  const modelRow = db
+  const modelRow = await db
     .prepare(
       `SELECT m.*, p.slug as provider_slug, p.name as provider_name, p.base_url,
               p.env_key_name, p.is_active as provider_active, p.max_retries
@@ -1647,7 +1648,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
   }
 
   const model = mapModelRow(modelRow, plan);
-  const runtimeCfg = getRuntimeConfig();
+  const runtimeCfg = await getRuntimeConfig();
   if (!isModelVisibleForFamilySettings(model, runtimeCfg.providerFamilyVisibility)) {
     res.status(503).json({
       error:
@@ -1672,7 +1673,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
   // Validate conversation and project ownership BEFORE reserving credits so invalid requests never lose credits
   let conversationId = parsed.data.conversationId;
   if (conversationId) {
-    const ownConv = db
+    const ownConv = await db
       .prepare('SELECT id FROM conversations WHERE id = ? AND user_id = ?')
       .get(conversationId, userId);
     if (!ownConv) {
@@ -1680,7 +1681,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
       return;
     }
   } else if (parsed.data.projectId) {
-    const ownedProject = db
+    const ownedProject = await db
       .prepare('SELECT id FROM projects WHERE id = ? AND user_id = ?')
       .get(parsed.data.projectId, userId);
     if (!ownedProject) {
@@ -1691,7 +1692,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
 
   // Enforce 3-layer Daily + Weekly + Fair-Use Chat Quota before creating conversation/messages
   const chatQuotaTier = classifyChatModelQuotaTier(model.minPlanTier);
-  const chatQuotaCheck = checkUserQuotaBeforeAction({
+  const chatQuotaCheck = await checkUserQuotaBeforeAction({
     userId,
     action: 'chat',
     chatTier: chatQuotaTier,
@@ -1712,7 +1713,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
   // Ensure or create conversation
   const nowIso = new Date().toISOString();
   if (conversationId) {
-    db.prepare('UPDATE conversations SET model_id = ?, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE conversations SET model_id = ?, updated_at = ? WHERE id = ?').run(
       model.id,
       nowIso,
       conversationId
@@ -1720,7 +1721,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
   } else {
     conversationId = 'conv-' + crypto.randomUUID();
     const autoTitle = parsed.data.content.replace(/\s+/g, ' ').trim().slice(0, 62) || 'New Conversation';
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO conversations (id, user_id, title, mode, model_id, is_saved, is_pinned, project_id, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?)
     `).run(
@@ -1737,23 +1738,23 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
 
   // Handle edit-previous-message or regenerate
   if (parsed.data.replaceFromMessageId) {
-    const targetMsg = db
+    const targetMsg = await db
       .prepare('SELECT created_at FROM messages WHERE id = ? AND conversation_id = ?')
       .get(parsed.data.replaceFromMessageId, conversationId) as { created_at: string } | undefined;
     if (targetMsg) {
-      db.prepare('DELETE FROM messages WHERE conversation_id = ? AND created_at >= ?').run(
+      await db.prepare('DELETE FROM messages WHERE conversation_id = ? AND created_at >= ?').run(
         conversationId,
         targetMsg.created_at
       );
     }
   } else if (parsed.data.regenerate) {
-    const lastAssistant = db
+    const lastAssistant = await db
       .prepare(
         "SELECT id FROM messages WHERE conversation_id = ? AND role = 'assistant' ORDER BY created_at DESC LIMIT 1"
       )
       .get(conversationId) as { id: string } | undefined;
     if (lastAssistant) {
-      db.prepare('DELETE FROM messages WHERE id = ?').run(lastAssistant.id);
+      await db.prepare('DELETE FROM messages WHERE id = ?').run(lastAssistant.id);
     }
   }
 
@@ -1762,7 +1763,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
   if (!parsed.data.regenerate) {
     userMessageId = 'msg-' + crypto.randomUUID();
     const estInput = estimateTokenCount(parsed.data.content);
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO messages (
         id, conversation_id, role, content, model_id, attachments_json,
         input_tokens, output_tokens, credits_charged, created_at
@@ -1786,7 +1787,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
   }
 
   // Load full un-trimmed conversation history for the selected AI model
-  const historyRows = db
+  const historyRows = await db
     .prepare('SELECT role, content, attachments_json FROM messages WHERE conversation_id = ? ORDER BY created_at ASC')
     .all(conversationId) as Array<{ role: 'user' | 'assistant' | 'system'; content: string; attachments_json: string }>;
 
@@ -1794,7 +1795,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
   let effectiveModel = model;
 
   const hasWorkspaceDbFiles = Boolean(
-    db.prepare('SELECT 1 FROM workspace_files WHERE conversation_id = ? LIMIT 1').get(conversationId)
+    await db.prepare('SELECT 1 FROM workspace_files WHERE conversation_id = ? LIMIT 1').get(conversationId)
   );
   const hasCodingHistory =
     hasWorkspaceDbFiles ||
@@ -1806,7 +1807,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
     hasExistingCodingArtifacts: hasCodingHistory,
   });
   const effectiveAuthMode = authIntent.kind === 'coding' ? 'coding' : parsed.data.mode;
-  const authTrioConfig = getTrioAgentConfig();
+  const authTrioConfig = await getTrioAgentConfig();
   const authTrioDecision = shouldActivateTrioAgent({
     config: authTrioConfig,
     requestedAgentMode: parsed.data.agentMode,
@@ -1819,7 +1820,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
   });
   let isAuthTrio = authTrioDecision.active;
   if (isAuthTrio) {
-    const trioQuotaCheck = checkUserQuotaBeforeAction({
+    const trioQuotaCheck = await checkUserQuotaBeforeAction({
       userId,
       action: 'trio',
     });
@@ -1837,7 +1838,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
     }
   }
   const candidateModelRows = isAuthTrio
-    ? (db
+    ? (await db
         .prepare(
           `SELECT m.*, p.slug as provider_slug, p.name as provider_name, p.base_url,
                   p.env_key_name, p.is_active as provider_active, p.max_retries
@@ -1855,7 +1856,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
     configuredBgId !== 'auto' &&
     (parsed.data.autoMode || effectiveAuthMode === 'writing')
   ) {
-    const bgRow = db
+    const bgRow = await db
       .prepare(
         `SELECT m.*, p.slug as provider_slug, p.name as provider_name, p.base_url,
                 p.env_key_name, p.is_active as provider_active, p.max_retries
@@ -1888,7 +1889,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
     attachments: JSON.parse(m.attachments_json || '[]') as AttachmentPayload[],
   }));
 
-  const userPrefs = getUserCustomInstructions(userId);
+  const userPrefs = await getUserCustomInstructions(userId);
   const shouldCompactContext = userPrefs.autoCompactionEnabled || rawRouterMessages.length > 16;
   const compacted = shouldCompactContext
     ? compactMessagesIfNeeded(rawRouterMessages, effectiveModel.maxInputTokens || 128000)
@@ -1898,7 +1899,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
   if (!parsed.data.regenerate) {
     try {
       extractAndSaveMemoriesFromTurn(userId, parsed.data.content, conversationId);
-      learnFromUserActivity({
+      await learnFromUserActivity({
         userId,
         mode: effectiveAuthMode,
         prompt: parsed.data.content,
@@ -1928,18 +1929,18 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
   });
 
   const startedAt = Date.now();
-  const baseSystemInstruction = composeSystemInstruction(
+  const baseSystemInstruction = await composeSystemInstruction(
     effectiveAuthMode,
     parsed.data.modeOptions,
     Boolean(parsed.data.isVoiceMode)
   );
   const activeSkills =
     parsed.data.skillIds && parsed.data.skillIds.length > 0
-      ? loadOwnedActiveSkillsByIds(userId, parsed.data.skillIds)
+      ? await loadOwnedActiveSkillsByIds(userId, parsed.data.skillIds)
       : [];
   const skillsSystemBlock = formatActiveSkillsSystemBlock(activeSkills);
-  const memoryBlock = buildUnifiedUserBrainPrompt(userId, effectiveAuthMode);
-  const convRowForProject = db
+  const memoryBlock = await buildUnifiedUserBrainPrompt(userId, effectiveAuthMode);
+  const convRowForProject = await db
     .prepare('SELECT project_id FROM conversations WHERE id = ?')
     .get(conversationId) as { project_id: string | null } | undefined;
   let knowledgeRagBlock = '';
@@ -1948,7 +1949,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
     for (const att of attachments) {
       if (att.textContent && att.textContent.trim().length > 80) {
         try {
-          const doc = ingestProjectKnowledgeDoc({
+          const doc = await ingestProjectKnowledgeDoc({
             userId,
             projectId: convRowForProject.project_id,
             fileName: att.name,
@@ -1989,7 +1990,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
 
   try {
     // Background Hybrid File & Image Generation directly inside Main Chat (Admin-controlled)
-    const fileStudioCfg = getFileStudioConfig();
+    const fileStudioCfg = await getFileStudioConfig();
     const isAdminUser = req.authUser?.role === 'admin';
     const isBanglaOrBanglishPrompt =
       /[\u0980-\u09FF]|\b(?:amk|amar|kore\s*dau|kore\s*dao|banau|banao|baniye|er\s*jonno|posno|proshno|tmi|tumi|chai|lagbe|dorkar|chobi|postar|thambnail)\b/i.test(
@@ -2009,20 +2010,20 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         sendEvent('chunk', { text: upgradeNote });
         const completedIso = new Date().toISOString();
         const assistantMsgId = 'msg-' + crypto.randomUUID();
-        db.prepare(`
+        await db.prepare(`
           INSERT INTO messages (
             id, conversation_id, role, content, model_id, attachments_json,
             input_tokens, output_tokens, credits_charged, agent_steps_json, generated_media_json, created_at
           ) VALUES (?, ?, 'assistant', ?, ?, '[]', 0, 0, 0, '[]', '[]', ?)
         `).run(assistantMsgId, conversationId, upgradeNote, effectiveModel.id, completedIso);
-        db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(completedIso, conversationId);
+        await db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(completedIso, conversationId);
         sendEvent('done', {
           conversationId,
           assistantMessageId: assistantMsgId,
           inputTokens: 0,
           outputTokens: 0,
           creditsUsed: 0,
-          quotaStatus: getUserQuotaStatus(userId),
+          quotaStatus: await getUserQuotaStatus(userId),
           latencyMs: Date.now() - startedAt,
           agentSteps: [],
         });
@@ -2040,7 +2041,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
 
       if (chosenFormat) {
         if (!isAdminUser && fileStudioCfg.maxDailyGenerations > 0) {
-          const usedToday = countUserFileStudioItemsToday(userId);
+          const usedToday = await countUserFileStudioItemsToday(userId);
           if (usedToday >= fileStudioCfg.maxDailyGenerations) {
             throw new Error(
               isBanglaOrBanglishPrompt
@@ -2059,7 +2060,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         let deductedFileCredits = false;
 
         if (fileCreditCost > 0) {
-          const userRow = db
+          const userRow = await db
             .prepare('SELECT credits_balance FROM users WHERE id = ?')
             .get(userId) as { credits_balance: number } | undefined;
           const currentBal = Number(userRow?.credits_balance ?? 0);
@@ -2068,7 +2069,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
               `Insufficient credits. Creating this ${chosenFormat.toUpperCase()} file requires ${fileCreditCost} credit${fileCreditCost === 1 ? '' : 's'}.`
             );
           }
-          db.prepare('UPDATE users SET credits_balance = credits_balance - ?, updated_at = ? WHERE id = ?').run(
+          await db.prepare('UPDATE users SET credits_balance = credits_balance - ?, updated_at = ? WHERE id = ?').run(
             fileCreditCost,
             new Date().toISOString(),
             userId
@@ -2224,7 +2225,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
           const completedIso = new Date().toISOString();
           const generatedMediaList: GeneratedMediaItem[] = [fileMediaItem];
 
-          db.prepare(`
+          await db.prepare(`
             INSERT INTO messages (
               id, conversation_id, role, content, model_id, attachments_json,
               input_tokens, output_tokens, credits_charged, agent_steps_json, generated_media_json, created_at
@@ -2239,9 +2240,9 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
             JSON.stringify(generatedMediaList),
             completedIso
           );
-          db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(completedIso, conversationId);
+          await db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(completedIso, conversationId);
           const usageLogId = 'usg-' + crypto.randomUUID();
-          db.prepare(`
+          await db.prepare(`
             INSERT OR IGNORE INTO usage_logs (
               id, user_id, conversation_id, model_id, provider_slug, mode,
               input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
@@ -2271,7 +2272,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
             outputTokens: 0,
             creditsUsed: fileCreditCost,
             ...(typeof updatedBalance === 'number' ? { creditsBalance: updatedBalance } : {}),
-            quotaStatus: getUserQuotaStatus(userId),
+            quotaStatus: await getUserQuotaStatus(userId),
             latencyMs,
             agentSteps: stepList,
             generatedMedia: generatedMediaList,
@@ -2280,7 +2281,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
           return;
         } catch (fileErr) {
           if (deductedFileCredits && fileCreditCost > 0) {
-            db.prepare('UPDATE users SET credits_balance = credits_balance + ?, updated_at = ? WHERE id = ?').run(
+            await db.prepare('UPDATE users SET credits_balance = credits_balance + ?, updated_at = ? WHERE id = ?').run(
               fileCreditCost,
               new Date().toISOString(),
               userId
@@ -2300,7 +2301,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         (isAdminUser || fileStudioCfg.enabledFormats.includes('image'))
       ) {
         if (!isAdminUser && fileStudioCfg.maxDailyGenerations > 0) {
-          const usedToday = countUserFileStudioItemsToday(userId);
+          const usedToday = await countUserFileStudioItemsToday(userId);
           if (usedToday >= fileStudioCfg.maxDailyGenerations) {
             throw new Error(
               isBanglaOrBanglishPrompt
@@ -2315,7 +2316,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         let deductedImgCredits = false;
 
         if (imgCreditCost > 0) {
-          const userRow = db
+          const userRow = await db
             .prepare('SELECT credits_balance FROM users WHERE id = ?')
             .get(userId) as { credits_balance: number } | undefined;
           const currentBal = Number(userRow?.credits_balance ?? 0);
@@ -2324,7 +2325,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
               `Insufficient credits. Generating an image requires ${imgCreditCost} credit${imgCreditCost === 1 ? '' : 's'}.`
             );
           }
-          db.prepare('UPDATE users SET credits_balance = credits_balance - ?, updated_at = ? WHERE id = ?').run(
+          await db.prepare('UPDATE users SET credits_balance = credits_balance - ?, updated_at = ? WHERE id = ?').run(
             imgCreditCost,
             new Date().toISOString(),
             userId
@@ -2406,7 +2407,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
           const assistantMsgId = 'msg-' + crypto.randomUUID();
           const completedIso = new Date().toISOString();
 
-          db.prepare(`
+          await db.prepare(`
             INSERT INTO messages (
               id, conversation_id, role, content, model_id, attachments_json,
               input_tokens, output_tokens, credits_charged, agent_steps_json, generated_media_json, created_at
@@ -2421,9 +2422,9 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
             JSON.stringify([persistedMediaItem]),
             completedIso
           );
-          db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(completedIso, conversationId);
+          await db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(completedIso, conversationId);
           const usageLogId = 'usg-' + crypto.randomUUID();
-          db.prepare(`
+          await db.prepare(`
             INSERT OR IGNORE INTO usage_logs (
               id, user_id, conversation_id, model_id, provider_slug, mode,
               input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
@@ -2453,7 +2454,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
             outputTokens: 0,
             creditsUsed: imgCreditCost,
             ...(typeof updatedBalance === 'number' ? { creditsBalance: updatedBalance } : {}),
-            quotaStatus: getUserQuotaStatus(userId),
+            quotaStatus: await getUserQuotaStatus(userId),
             latencyMs,
             agentSteps: stepList,
             generatedMedia: [liveMediaItem],
@@ -2462,7 +2463,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
           return;
         } catch (imgErr) {
           if (deductedImgCredits && imgCreditCost > 0) {
-            db.prepare('UPDATE users SET credits_balance = credits_balance + ?, updated_at = ? WHERE id = ?').run(
+            await db.prepare('UPDATE users SET credits_balance = credits_balance + ?, updated_at = ? WHERE id = ?').run(
               imgCreditCost,
               new Date().toISOString(),
               userId
@@ -2505,7 +2506,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
       const completedIso = new Date().toISOString();
       const generatedMediaList: GeneratedMediaItem[] = [mediaRes.mediaItem];
 
-      db.prepare(`
+      await db.prepare(`
         INSERT INTO messages (
           id, conversation_id, role, content, model_id, attachments_json,
           input_tokens, output_tokens, credits_charged, agent_steps_json, generated_media_json, created_at
@@ -2520,13 +2521,13 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         JSON.stringify(generatedMediaList),
         completedIso
       );
-      db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(completedIso, conversationId);
+      await db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(completedIso, conversationId);
       const mediaWeight =
         authIntent.kind === 'image'
           ? getImageQuotaWeight({ modelId: mediaRes.model.id, modelKey: mediaRes.model.modelKey })
           : 1;
       const usageLogId = 'usg-' + crypto.randomUUID();
-      db.prepare(`
+      await db.prepare(`
         INSERT OR IGNORE INTO usage_logs (
           id, user_id, conversation_id, model_id, provider_slug, mode,
           input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
@@ -2559,7 +2560,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
         outputTokens: 0,
         creditsUsed: mediaRes.creditsUsed,
         creditsBalance: mediaRes.creditsBalance,
-        quotaStatus: getUserQuotaStatus(userId),
+        quotaStatus: await getUserQuotaStatus(userId),
         latencyMs,
         agentSteps: mediaRes.steps,
         generatedMedia: generatedMediaList,
@@ -2569,10 +2570,10 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
     }
 
     const requestedMcpIds = parsed.data.mcpServerIds ?? [];
-    const mcpGlobalCfg = getMcpGlobalConfig();
+    const mcpGlobalCfg = await getMcpGlobalConfig();
     const activeMcpServers =
       requestedMcpIds.length > 0
-        ? loadDecryptedMcpServersByIds({
+        ? await loadDecryptedMcpServersByIds({
             userId,
             planSlug: plan.slug,
             isAdmin: req.authUser?.role === 'admin',
@@ -2645,7 +2646,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
       .filter((m) => m.role === 'assistant')
       .map((m) => m.content);
 
-    const authVisualBrowserCfg = getVisualBrowserConfig();
+    const authVisualBrowserCfg = await getVisualBrowserConfig();
     const authVisualBrowserEnabled =
       effectiveAuthMode === 'coding' &&
       authVisualBrowserCfg.enabled &&
@@ -2892,7 +2893,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
       actualProviderSlug !== effectiveModel.providerSlug &&
       result.actualModelKey
     ) {
-      const actualCatalogPricing = db
+      const actualCatalogPricing = await db
         .prepare(
           `SELECT m.provider_input_cost_per_1m, m.provider_output_cost_per_1m
            FROM ai_models m
@@ -2924,7 +2925,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
 
     let finalBalance = userRow.credits_balance;
     if (creditsUsed > 0) {
-      const deductRes = deductCreditsAtomic({
+      const deductRes = await deductCreditsAtomic({
         userId,
         amount: creditsUsed,
         description: `Chat: ${effectiveModel.displayName}`,
@@ -2939,7 +2940,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
     const assistantMsgId = 'msg-' + crypto.randomUUID();
     const completedIso = new Date().toISOString();
 
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO messages (
         id, conversation_id, role, content, model_id, attachments_json,
         input_tokens, output_tokens, credits_charged, agent_steps_json,
@@ -2959,11 +2960,11 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
       completedIso
     );
 
-    db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(completedIso, conversationId);
+    await db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(completedIso, conversationId);
 
     const usageLogId = 'usg-' + crypto.randomUUID();
     const chatStatus = abortController.signal.aborted ? 'aborted' : 'success';
-    db.prepare(`
+    await db.prepare(`
       INSERT OR IGNORE INTO usage_logs (
         id, user_id, conversation_id, model_id, provider_slug, mode,
         input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
@@ -2999,7 +3000,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
       outputTokens: result.outputTokens,
       creditsUsed: totalCharged,
       creditsBalance: finalBalance,
-      quotaStatus: getUserQuotaStatus(userId),
+      quotaStatus: await getUserQuotaStatus(userId),
       latencyMs,
       agentSteps: result.agentSteps ?? [],
       reasoningText: result.reasoningText || undefined,
@@ -3017,7 +3018,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
       /disabled by the administrator|quota|limit|fair-use|resets in|upgrade/i.test(rawMessage)
         ? rawMessage
         : parseFriendlyProviderError(rawMessage, 'chat');
-    db.prepare(`
+    await db.prepare(`
       INSERT OR IGNORE INTO usage_logs (
         id, user_id, conversation_id, model_id, provider_slug, mode,
         input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
@@ -3052,12 +3053,12 @@ function getGuestVoiceKeys(req: import('express').Request): string[] {
   return getGuestTrackingKeys(req).map((k) => `voice:${k}`);
 }
 
-function enforceVoiceAuthOrGuestQuota(
+async function enforceVoiceAuthOrGuestQuota(
   req: import('express').Request,
   res: import('express').Response
-): boolean {
+): Promise<boolean> {
   if (req.authUser) return false;
-  const runtime = getRuntimeConfig();
+  const runtime = await getRuntimeConfig();
   if (!runtime.guestChatEnabled || runtime.guestChatLimit <= 0) {
     res.status(401).json({
       code: 'GUEST_LIMIT_REACHED',
@@ -3067,7 +3068,7 @@ function enforceVoiceAuthOrGuestQuota(
   }
   const activeGuestLimit = runtime.guestChatLimit ?? GUEST_FREE_CHAT_LIMIT;
   const chatKeys = getGuestTrackingKeys(req);
-  const used = getGuestChatCount(chatKeys);
+  const used = await getGuestChatCount(chatKeys);
   const quota = evaluateGuestChatQuota(used, activeGuestLimit);
   if (!quota.allowed) {
     res.status(401).json({
@@ -3081,7 +3082,7 @@ function enforceVoiceAuthOrGuestQuota(
   // invoke unlimited paid transcription/TTS requests with 0 chat turns.
   const maxGuestVoiceCalls = Math.max(2, activeGuestLimit * 2);
   const voiceKeys = getGuestVoiceKeys(req);
-  const voiceUsed = getGuestChatCount(voiceKeys);
+  const voiceUsed = await getGuestChatCount(voiceKeys);
   if (voiceUsed >= maxGuestVoiceCalls) {
     res.status(401).json({
       code: 'GUEST_LIMIT_REACHED',
@@ -3093,13 +3094,13 @@ function enforceVoiceAuthOrGuestQuota(
 }
 
 workspaceRouter.post('/voice/transcribe', optionalAuth, voiceRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
-  const runtime = getRuntimeConfig();
+  if (await enforceMaintenanceGate(req, res)) return;
+  const runtime = await getRuntimeConfig();
   if (!runtime.voiceChatEnabled && req.authUser?.role !== 'admin') {
     res.status(403).json({ error: 'Voice input is currently disabled by the administrator.' });
     return;
   }
-  if (enforceVoiceAuthOrGuestQuota(req, res)) return;
+  if (await enforceVoiceAuthOrGuestQuota(req, res)) return;
 
   const parsed = voiceTranscribeSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
@@ -3108,7 +3109,7 @@ workspaceRouter.post('/voice/transcribe', optionalAuth, voiceRateLimit, async (r
   }
 
   const openrouterVoiceReady =
-    isProviderActiveBySlug('openrouter') && Boolean(resolveProviderApiKey('OPENROUTER_API_KEY'));
+    await isProviderActiveBySlug('openrouter') && Boolean(resolveProviderApiKey('OPENROUTER_API_KEY'));
 
   if (!openrouterVoiceReady) {
     res.status(503).json({
@@ -3121,7 +3122,7 @@ workspaceRouter.post('/voice/transcribe', optionalAuth, voiceRateLimit, async (r
   const isAdmin = req.authUser?.role === 'admin';
   const transcribeCredits = userId && !isAdmin ? 2000 : 0;
   if (userId && !isAdmin && transcribeCredits > 0) {
-    const snap = getUserCreditQuotaSnapshot(userId);
+    const snap = await getUserCreditQuotaSnapshot(userId);
     if (!snap || snap.creditsBalance + snap.topupCredits < transcribeCredits) {
       res.status(402).json({
         error: 'Insufficient credits for voice transcription. Please top up credits or upgrade your plan.',
@@ -3141,7 +3142,7 @@ workspaceRouter.post('/voice/transcribe', optionalAuth, voiceRateLimit, async (r
         'Automatically detect the spoken language(s) and transcribe this audio verbatim in its exact original language without translating or adding commentary. Output only the spoken transcript. If there is only silence or background noise with no speech, output an empty string.',
     });
     if (!req.authUser) {
-      incrementGuestChatCount(getGuestVoiceKeys(req));
+      await incrementGuestChatCount(getGuestVoiceKeys(req));
     } else if (userId && !isAdmin && transcribeCredits > 0) {
       chargeVoiceStudioUsage({
         userId,
@@ -3173,13 +3174,13 @@ const voiceSpeakSchema = z.object({
 });
 
 workspaceRouter.post('/voice/speak', optionalAuth, voiceRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
-  const runtime = getRuntimeConfig();
+  if (await enforceMaintenanceGate(req, res)) return;
+  const runtime = await getRuntimeConfig();
   if (!runtime.voiceChatEnabled && req.authUser?.role !== 'admin') {
     res.status(403).json({ error: 'Voice output is currently disabled by the administrator.' });
     return;
   }
-  if (enforceVoiceAuthOrGuestQuota(req, res)) return;
+  if (await enforceVoiceAuthOrGuestQuota(req, res)) return;
 
   const parsed = voiceSpeakSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
@@ -3194,7 +3195,7 @@ workspaceRouter.post('/voice/speak', optionalAuth, voiceRateLimit, async (req, r
   }
 
   const geminiVoiceReady =
-    isProviderActiveBySlug('google') && Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
+    await isProviderActiveBySlug('google') && Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
   const hasAnyTtsProvider = geminiVoiceReady || isAnyServerTtsConfigured();
 
   if (!hasAnyTtsProvider) {
@@ -3209,7 +3210,7 @@ workspaceRouter.post('/voice/speak', optionalAuth, voiceRateLimit, async (req, r
   const speakCredits =
     userId && !isAdmin ? Math.max(1500, Math.ceil((cleanText.length / 1000) * 5000)) : 0;
   if (userId && !isAdmin && speakCredits > 0) {
-    const snap = getUserCreditQuotaSnapshot(userId);
+    const snap = await getUserCreditQuotaSnapshot(userId);
     if (!snap || snap.creditsBalance + snap.topupCredits < speakCredits) {
       res.status(402).json({
         error: 'Insufficient credits for neural speech output. Please top up credits or upgrade your plan.',
@@ -3252,7 +3253,7 @@ workspaceRouter.post('/voice/speak', optionalAuth, voiceRateLimit, async (req, r
     }
 
     if (!req.authUser) {
-      incrementGuestChatCount(getGuestVoiceKeys(req));
+      await incrementGuestChatCount(getGuestVoiceKeys(req));
     } else if (userId && !isAdmin && speakCredits > 0) {
       chargeVoiceStudioUsage({
         userId,
@@ -3282,8 +3283,8 @@ const fileExtractSchema = z.object({
 });
 
 workspaceRouter.post('/files/extract', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
-  if (!getRuntimeConfig().fileUploadEnabled && req.authUser?.role !== 'admin') {
+  if (await enforceMaintenanceGate(req, res)) return;
+  if (!(await getRuntimeConfig()).fileUploadEnabled && req.authUser?.role !== 'admin') {
     res.status(403).json({ error: 'File uploads are currently disabled by the administrator.' });
     return;
   }
@@ -3294,11 +3295,11 @@ workspaceRouter.post('/files/extract', requireAuth, aiRateLimit, async (req, res
   }
 
   const userId = req.authUser!.id;
-  const userRow = db
+  const userRow = await db
     .prepare('SELECT plan_id FROM users WHERE id = ?')
     .get(userId) as { plan_id: string } | undefined;
   const planRow = userRow
-    ? (db
+    ? (await db
         .prepare('SELECT max_file_size_mb FROM subscription_plans WHERE id = ?')
         .get(userRow.plan_id) as { max_file_size_mb: number } | undefined)
     : undefined;
@@ -3354,7 +3355,7 @@ const structuredOutputRequestSchema = z.object({
 });
 
 workspaceRouter.post('/structured-output', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+  if (await enforceMaintenanceGate(req, res)) return;
   const parsed = structuredOutputRequestSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid structured output request.' });
@@ -3369,13 +3370,13 @@ workspaceRouter.post('/structured-output', requireAuth, aiRateLimit, async (req,
 
   const userId = req.authUser!.id;
   const isAdmin = req.authUser?.role === 'admin';
-  refreshUserBillingCycleIfDue(userId);
+  await refreshUserBillingCycleIfDue(userId);
 
-  const userRow = db
+  const userRow = await db
     .prepare('SELECT id, credits_balance, plan_id FROM users WHERE id = ?')
     .get(userId) as { id: string; credits_balance: number; plan_id: string } | undefined;
   const planRow = userRow
-    ? (db
+    ? (await db
         .prepare('SELECT * FROM subscription_plans WHERE id = ?')
         .get(userRow.plan_id) as Record<string, unknown> | undefined)
     : undefined;
@@ -3386,7 +3387,7 @@ workspaceRouter.post('/structured-output', requireAuth, aiRateLimit, async (req,
   const plan = mapPlanRow(planRow);
 
   if (!isAdmin) {
-    const quotaCheck = checkUserQuotaBeforeAction({ userId, action: 'chat' });
+    const quotaCheck = await checkUserQuotaBeforeAction({ userId, action: 'chat' });
     if (!quotaCheck.allowed) {
       res.status(429).json({
         code: quotaCheck.code,
@@ -3397,7 +3398,7 @@ workspaceRouter.post('/structured-output', requireAuth, aiRateLimit, async (req,
     }
   }
 
-  const row = db
+  const row = await db
     .prepare(
       `SELECT m.*, p.slug AS provider_slug, p.name AS provider_name, p.base_url,
               p.env_key_name, p.is_active AS provider_active, p.max_retries
@@ -3447,7 +3448,7 @@ workspaceRouter.post('/structured-output', requireAuth, aiRateLimit, async (req,
       signal: AbortSignal.timeout(90_000),
     });
 
-    db.prepare(`
+    await db.prepare(`
       INSERT OR IGNORE INTO usage_logs (
         id, user_id, conversation_id, model_id, provider_slug, mode,
         input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
@@ -3497,8 +3498,8 @@ const imageGenSchema = z.object({
 });
 
 workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
-  if (!getRuntimeConfig().imageStudioEnabled && req.authUser?.role !== 'admin') {
+  if (await enforceMaintenanceGate(req, res)) return;
+  if (!(await getRuntimeConfig()).imageStudioEnabled && req.authUser?.role !== 'admin') {
     res.status(403).json({ error: 'Image Studio is currently disabled by the administrator.' });
     return;
   }
@@ -3510,9 +3511,9 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
   }
 
   const userId = req.authUser!.id;
-  refreshUserBillingCycleIfDue(userId);
+  await refreshUserBillingCycleIfDue(userId);
   try {
-    learnFromUserActivity({
+    await learnFromUserActivity({
       userId,
       mode: 'image',
       prompt: parsed.data.prompt,
@@ -3522,11 +3523,11 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
     // Non-fatal brain learning failure
   }
 
-  const userRow = db
+  const userRow = await db
     .prepare('SELECT id, credits_balance, plan_id FROM users WHERE id = ?')
     .get(userId) as { id: string; credits_balance: number; plan_id: string } | undefined;
   const planRow = userRow
-    ? (db
+    ? (await db
         .prepare('SELECT * FROM subscription_plans WHERE id = ?')
         .get(userRow.plan_id) as Record<string, unknown> | undefined)
     : undefined;
@@ -3546,7 +3547,7 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
     return;
   }
 
-  const modelRow = db
+  const modelRow = await db
     .prepare(
       `SELECT m.*, p.slug as provider_slug, p.name as provider_name, p.base_url, p.env_key_name, p.is_active as provider_active
        FROM ai_models m
@@ -3580,7 +3581,7 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
     modelKey: model.modelKey,
     imageSize: parsed.data.imageSize,
   });
-  const imageQuotaCheck = checkUserQuotaBeforeAction({
+  const imageQuotaCheck = await checkUserQuotaBeforeAction({
     userId,
     action: 'image',
     imageWeight,
@@ -3627,7 +3628,7 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
     const galleryId = 'img-' + crypto.randomUUID();
     let finalBalance = userRow.credits_balance;
     if (finalCreditsUsed > 0) {
-      const deductRes = deductCreditsAtomic({
+      const deductRes = await deductCreditsAtomic({
         userId,
         amount: finalCreditsUsed,
         description: `Image: ${model.displayName}`,
@@ -3648,7 +3649,7 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
         dataUrl: generated.imageDataUrl,
       })) || generated.imageDataUrl;
 
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO media_gallery (
         id, user_id, kind, prompt, revised_prompt, model_id, model_name,
         aspect_ratio, resolution, duration, interaction_id, mime_type,
@@ -3669,7 +3670,7 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
       nowIso
     );
     // Keep latest 40 images per user (and clean up any pruned R2 objects)
-    const evictedImages = db
+    const evictedImages = await db
       .prepare(
         `SELECT media_data_url FROM media_gallery
          WHERE user_id = ? AND kind = 'image' AND id NOT IN (
@@ -3677,7 +3678,7 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
          )`
       )
       .all(userId, userId) as Array<{ media_data_url: string }>;
-    db.prepare(`
+    await db.prepare(`
       DELETE FROM media_gallery
       WHERE user_id = ? AND kind = 'image' AND id NOT IN (
         SELECT id FROM media_gallery WHERE user_id = ? AND kind = 'image' ORDER BY created_at DESC LIMIT 40
@@ -3691,7 +3692,7 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
 
     const imageUsageLogId = 'usg-' + crypto.randomUUID();
     const imageInputTokens = estimateTokenCount(parsed.data.prompt);
-    db.prepare(`
+    await db.prepare(`
       INSERT OR IGNORE INTO usage_logs (
         id, user_id, conversation_id, model_id, provider_slug, mode,
         input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
@@ -3724,7 +3725,7 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
       revisedPrompt: generated.revisedPrompt,
       creditsUsed: finalCreditsUsed,
       creditsBalance: finalBalance,
-      quotaStatus: getUserQuotaStatus(userId),
+      quotaStatus: await getUserQuotaStatus(userId),
       latencyMs,
     });
   } catch (err) {
@@ -3732,7 +3733,7 @@ workspaceRouter.post('/images/generate', requireAuth, aiRateLimit, async (req, r
     const rawMessage = err instanceof Error ? err.message : 'Image generation failed.';
     console.error('[Image Generation Error]', rawMessage.slice(0, 500));
     const safeMessage = parseFriendlyProviderError(rawMessage, 'image');
-    db.prepare(`
+    await db.prepare(`
       INSERT OR IGNORE INTO usage_logs (
         id, user_id, conversation_id, model_id, provider_slug, mode,
         input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
@@ -3764,12 +3765,12 @@ const videoEnhanceSchema = z.object({
 });
 
 workspaceRouter.post('/videos/enhance-prompt', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
-  if (!getRuntimeConfig().videoStudioEnabled && req.authUser?.role !== 'admin') {
+  if (await enforceMaintenanceGate(req, res)) return;
+  if (!(await getRuntimeConfig()).videoStudioEnabled && req.authUser?.role !== 'admin') {
     res.status(403).json({ error: 'Video Studio is currently disabled by the administrator.' });
     return;
   }
-  if (req.authUser?.role !== 'admin' && resolveUserPlanSlug(req.authUser!.id) === 'free') {
+  if (req.authUser?.role !== 'admin' && await resolveUserPlanSlug(req.authUser!.id) === 'free') {
     res.status(403).json({
       code: 'MEDIA_STUDIO_UPGRADE_REQUIRED',
       error: 'Media Studio is not available on the Free plan. Upgrade to Starter or higher to use Media Studio.',
@@ -3783,7 +3784,7 @@ workspaceRouter.post('/videos/enhance-prompt', requireAuth, aiRateLimit, async (
   }
 
   try {
-    const result = isProviderActiveBySlug('google')
+    const result = await isProviderActiveBySlug('google')
       ? await enhanceVideoPromptWithGemini(parsed.data)
       : await enhanceVideoPromptWithOpenRouter(parsed.data);
     res.json(result);
@@ -3820,8 +3821,8 @@ const videoGenSchema = z.object({
 });
 
 workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
-  if (!getRuntimeConfig().videoStudioEnabled && req.authUser?.role !== 'admin') {
+  if (await enforceMaintenanceGate(req, res)) return;
+  if (!(await getRuntimeConfig()).videoStudioEnabled && req.authUser?.role !== 'admin') {
     res.status(403).json({ error: 'Video Studio is currently disabled by the administrator.' });
     return;
   }
@@ -3833,9 +3834,9 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
   }
 
   const userId = req.authUser!.id;
-  refreshUserBillingCycleIfDue(userId);
+  await refreshUserBillingCycleIfDue(userId);
   try {
-    learnFromUserActivity({
+    await learnFromUserActivity({
       userId,
       mode: 'image',
       prompt: parsed.data.prompt,
@@ -3845,11 +3846,11 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
     // Non-fatal brain learning failure
   }
 
-  const userRow = db
+  const userRow = await db
     .prepare('SELECT id, credits_balance, plan_id FROM users WHERE id = ?')
     .get(userId) as { id: string; credits_balance: number; plan_id: string } | undefined;
   const planRow = userRow
-    ? (db
+    ? (await db
         .prepare('SELECT * FROM subscription_plans WHERE id = ?')
         .get(userRow.plan_id) as Record<string, unknown> | undefined)
     : undefined;
@@ -3869,7 +3870,7 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
     return;
   }
 
-  const modelRow = db
+  const modelRow = await db
     .prepare(
       `SELECT m.*, p.slug as provider_slug, p.name as provider_name, p.base_url, p.env_key_name, p.is_active as provider_active
        FROM ai_models m
@@ -3898,7 +3899,7 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
     }
   }
 
-  const videoQuotaCheck = checkUserQuotaBeforeAction({
+  const videoQuotaCheck = await checkUserQuotaBeforeAction({
     userId,
     action: 'video',
   });
@@ -3953,7 +3954,7 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
     const galleryId = 'vid-' + crypto.randomUUID();
     let finalBalance = userRow.credits_balance;
     if (finalCreditsUsed > 0) {
-      const deductRes = deductCreditsAtomic({
+      const deductRes = await deductCreditsAtomic({
         userId,
         amount: finalCreditsUsed,
         description: `Video: ${model.displayName}`,
@@ -3977,7 +3978,7 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
         dataUrl: generated.videoDataUrl,
       })) || generated.videoDataUrl;
 
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO media_gallery (
         id, user_id, kind, prompt, revised_prompt, model_id, model_name,
         aspect_ratio, resolution, duration, interaction_id, mime_type,
@@ -3999,7 +4000,7 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
       nowIso
     );
     // Keep latest 20 videos per user to preserve storage budget (and clean up any pruned R2 objects)
-    const evictedVideos = db
+    const evictedVideos = await db
       .prepare(
         `SELECT media_data_url FROM media_gallery
          WHERE user_id = ? AND kind = 'video' AND id NOT IN (
@@ -4007,7 +4008,7 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
          )`
       )
       .all(userId, userId) as Array<{ media_data_url: string }>;
-    db.prepare(`
+    await db.prepare(`
       DELETE FROM media_gallery
       WHERE user_id = ? AND kind = 'video' AND id NOT IN (
         SELECT id FROM media_gallery WHERE user_id = ? AND kind = 'video' ORDER BY created_at DESC LIMIT 20
@@ -4021,7 +4022,7 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
 
     const videoUsageLogId = 'usg-' + crypto.randomUUID();
     const videoInputTokens = estimateTokenCount(parsed.data.prompt);
-    db.prepare(`
+    await db.prepare(`
       INSERT OR IGNORE INTO usage_logs (
         id, user_id, conversation_id, model_id, provider_slug, mode,
         input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
@@ -4055,7 +4056,7 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
       interactionId: generated.interactionId,
       creditsUsed: finalCreditsUsed,
       creditsBalance: finalBalance,
-      quotaStatus: getUserQuotaStatus(userId),
+      quotaStatus: await getUserQuotaStatus(userId),
       latencyMs,
     });
   } catch (err) {
@@ -4063,7 +4064,7 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
     const rawMessage = err instanceof Error ? err.message : 'Video generation failed.';
     console.error('[Video Generation Error]', rawMessage.slice(0, 500));
     const safeMessage = parseFriendlyProviderError(rawMessage, 'video');
-    db.prepare(`
+    await db.prepare(`
       INSERT OR IGNORE INTO usage_logs (
         id, user_id, conversation_id, model_id, provider_slug, mode,
         input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
@@ -4090,13 +4091,13 @@ workspaceRouter.post('/videos/generate', requireAuth, aiRateLimit, async (req, r
 });
 
 // Persistent User Media Gallery (Metadata-first for videos so mobile/PWA never downloads 100MB+ JSON)
-workspaceRouter.get('/media/gallery', requireAuth, (req, res) => {
+workspaceRouter.get('/media/gallery', requireAuth, async (req, res) => {
   const userId = req.authUser!.id;
   const kindParam = req.query.kind === 'video' ? 'video' : req.query.kind === 'image' ? 'image' : null;
 
   const rows = (
     kindParam === 'video'
-      ? db
+      ? await db
           .prepare(
             `SELECT id, user_id, kind, prompt, revised_prompt, model_id, model_name,
                     aspect_ratio, resolution, duration, interaction_id, mime_type,
@@ -4107,12 +4108,12 @@ workspaceRouter.get('/media/gallery', requireAuth, (req, res) => {
           )
           .all(userId)
       : kindParam === 'image'
-        ? db
+        ? await db
             .prepare(
               `SELECT * FROM media_gallery WHERE user_id = ? AND kind = 'image' ORDER BY created_at DESC LIMIT 40`
             )
             .all(userId)
-        : db
+        : await db
             .prepare(
               `SELECT id, user_id, kind, prompt, revised_prompt, model_id, model_name,
                       aspect_ratio, resolution, duration, interaction_id, mime_type,
@@ -4160,7 +4161,7 @@ workspaceRouter.get('/media/gallery/:id/file', requireAuth, async (req, res) => 
     return;
   }
 
-  const row = db
+  const row = await db
     .prepare('SELECT kind, mime_type, media_data_url FROM media_gallery WHERE id = ? AND user_id = ?')
     .get(id, userId) as { kind: string; mime_type: string | null; media_data_url: string } | undefined;
 
@@ -4225,17 +4226,17 @@ workspaceRouter.get('/media/gallery/:id/file', requireAuth, async (req, res) => 
   res.end(parsed.buffer);
 });
 
-workspaceRouter.delete('/media/gallery/:id', requireAuth, (req, res) => {
+workspaceRouter.delete('/media/gallery/:id', requireAuth, async (req, res) => {
   const userId = req.authUser!.id;
   const id = String(req.params.id || '').trim();
   if (!id || id.length > 128) {
     res.status(400).json({ error: 'Invalid media item ID.' });
     return;
   }
-  const existing = db
+  const existing = await db
     .prepare('SELECT media_data_url FROM media_gallery WHERE id = ? AND user_id = ?')
     .get(id, userId) as { media_data_url: string } | undefined;
-  const result = db
+  const result = await db
     .prepare('DELETE FROM media_gallery WHERE id = ? AND user_id = ?')
     .run(id, userId);
   if (result.changes === 0) {
@@ -4249,12 +4250,12 @@ workspaceRouter.delete('/media/gallery/:id', requireAuth, (req, res) => {
 });
 
 // Usage & Credit Ledger
-workspaceRouter.get('/usage', requireAuth, (req, res) => {
+workspaceRouter.get('/usage', requireAuth, async (req, res) => {
   const userId = req.authUser!.id;
-  refreshUserBillingCycleIfDue(userId);
-  const user = loadUserProfile(userId);
+  await refreshUserBillingCycleIfDue(userId);
+  const user = await loadUserProfile(userId);
 
-  const logs = db
+  const logs = await db
     .prepare(
       `SELECT u.*, m.display_name as model_name
        FROM usage_logs u
@@ -4265,13 +4266,13 @@ workspaceRouter.get('/usage', requireAuth, (req, res) => {
     )
     .all(userId) as Array<Record<string, unknown>>;
 
-  const transactions = db
+  const transactions = await db
     .prepare(
       `SELECT * FROM credit_transactions WHERE user_id = ? ORDER BY created_at DESC LIMIT 60`
     )
     .all(userId) as Array<Record<string, unknown>>;
 
-  const totals = db
+  const totals = await db
     .prepare(
       `SELECT COUNT(*) as total_requests,
               COALESCE(SUM(input_tokens + output_tokens), 0) as total_tokens,
@@ -4317,13 +4318,13 @@ workspaceRouter.get('/usage', requireAuth, (req, res) => {
 });
 
 // Subscriptions, Billing History & Real Payment Gateway Checkout
-workspaceRouter.get('/billing', requireAuth, (req, res) => {
+workspaceRouter.get('/billing', requireAuth, async (req, res) => {
   const userId = req.authUser!.id;
-  const user = loadUserProfile(userId);
-  const planRows = db
+  const user = await loadUserProfile(userId);
+  const planRows = await db
     .prepare('SELECT * FROM subscription_plans WHERE is_active = 1 ORDER BY tier_level ASC')
     .all() as Array<Record<string, unknown>>;
-  const paymentRows = db
+  const paymentRows = await db
     .prepare(
       `SELECT pay.*, pl.name as plan_name
        FROM payments pay
@@ -4334,7 +4335,7 @@ workspaceRouter.get('/billing', requireAuth, (req, res) => {
     )
     .all(userId) as Array<Record<string, unknown>>;
 
-  const activeSub = db
+  const activeSub = await db
     .prepare(
       `SELECT s.*, pl.name as plan_name
        FROM subscriptions s
@@ -4349,10 +4350,10 @@ workspaceRouter.get('/billing', requireAuth, (req, res) => {
   res.json({
     user,
     plans: planRows.map(mapPlanRow),
-    creditPacks: getCreditPacks().filter((p) => p.isActive),
-    yearlyDiscountBadgePercent: getYearlyDiscountBadgePercent(),
-    manualPayment: getManualPaymentConfig(),
-    promoCampaign: getPromoCampaignConfig(),
+    creditPacks: (await getCreditPacks()).filter((p) => p.isActive),
+    yearlyDiscountBadgePercent: await getYearlyDiscountBadgePercent(),
+    manualPayment: await getManualPaymentConfig(),
+    promoCampaign: await getPromoCampaignConfig(),
     subscription: activeSub
       ? {
           id: String(activeSub.id),
@@ -4403,8 +4404,8 @@ workspaceRouter.post(
   '/payments/manual/submit',
   requireAuth,
   manualPaymentRateLimit,
-  (req, res) => {
-    if (enforceMaintenanceGate(req, res)) return;
+  async (req, res) => {
+    if (await enforceMaintenanceGate(req, res)) return;
 
     const parsed = manualPaymentSubmitSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
@@ -4414,7 +4415,7 @@ workspaceRouter.post(
       return;
     }
 
-    const cfg = getManualPaymentConfig();
+    const cfg = await getManualPaymentConfig();
     if (!cfg.enabled) {
       res.status(503).json({
         error: 'Manual bKash / Nagad payments are currently disabled by the administrator.',
@@ -4444,7 +4445,7 @@ workspaceRouter.post(
     }
 
     const selectedPack = creditPackId
-      ? getCreditPacks().find((pk) => pk.id === creditPackId && pk.isActive)
+      ? (await getCreditPacks()).find((pk) => pk.id === creditPackId && pk.isActive)
       : undefined;
     if (creditPackId && !selectedPack) {
       res.status(404).json({ error: 'Selected credit pack not found or inactive.' });
@@ -4452,10 +4453,10 @@ workspaceRouter.post(
     }
 
     const planRow = selectedPack
-      ? (db
+      ? (await db
           .prepare('SELECT * FROM subscription_plans WHERE id = ? OR slug = ? LIMIT 1')
           .get(req.authUser!.plan_id, 'free') as Record<string, unknown> | undefined)
-      : (db
+      : (await db
           .prepare('SELECT * FROM subscription_plans WHERE id = ? AND is_active = 1')
           .get(planId) as Record<string, unknown> | undefined);
     if (!planRow) {
@@ -4463,7 +4464,7 @@ workspaceRouter.post(
       return;
     }
     const plan = mapPlanRow(planRow);
-    const pricing = calculatePlanEffectivePricing(plan, getPromoCampaignConfig());
+    const pricing = calculatePlanEffectivePricing(plan, await getPromoCampaignConfig());
     const amountUsd = selectedPack
       ? selectedPack.priceUsd
       : billingCycle === 'yearly'
@@ -4486,7 +4487,7 @@ workspaceRouter.post(
 
     const userId = req.authUser!.id;
     const pendingCount = (
-      db
+      await db
         .prepare(
           "SELECT COUNT(*) as c FROM payments WHERE user_id = ? AND gateway = 'manual' AND status = 'pending'"
         )
@@ -4501,7 +4502,7 @@ workspaceRouter.post(
     }
 
     const sessionKey = buildManualGatewaySessionKey(method, trxCheck.normalized);
-    const duplicate = db
+    const duplicate = await db
       .prepare(
         "SELECT id, status FROM payments WHERE gateway_session_id = ? AND status IN ('pending', 'verified') LIMIT 1"
       )
@@ -4546,7 +4547,7 @@ workspaceRouter.post(
       ...(cleanNote ? { note: cleanNote } : {}),
     };
 
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO payments (
         id, user_id, plan_id, billing_cycle, amount_usd, currency, gateway,
         gateway_session_id, status, metadata_json, created_at, updated_at
@@ -4591,14 +4592,14 @@ const checkoutSchema = z.object({
   gateway: z.string().optional(),
 });
 
-workspaceRouter.post('/payments/checkout', requireAuth, (req, res) => {
+workspaceRouter.post('/payments/checkout', requireAuth, async (req, res) => {
   const parsed = checkoutSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid checkout request.' });
     return;
   }
 
-  const planRow = db
+  const planRow = await db
     .prepare('SELECT * FROM subscription_plans WHERE id = ? AND is_active = 1')
     .get(parsed.data.planId) as Record<string, unknown> | undefined;
   if (!planRow) {
@@ -4607,20 +4608,20 @@ workspaceRouter.post('/payments/checkout', requireAuth, (req, res) => {
   }
   const plan = mapPlanRow(planRow);
 
-  const checkoutPricing = calculatePlanEffectivePricing(plan, getPromoCampaignConfig());
+  const checkoutPricing = calculatePlanEffectivePricing(plan, await getPromoCampaignConfig());
   const amountUsd =
     parsed.data.billingCycle === 'yearly'
       ? checkoutPricing.yearlyEffectiveUsd
       : checkoutPricing.monthlyEffectiveUsd;
   if (amountUsd <= 0) {
     const nowIso = new Date().toISOString();
-    db.prepare(
+    await db.prepare(
       'UPDATE users SET plan_id = ?, billing_cycle = ?, updated_at = ? WHERE id = ?'
     ).run(plan.id, parsed.data.billingCycle, nowIso, req.authUser!.id);
     res.json({
       status: 'switched_free',
       message: `Switched to ${plan.name} plan.`,
-      user: loadUserProfile(req.authUser!.id),
+      user: await loadUserProfile(req.authUser!.id),
     });
     return;
   }
@@ -4630,22 +4631,22 @@ workspaceRouter.post('/payments/checkout', requireAuth, (req, res) => {
   });
 });
 
-workspaceRouter.post('/subscriptions/cancel', requireAuth, (req, res) => {
-  const freePlan = db
+workspaceRouter.post('/subscriptions/cancel', requireAuth, async (req, res) => {
+  const freePlan = await db
     .prepare("SELECT id FROM subscription_plans WHERE slug = 'free' LIMIT 1")
     .get() as { id: string } | undefined;
   const nowIso = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     "UPDATE subscriptions SET status = 'canceled', updated_at = ? WHERE user_id = ? AND status = 'active'"
   ).run(nowIso, req.authUser!.id);
   if (freePlan) {
-    db.prepare('UPDATE users SET plan_id = ?, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE users SET plan_id = ?, updated_at = ? WHERE id = ?').run(
       freePlan.id,
       nowIso,
       req.authUser!.id
     );
   }
-  res.json({ ok: true, user: loadUserProfile(req.authUser!.id) });
+  res.json({ ok: true, user: await loadUserProfile(req.authUser!.id) });
 });
 
 const previewBuildRateLimiter = createRateLimiter({
@@ -4674,7 +4675,7 @@ const previewSessionSchema = z.object({
 
 workspaceRouter.post('/preview/session', optionalAuth, previewBuildRateLimiter, async (req, res) => {
   if (!req.authUser) {
-    const runtime = getRuntimeConfig();
+    const runtime = await getRuntimeConfig();
     const guestHeader =
       typeof req.headers['x-guest-id'] === 'string' ? req.headers['x-guest-id'].trim() : '';
     const hasValidGuestHeader = /^[a-zA-Z0-9_-]{8,80}$/.test(guestHeader);
@@ -4762,8 +4763,8 @@ const userUpdateMcpServerSchema = z.object({
   isEnabled: z.boolean().optional(),
 });
 
-function resolveUserPlanSlug(userId: string): string {
-  const row = db
+async function resolveUserPlanSlug(userId: string): Promise<string> {
+  const row = await db
     .prepare(
       `SELECT p.slug
        FROM users u
@@ -4774,17 +4775,17 @@ function resolveUserPlanSlug(userId: string): string {
   return String(row?.slug || 'free').trim().toLowerCase();
 }
 
-workspaceRouter.get('/mcp/servers', requireAuth, (req, res) => {
+workspaceRouter.get('/mcp/servers', requireAuth, async (req, res) => {
   const userId = req.authUser!.id;
   const isAdmin = req.authUser?.role === 'admin';
-  const planSlug = resolveUserPlanSlug(userId);
-  const cfg = getMcpGlobalConfig();
+  const planSlug = await resolveUserPlanSlug(userId);
+  const cfg = await getMcpGlobalConfig();
 
   const planAllowed = isPlanAllowedForMcp(planSlug, cfg.allowedPlanSlugs, isAdmin);
   const enabled = cfg.enabled || isAdmin;
   const servers =
     enabled && planAllowed
-      ? listAccessibleMcpServersForUser(userId, planSlug, isAdmin)
+      ? await listAccessibleMcpServersForUser(userId, planSlug, isAdmin)
       : [];
 
   res.json({
@@ -4800,8 +4801,8 @@ workspaceRouter.get('/mcp/servers', requireAuth, (req, res) => {
 workspaceRouter.post('/mcp/servers', requireAuth, mcpManageRateLimit, async (req, res) => {
   const userId = req.authUser!.id;
   const isAdmin = req.authUser?.role === 'admin';
-  const planSlug = resolveUserPlanSlug(userId);
-  const cfg = getMcpGlobalConfig();
+  const planSlug = await resolveUserPlanSlug(userId);
+  const cfg = await getMcpGlobalConfig();
 
   if (!cfg.enabled && !isAdmin) {
     res.status(403).json({ error: 'MCP connectors are currently disabled by the administrator.' });
@@ -4823,7 +4824,7 @@ workspaceRouter.post('/mcp/servers', requireAuth, mcpManageRateLimit, async (req
   }
 
   const ownCount = (
-    db
+    await db
       .prepare(`SELECT COUNT(*) as c FROM mcp_servers WHERE scope = 'user' AND owner_user_id = ?`)
       .get(userId) as { c: number }
   ).c;
@@ -4855,7 +4856,7 @@ workspaceRouter.post('/mcp/servers', requireAuth, mcpManageRateLimit, async (req
 
   const now = new Date().toISOString();
   const id = 'mcp-usr-' + crypto.randomUUID().slice(0, 12);
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO mcp_servers (
       id, scope, owner_user_id, name, description, connector_type, endpoint_url,
       auth_header_name, auth_header_encrypted, is_enabled, is_verified,
@@ -4878,7 +4879,7 @@ workspaceRouter.post('/mcp/servers', requireAuth, mcpManageRateLimit, async (req
     now
   );
 
-  const createdRow = db.prepare('SELECT * FROM mcp_servers WHERE id = ?').get(id) as Record<string, unknown>;
+  const createdRow = await db.prepare('SELECT * FROM mcp_servers WHERE id = ?').get(id) as Record<string, unknown>;
   res.status(201).json({
     ok: true,
     server: mapMcpServerRow(createdRow),
@@ -4889,7 +4890,7 @@ workspaceRouter.post('/mcp/servers', requireAuth, mcpManageRateLimit, async (req
 
 workspaceRouter.patch('/mcp/servers/:id', requireAuth, mcpManageRateLimit, async (req, res) => {
   const userId = req.authUser!.id;
-  const existing = db
+  const existing = await db
     .prepare(`SELECT * FROM mcp_servers WHERE id = ? AND scope = 'user' AND owner_user_id = ?`)
     .get(req.params.id, userId) as Record<string, unknown> | undefined;
 
@@ -4956,7 +4957,7 @@ workspaceRouter.patch('/mcp/servers/:id', requireAuth, mcpManageRateLimit, async
   }
 
   const now = new Date().toISOString();
-  db.prepare(`
+  await db.prepare(`
     UPDATE mcp_servers
     SET name = ?,
         description = ?,
@@ -4986,22 +4987,22 @@ workspaceRouter.patch('/mcp/servers/:id', requireAuth, mcpManageRateLimit, async
     userId
   );
 
-  const updatedRow = db.prepare('SELECT * FROM mcp_servers WHERE id = ?').get(existing.id) as Record<string, unknown>;
+  const updatedRow = await db.prepare('SELECT * FROM mcp_servers WHERE id = ?').get(existing.id) as Record<string, unknown>;
   res.json({ ok: true, server: mapMcpServerRow(updatedRow) });
 });
 
 workspaceRouter.post('/mcp/servers/:id/test', requireAuth, mcpManageRateLimit, async (req, res) => {
   const userId = req.authUser!.id;
   const isAdmin = req.authUser?.role === 'admin';
-  const planSlug = resolveUserPlanSlug(userId);
-  const cfg = getMcpGlobalConfig();
+  const planSlug = await resolveUserPlanSlug(userId);
+  const cfg = await getMcpGlobalConfig();
 
   if ((!cfg.enabled && !isAdmin) || !isPlanAllowedForMcp(planSlug, cfg.allowedPlanSlugs, isAdmin)) {
     res.status(403).json({ error: 'MCP connectors are not available on your current plan.' });
     return;
   }
 
-  const existing = db
+  const existing = await db
     .prepare('SELECT * FROM mcp_servers WHERE id = ?')
     .get(req.params.id) as Record<string, unknown> | undefined;
 
@@ -5046,7 +5047,7 @@ workspaceRouter.post('/mcp/servers/:id/test', requireAuth, mcpManageRateLimit, a
       testRes.ok || testRes.tools.length > 0
         ? JSON.stringify(testRes.tools)
         : String(existing.discovered_tools_json || '[]');
-    db.prepare(`
+    await db.prepare(`
       UPDATE mcp_servers
       SET discovered_tools_json = ?,
           last_tested_at = ?,
@@ -5064,7 +5065,7 @@ workspaceRouter.post('/mcp/servers/:id/test', requireAuth, mcpManageRateLimit, a
     );
   }
 
-  const freshRow = db.prepare('SELECT * FROM mcp_servers WHERE id = ?').get(existing.id) as Record<string, unknown>;
+  const freshRow = await db.prepare('SELECT * FROM mcp_servers WHERE id = ?').get(existing.id) as Record<string, unknown>;
   res.json({
     ok: testRes.ok,
     detail: testRes.ok
@@ -5075,9 +5076,9 @@ workspaceRouter.post('/mcp/servers/:id/test', requireAuth, mcpManageRateLimit, a
   });
 });
 
-workspaceRouter.delete('/mcp/servers/:id', requireAuth, mcpManageRateLimit, (req, res) => {
+workspaceRouter.delete('/mcp/servers/:id', requireAuth, mcpManageRateLimit, async (req, res) => {
   const userId = req.authUser!.id;
-  const info = db
+  const info = await db
     .prepare(`DELETE FROM mcp_servers WHERE id = ? AND scope = 'user' AND owner_user_id = ?`)
     .run(req.params.id, userId);
 
@@ -5096,7 +5097,7 @@ const startMcpOAuthSchema = z.object({
   endpointUrl: z.string().trim().min(8).max(500),
 });
 
-function upsertUserConnectedMcpServer(params: {
+async function upsertUserConnectedMcpServer(params: {
   userId: string;
   name: string;
   description: string;
@@ -5106,9 +5107,9 @@ function upsertUserConnectedMcpServer(params: {
   discoveredTools: Array<{ name: string; description: string }>;
   discoveryOk: boolean;
   discoveryError: string | null;
-}): Record<string, unknown> {
+}): Promise<Record<string, unknown>> {
   const now = new Date().toISOString();
-  const existing = db
+  const existing = await db
     .prepare(
       `SELECT id FROM mcp_servers
        WHERE scope = 'user' AND owner_user_id = ?
@@ -5118,7 +5119,7 @@ function upsertUserConnectedMcpServer(params: {
     .get(params.userId, params.endpointUrl, params.name) as { id: string } | undefined;
 
   if (existing) {
-    db.prepare(`
+    await db.prepare(`
       UPDATE mcp_servers
       SET name = ?,
           description = ?,
@@ -5146,13 +5147,13 @@ function upsertUserConnectedMcpServer(params: {
       existing.id,
       params.userId
     );
-    return db
+    return await db
       .prepare('SELECT * FROM mcp_servers WHERE id = ?')
       .get(existing.id) as Record<string, unknown>;
   }
 
   const id = 'mcp-usr-' + crypto.randomUUID().slice(0, 12);
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO mcp_servers (
       id, scope, owner_user_id, name, description, connector_type, endpoint_url,
       auth_header_name, auth_header_encrypted, is_enabled, is_verified,
@@ -5174,7 +5175,7 @@ function upsertUserConnectedMcpServer(params: {
     now,
     now
   );
-  return db
+  return await db
     .prepare('SELECT * FROM mcp_servers WHERE id = ?')
     .get(id) as Record<string, unknown>;
 }
@@ -5189,8 +5190,8 @@ const MCP_OAUTH_STATE_COOKIE_BASE = {
 workspaceRouter.post('/mcp/oauth/start', requireAuth, mcpManageRateLimit, async (req, res) => {
   const userId = req.authUser!.id;
   const isAdmin = req.authUser?.role === 'admin';
-  const planSlug = resolveUserPlanSlug(userId);
-  const cfg = getMcpGlobalConfig();
+  const planSlug = await resolveUserPlanSlug(userId);
+  const cfg = await getMcpGlobalConfig();
 
   if (!cfg.enabled && !isAdmin) {
     res.status(403).json({ error: 'MCP connectors are currently disabled by the administrator.' });
@@ -5218,7 +5219,7 @@ workspaceRouter.post('/mcp/oauth/start', requireAuth, mcpManageRateLimit, async 
   }
 
   // Enforce per-user limit only when creating a brand-new connection
-  const alreadyExists = db
+  const alreadyExists = await db
     .prepare(
       `SELECT id FROM mcp_servers
        WHERE scope = 'user' AND owner_user_id = ?
@@ -5229,7 +5230,7 @@ workspaceRouter.post('/mcp/oauth/start', requireAuth, mcpManageRateLimit, async 
 
   if (!alreadyExists && !isAdmin) {
     const ownCount = (
-      db
+      await db
         .prepare(`SELECT COUNT(*) as c FROM mcp_servers WHERE scope = 'user' AND owner_user_id = ?`)
         .get(userId) as { c: number }
     ).c;
@@ -5259,7 +5260,7 @@ workspaceRouter.post('/mcp/oauth/start', requireAuth, mcpManageRateLimit, async 
     });
     res.json({
       mode: 'connected',
-      server: mapMcpServerRow(savedRow),
+      server: mapMcpServerRow(await savedRow),
       redirectUri,
     });
     return;
@@ -5419,7 +5420,7 @@ export async function handleMcpOAuthCallback(req: Request, res: Response): Promi
       discoveryError: discovery.ok ? null : discovery.error,
     });
 
-    const mapped = mapMcpServerRow(savedRow);
+    const mapped = mapMcpServerRow(await savedRow);
     res
       .status(200)
       .type('html')
@@ -5676,18 +5677,18 @@ const renderMotionCodeBodySchema = z.object({
   hasVideoFootage: z.boolean().optional(),
 });
 
-function checkMotionVideoAccess(
+async function checkMotionVideoAccess(
   req: Request,
   res: Response,
   requestedDurationSec?: number
-): boolean {
-  const cfg = getMotionVideoConfig();
+): Promise<boolean> {
+  const cfg = await getMotionVideoConfig();
   const isAdmin = req.authUser?.role === 'admin';
   if (!cfg.enabled && !isAdmin) {
     res.status(403).json({ error: 'AI Motion Video Studio is currently disabled by the administrator.' });
     return false;
   }
-  const planSlug = resolveUserPlanSlug(req.authUser!.id).toLowerCase();
+  const planSlug = (await resolveUserPlanSlug(req.authUser!.id)).toLowerCase();
   if (!isPlanAllowedForMotionVideo(planSlug, cfg.allowedPlanSlugs, isAdmin)) {
     res.status(403).json({
       code: 'MOTION_VIDEO_UPGRADE_REQUIRED',
@@ -5711,10 +5712,10 @@ function stripProviderLabelFromModelName(name: string): string {
     .trim();
 }
 
-workspaceRouter.get('/motion-video/config', requireAuth, (req, res) => {
-  const cfg = getMotionVideoConfig();
+workspaceRouter.get('/motion-video/config', requireAuth, async (req, res) => {
+  const cfg = await getMotionVideoConfig();
   const isAdmin = req.authUser?.role === 'admin';
-  const planSlug = resolveUserPlanSlug(req.authUser!.id).toLowerCase();
+  const planSlug = (await resolveUserPlanSlug(req.authUser!.id)).toLowerCase();
   const planAllowed = isPlanAllowedForMotionVideo(planSlug, cfg.allowedPlanSlugs, isAdmin);
   let scriptModelName = 'GPT Story AI';
   let storyboardModelName = 'Claude Motion AI';
@@ -5735,7 +5736,7 @@ workspaceRouter.get('/motion-video/config', requireAuth, (req, res) => {
     list.push({ id, name: cleanName });
   };
 
-  const activeRows = db
+  const activeRows = await db
     .prepare(`
       SELECT m.id, m.display_name, m.model_key, p.slug AS provider_slug, p.env_key_name
       FROM ai_models m
@@ -5768,7 +5769,7 @@ workspaceRouter.get('/motion-video/config', requireAuth, (req, res) => {
   if (adminExplicitlyConfiguredVisibility) {
     if (!adminDisabledAllModels && enabledIdSet.size > 0) {
       // Load ALL models whose IDs Admin explicitly enabled (regardless of active filter, preserving order)
-      const allSiteRows = db
+      const allSiteRows = await db
         .prepare(`
           SELECT m.id, m.display_name, m.model_key, p.slug AS provider_slug
           FROM ai_models m
@@ -5847,7 +5848,7 @@ workspaceRouter.get('/motion-video/config', requireAuth, (req, res) => {
     // Default backward-compatible behavior when Admin hasn't customized individual model toggles
     // 1) Admin's explicit Story (GPT) model goes FIRST in duoStoryModels
     if (cfg.scriptModelId && cfg.scriptModelId !== 'auto') {
-      const row = db
+      const row = await db
         .prepare('SELECT id, display_name, model_key FROM ai_models WHERE id = ? LIMIT 1')
         .get(cfg.scriptModelId) as { id: string; display_name: string; model_key: string } | undefined;
       if (row) {
@@ -5865,7 +5866,7 @@ workspaceRouter.get('/motion-video/config', requireAuth, (req, res) => {
         ? cfg.storyboardModelId
         : '';
     if (explicitAnimId) {
-      const row = db
+      const row = await db
         .prepare('SELECT id, display_name, model_key FROM ai_models WHERE id = ? LIMIT 1')
         .get(explicitAnimId) as { id: string; display_name: string; model_key: string } | undefined;
       if (row) {
@@ -5898,7 +5899,7 @@ workspaceRouter.get('/motion-video/config', requireAuth, (req, res) => {
   }
 
   try {
-    const resolvedScript = resolveMotionModelForStage('script');
+    const resolvedScript = await resolveMotionModelForStage('script');
     scriptModelName = stripProviderLabelFromModelName(resolvedScript.displayName) || 'GPT Story AI';
     if (!adminExplicitlyConfiguredVisibility) {
       pushUnique(duoStoryModels, resolvedScript.id, resolvedScript.displayName);
@@ -5910,7 +5911,7 @@ workspaceRouter.get('/motion-video/config', requireAuth, (req, res) => {
     // Keep default label
   }
   try {
-    const resolvedStoryboard = resolveMotionModelForStage('storyboard');
+    const resolvedStoryboard = await resolveMotionModelForStage('storyboard');
     storyboardModelName =
       stripProviderLabelFromModelName(resolvedStoryboard.displayName) || 'Claude Motion AI';
     if (!adminExplicitlyConfiguredVisibility) {
@@ -5920,7 +5921,7 @@ workspaceRouter.get('/motion-video/config', requireAuth, (req, res) => {
     // Keep default label
   }
   try {
-    const resolvedRender = resolveMotionModelForStage('renderCode');
+    const resolvedRender = await resolveMotionModelForStage('renderCode');
     renderCodeModelName =
       stripProviderLabelFromModelName(resolvedRender.displayName) || 'Claude Motion AI';
     if (!adminExplicitlyConfiguredVisibility) {
@@ -5973,7 +5974,7 @@ workspaceRouter.get('/motion-video/config', requireAuth, (req, res) => {
 
 // Fast Direct Step 1 -> Step 2: Voiceover input + optional footage + multiple images -> multi-provider TTS + 2D/2.5D Remotion Storyboard
 workspaceRouter.post('/motion-video/direct-produce', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+  if (await enforceMaintenanceGate(req, res)) return;
   const parsed = directProduceMotionVideoBodySchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid video parameters.' });
@@ -6028,7 +6029,7 @@ workspaceRouter.post('/motion-video/direct-produce', requireAuth, aiRateLimit, a
 
 // Step 1 -> Voiceover Script helper (with optional footage & multiple Reference Images)
 workspaceRouter.post('/motion-video/script', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+  if (await enforceMaintenanceGate(req, res)) return;
   const parsed = generateMotionScriptBodySchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid script parameters.' });
@@ -6080,7 +6081,7 @@ workspaceRouter.post('/motion-video/script', requireAuth, aiRateLimit, async (re
 
 // Voiceover Script Revision
 workspaceRouter.post('/motion-video/revise-script', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+  if (await enforceMaintenanceGate(req, res)) return;
   const parsed = reviseMotionScriptBodySchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid script revision request.' });
@@ -6125,7 +6126,7 @@ workspaceRouter.post('/motion-video/revise-script', requireAuth, aiRateLimit, as
 
 // Background TTS + Synced Storyboard & Animation from approved script
 workspaceRouter.post('/motion-video/produce', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+  if (await enforceMaintenanceGate(req, res)) return;
   const parsed = produceMotionVideoBodySchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid approved voiceover script.' });
@@ -6172,7 +6173,7 @@ workspaceRouter.post('/motion-video/produce', requireAuth, aiRateLimit, async (r
 
 // Storyboard Revision + Regenerated Synced Animation (preserving audio)
 workspaceRouter.post('/motion-video/revise-animation', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+  if (await enforceMaintenanceGate(req, res)) return;
   const parsed = reviseMotionAnimationBodySchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid animation revision request.' });
@@ -6218,7 +6219,7 @@ workspaceRouter.post('/motion-video/revise-animation', requireAuth, aiRateLimit,
 });
 
 workspaceRouter.post('/motion-video/storyboard', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+  if (await enforceMaintenanceGate(req, res)) return;
   const parsed = generateMotionStoryboardBodySchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid storyboard parameters.' });
@@ -6262,7 +6263,7 @@ workspaceRouter.post('/motion-video/storyboard', requireAuth, aiRateLimit, async
 });
 
 workspaceRouter.post('/motion-video/revise', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+  if (await enforceMaintenanceGate(req, res)) return;
   const parsed = reviseMotionStoryboardBodySchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid revision request.' });
@@ -6304,7 +6305,7 @@ workspaceRouter.post('/motion-video/revise', requireAuth, aiRateLimit, async (re
 });
 
 workspaceRouter.post('/motion-video/render-code', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+  if (await enforceMaintenanceGate(req, res)) return;
   const parsed = renderMotionCodeBodySchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid approved storyboard.' });
@@ -6350,8 +6351,8 @@ workspaceRouter.post('/motion-video/render-code', requireAuth, aiRateLimit, asyn
 });
 
 workspaceRouter.post('/motion-video/tts', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
-  const adminCfg = getMotionVideoConfig();
+  if (await enforceMaintenanceGate(req, res)) return;
+  const adminCfg = await getMotionVideoConfig();
   if (!adminCfg.voiceoverEnabled) {
     res.status(403).json({ error: 'Voiceover generation is currently disabled by admin.' });
     return;
@@ -6401,31 +6402,31 @@ function estimateBase64Bytes(rawBase64: string): number {
   return Math.floor((clean.length * 3) / 4);
 }
 
-function loadVoiceStudioUserPlan(userId: string): ReturnType<typeof mapPlanRow> | null {
-  const userRow = db
+async function loadVoiceStudioUserPlan(userId: string): Promise<ReturnType<typeof mapPlanRow> | null> {
+  const userRow = await db
     .prepare('SELECT plan_id FROM users WHERE id = ?')
     .get(userId) as { plan_id: string } | undefined;
   if (!userRow?.plan_id) return null;
-  const planRow = db
+  const planRow = await db
     .prepare('SELECT * FROM subscription_plans WHERE id = ?')
     .get(userRow.plan_id) as Record<string, unknown> | undefined;
   return planRow ? mapPlanRow(planRow) : null;
 }
 
-function chargeVoiceStudioUsage(params: {
+async function chargeVoiceStudioUsage(params: {
   userId: string;
   action: 'generate' | 'clone' | 'transcribe';
   credits: number;
   description: string;
   estimatedUsd: number;
   latencyMs: number;
-}): { ok: true } | { ok: false; error: string } {
-  const snap = getUserCreditQuotaSnapshot(params.userId);
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const snap = await getUserCreditQuotaSnapshot(params.userId);
   const preferTopup = Boolean(
     snap && (snap.dailyCreditsUsed >= snap.dailyCreditLimit || snap.weeklyCreditsUsed >= snap.weeklyCreditLimit)
   );
   const idempKey = `voice-studio-${params.action}-${crypto.randomUUID()}`;
-  const deductRes = deductCreditsAtomic({
+  const deductRes = await deductCreditsAtomic({
     userId: params.userId,
     amount: params.credits,
     description: params.description,
@@ -6439,7 +6440,7 @@ function chargeVoiceStudioUsage(params: {
     };
   }
   try {
-    db.prepare(`
+    await db.prepare(`
       INSERT OR IGNORE INTO usage_logs (
         id, user_id, conversation_id, model_id, provider_slug, mode,
         input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
@@ -6463,10 +6464,10 @@ function chargeVoiceStudioUsage(params: {
 }
 
 workspaceRouter.post('/voice-studio/generate', requireAuth, voiceRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+  if (await enforceMaintenanceGate(req, res)) return;
   const userId = req.authUser!.id;
   const isAdmin = req.authUser?.role === 'admin';
-  const plan = loadVoiceStudioUserPlan(userId);
+  const plan = await loadVoiceStudioUserPlan(userId);
   if (!isAdmin && (!plan || plan.tierLevel < 1)) {
     res.status(403).json({
       error: 'Voice Studio generation requires Starter plan or higher. Please upgrade to continue.',
@@ -6495,7 +6496,7 @@ workspaceRouter.post('/voice-studio/generate', requireAuth, voiceRateLimit, asyn
   // Estimate credits: ~$0.01 per 1k chars wholesale -> 2x retail (50% margin) = 10,000 credits per 1k chars
   const creditsNeeded = isAdmin ? 0 : Math.max(2000, Math.ceil((text.length / 1000) * 10_000));
   if (!isAdmin) {
-    const snap = getUserCreditQuotaSnapshot(userId);
+    const snap = await getUserCreditQuotaSnapshot(userId);
     if (!snap || snap.creditsBalance + snap.topupCredits < creditsNeeded) {
       res.status(402).json({
         error: 'Insufficient credits to generate voice audio. Please top up credits or upgrade your plan.',
@@ -6531,10 +6532,10 @@ workspaceRouter.post('/voice-studio/generate', requireAuth, voiceRateLimit, asyn
 });
 
 workspaceRouter.post('/voice-studio/clone', requireAuth, voiceRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+  if (await enforceMaintenanceGate(req, res)) return;
   const userId = req.authUser!.id;
   const isAdmin = req.authUser?.role === 'admin';
-  const plan = loadVoiceStudioUserPlan(userId);
+  const plan = await loadVoiceStudioUserPlan(userId);
   if (!isAdmin && (!plan || plan.tierLevel < 1)) {
     res.status(403).json({
       error: 'Voice cloning requires Starter plan or higher. Please upgrade to continue.',
@@ -6567,7 +6568,7 @@ workspaceRouter.post('/voice-studio/clone', requireAuth, voiceRateLimit, async (
 
   const cloneCredits = isAdmin ? 0 : 25_000;
   if (!isAdmin) {
-    const snap = getUserCreditQuotaSnapshot(userId);
+    const snap = await getUserCreditQuotaSnapshot(userId);
     if (!snap || snap.creditsBalance + snap.topupCredits < cloneCredits) {
       res.status(402).json({
         error: 'Insufficient credits for voice cloning. Please top up credits or upgrade your plan.',
@@ -6598,10 +6599,10 @@ workspaceRouter.post('/voice-studio/clone', requireAuth, voiceRateLimit, async (
 });
 
 workspaceRouter.post('/voice-studio/transcribe', requireAuth, voiceRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+  if (await enforceMaintenanceGate(req, res)) return;
   const userId = req.authUser!.id;
   const isAdmin = req.authUser?.role === 'admin';
-  const plan = loadVoiceStudioUserPlan(userId);
+  const plan = await loadVoiceStudioUserPlan(userId);
   if (!isAdmin && (!plan || plan.tierLevel < 1)) {
     res.status(403).json({
       error: 'Voice Studio transcription requires Starter plan or higher. Please upgrade to continue.',
@@ -6630,7 +6631,7 @@ workspaceRouter.post('/voice-studio/transcribe', requireAuth, voiceRateLimit, as
 
   const transcribeCredits = isAdmin ? 0 : Math.max(2000, Math.ceil((approxBytes / (1024 * 1024)) * 3000));
   if (!isAdmin) {
-    const snap = getUserCreditQuotaSnapshot(userId);
+    const snap = await getUserCreditQuotaSnapshot(userId);
     if (!snap || snap.creditsBalance + snap.topupCredits < transcribeCredits) {
       res.status(402).json({
         error: 'Insufficient credits for audio transcription. Please top up credits or upgrade your plan.',
@@ -6661,7 +6662,7 @@ workspaceRouter.post('/voice-studio/transcribe', requireAuth, voiceRateLimit, as
 });
 
 workspaceRouter.post('/motion-video/scene-graph/generate', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+  if (await enforceMaintenanceGate(req, res)) return;
   const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
   const stylePreset =
     typeof req.body?.stylePreset === 'string' ? req.body.stylePreset : 'Storybook Editorial';
@@ -6683,7 +6684,7 @@ workspaceRouter.post('/motion-video/scene-graph/generate', requireAuth, aiRateLi
 });
 
 workspaceRouter.post('/motion-video/scene-graph/edit', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+  if (await enforceMaintenanceGate(req, res)) return;
   const sceneGraph = req.body?.sceneGraph;
   const instruction = typeof req.body?.instruction === 'string' ? req.body.instruction.trim() : '';
   const activeSceneId =
@@ -6706,7 +6707,7 @@ workspaceRouter.post('/motion-video/scene-graph/edit', requireAuth, aiRateLimit,
   }
 });
 
-function logMotionStudioUsage(params: {
+async function logMotionStudioUsage(params: {
   userId: string;
   modelId: string;
   providerSlug: string;
@@ -6721,14 +6722,14 @@ function logMotionStudioUsage(params: {
       params.status === 'success' && totalTokens > 0
         ? Math.max(5000, Math.min(45000, Math.round(params.inputTokens * 1.5 + params.outputTokens * 6)))
         : 0;
-    const snap = getUserCreditQuotaSnapshot(params.userId);
+    const snap = await getUserCreditQuotaSnapshot(params.userId);
     const preferTopup = Boolean(
       snap && (snap.dailyCreditsUsed >= snap.dailyCreditLimit || snap.weeklyCreditsUsed >= snap.weeklyCreditLimit)
     );
     const idempKey = 'motion-' + crypto.randomUUID();
     let actualCreditsUsed = 0;
     if (creditsToCharge > 0) {
-      const deductRes = deductCreditsAtomic({
+      const deductRes = await deductCreditsAtomic({
         userId: params.userId,
         amount: creditsToCharge,
         description: `AI Motion Studio (${params.modelId})`,
@@ -6741,7 +6742,7 @@ function logMotionStudioUsage(params: {
     }
     const estimatedUsd = Number((actualCreditsUsed / 500_000).toFixed(6));
 
-    db.prepare(`
+    await db.prepare(`
       INSERT OR IGNORE INTO usage_logs (
         id, user_id, conversation_id, model_id, provider_slug, mode,
         input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
@@ -6769,7 +6770,7 @@ function logMotionStudioUsage(params: {
 }
 
 workspaceRouter.post('/motion-video/write-script', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+  if (await enforceMaintenanceGate(req, res)) return;
   const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
   const modelId = typeof req.body?.modelId === 'string' ? req.body.modelId : 'auto';
   const referenceUrl =
@@ -6806,7 +6807,7 @@ workspaceRouter.post('/motion-video/write-script', requireAuth, aiRateLimit, asy
 });
 
 workspaceRouter.post('/motion-video/generate-animation', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+  if (await enforceMaintenanceGate(req, res)) return;
   const script = typeof req.body?.script === 'string' ? req.body.script.trim() : '';
   const durationInSeconds = Math.max(3, Math.min(1800, Number(req.body?.durationInSeconds) || 8));
   const aspectRatio =
@@ -6850,7 +6851,7 @@ workspaceRouter.post('/motion-video/generate-animation', requireAuth, aiRateLimi
 });
 
 workspaceRouter.post('/motion-video/analyze-reference', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+  if (await enforceMaintenanceGate(req, res)) return;
   const referenceUrl =
     typeof req.body?.referenceUrl === 'string' ? req.body.referenceUrl.trim() : '';
   if (!referenceUrl) {
@@ -6868,7 +6869,7 @@ workspaceRouter.post('/motion-video/analyze-reference', requireAuth, aiRateLimit
 });
 
 workspaceRouter.post('/motion-video/edit-animation', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+  if (await enforceMaintenanceGate(req, res)) return;
   const currentPlan = req.body?.currentPlan;
   const editInstruction =
     typeof req.body?.editInstruction === 'string' ? req.body.editInstruction.trim() : '';
@@ -6902,7 +6903,7 @@ workspaceRouter.post('/motion-video/edit-animation', requireAuth, aiRateLimit, a
 });
 
 workspaceRouter.post('/motion-video/claude-director/plan', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+  if (await enforceMaintenanceGate(req, res)) return;
   const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
   const aspectRatio =
     req.body?.aspectRatio === '16:9' || req.body?.aspectRatio === '1:1' ? req.body.aspectRatio : '9:16';
@@ -6941,8 +6942,8 @@ workspaceRouter.post('/motion-video/claude-director/plan', requireAuth, aiRateLi
 });
 
 workspaceRouter.post('/motion-video/claude-artifact/generate', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
-  const videoQuotaCheck = checkUserQuotaBeforeAction({ userId: req.authUser!.id, action: 'video' });
+  if (await enforceMaintenanceGate(req, res)) return;
+  const videoQuotaCheck = await checkUserQuotaBeforeAction({ userId: req.authUser!.id, action: 'video' });
   if (!videoQuotaCheck.allowed) {
     res.status(429).json({
       code: videoQuotaCheck.code,
@@ -6966,7 +6967,7 @@ workspaceRouter.post('/motion-video/claude-artifact/generate', requireAuth, aiRa
   const t0 = Date.now();
   try {
     try {
-      learnFromUserActivity({
+      await learnFromUserActivity({
         userId: req.authUser!.id,
         mode: 'video',
         prompt: script,
@@ -6976,7 +6977,7 @@ workspaceRouter.post('/motion-video/claude-artifact/generate', requireAuth, aiRa
     } catch {
       // Non-fatal brain learning failure
     }
-    const userBrainContext = buildUnifiedUserBrainPrompt(req.authUser!.id, 'video');
+    const userBrainContext = await buildUnifiedUserBrainPrompt(req.authUser!.id, 'video');
     const out = await generateClaudeMotionArtifact({
       script,
       durationInSeconds,
@@ -7015,7 +7016,7 @@ const editClaudeMotionSchema = z.object({
 });
 
 workspaceRouter.post('/motion-video/claude-artifact/edit', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+  if (await enforceMaintenanceGate(req, res)) return;
   const parsed = editClaudeMotionSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid edit request.' });
@@ -7068,11 +7069,11 @@ workspaceRouter.post(
   requireAuth,
   aiRateLimit,
   async (req, res) => {
-    if (enforceMaintenanceGate(req, res)) return;
+    if (await enforceMaintenanceGate(req, res)) return;
     if (!checkMotionVideoAccess(req, res)) return;
     const isAdmin = req.authUser?.role === 'admin';
     if (!isAdmin) {
-      const snap = getUserCreditQuotaSnapshot(req.authUser!.id);
+      const snap = await getUserCreditQuotaSnapshot(req.authUser!.id);
       if (!snap || snap.creditsBalance + snap.topupCredits < 5000) {
         res.status(402).json({
           error: 'Insufficient credits for Motion Studio face-talk planning. Please top up credits or upgrade your plan.',
@@ -7132,8 +7133,8 @@ const createMotionVideoJobSchema = z.object({
   referenceUrl: z.string().trim().max(600).optional(),
 });
 
-workspaceRouter.post('/motion-video/jobs', requireAuth, aiRateLimit, (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+workspaceRouter.post('/motion-video/jobs', requireAuth, aiRateLimit, async (req, res) => {
+  if (await enforceMaintenanceGate(req, res)) return;
   if (!checkMotionVideoAccess(req, res)) return;
 
   const parsed = createMotionVideoJobSchema.safeParse(req.body ?? {});
@@ -7145,9 +7146,9 @@ workspaceRouter.post('/motion-video/jobs', requireAuth, aiRateLimit, (req, res) 
   }
 
   // Enforce Admin's per-package (or global default) enabled models on non-admin requests
-  const cfg = getMotionVideoConfig();
+  const cfg = await getMotionVideoConfig();
   const isAdmin = req.authUser?.role === 'admin';
-  const planSlug = resolveUserPlanSlug(req.authUser!.id).toLowerCase();
+  const planSlug = (await resolveUserPlanSlug(req.authUser!.id)).toLowerCase();
   const explicitEnabled = resolveEffectiveEnabledMotionModelIds(cfg, planSlug);
   let safeStoryModelId = parsed.data.storyModelId || 'auto';
   let safeAnimationModelId = parsed.data.animationModelId || 'auto';
@@ -7187,14 +7188,14 @@ workspaceRouter.post('/motion-video/jobs', requireAuth, aiRateLimit, (req, res) 
   }
 });
 
-workspaceRouter.get('/motion-video/jobs', requireAuth, (req, res) => {
+workspaceRouter.get('/motion-video/jobs', requireAuth, async (req, res) => {
   const limitRaw = Number(req.query.limit);
   const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(50, limitRaw) : 30;
   const jobs = listUserMotionJobs(req.authUser!.id, limit);
   res.json({ jobs });
 });
 
-workspaceRouter.get('/motion-video/jobs/:id', requireAuth, (req, res) => {
+workspaceRouter.get('/motion-video/jobs/:id', requireAuth, async (req, res) => {
   const jobId = String(req.params.id || '').trim();
   if (!jobId || jobId.length > 120) {
     res.status(400).json({ error: 'Invalid job ID.' });
@@ -7208,8 +7209,8 @@ workspaceRouter.get('/motion-video/jobs/:id', requireAuth, (req, res) => {
   res.json({ job });
 });
 
-workspaceRouter.post('/motion-video/jobs/:id/retry', requireAuth, aiRateLimit, (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+workspaceRouter.post('/motion-video/jobs/:id/retry', requireAuth, aiRateLimit, async (req, res) => {
+  if (await enforceMaintenanceGate(req, res)) return;
   if (!checkMotionVideoAccess(req, res)) return;
 
   const jobId = String(req.params.id || '').trim();
@@ -7225,7 +7226,7 @@ workspaceRouter.post('/motion-video/jobs/:id/retry', requireAuth, aiRateLimit, (
   res.status(202).json({ job });
 });
 
-workspaceRouter.post('/motion-video/jobs/:id/cancel', requireAuth, (req, res) => {
+workspaceRouter.post('/motion-video/jobs/:id/cancel', requireAuth, async (req, res) => {
   const jobId = String(req.params.id || '').trim();
   if (!jobId || jobId.length > 120) {
     res.status(400).json({ error: 'Invalid job ID.' });
@@ -7267,7 +7268,7 @@ workspaceRouter.post(
     limit: '40mb',
   }),
   async (req, res) => {
-    if (enforceMaintenanceGate(req, res)) return;
+    if (await enforceMaintenanceGate(req, res)) return;
     if (!checkMotionVideoAccess(req, res)) return;
 
     const bodyBuf = req.body;
@@ -7345,8 +7346,8 @@ workspaceRouter.post(
 // ============================================================================
 // Hybrid File & Image Studio Workspace Routes
 // ============================================================================
-function resolveUserPlanSlugForStudio(userId: string): string {
-  const row = db
+async function resolveUserPlanSlugForStudio(userId: string): Promise<string> {
+  const row = await db
     .prepare(
       `SELECT p.slug FROM users u LEFT JOIN subscription_plans p ON p.id = u.plan_id WHERE u.id = ?`
     )
@@ -7354,10 +7355,10 @@ function resolveUserPlanSlugForStudio(userId: string): string {
   return (row?.slug || 'free').trim().toLowerCase();
 }
 
-workspaceRouter.get('/file-studio/config', requireAuth, (req, res) => {
-  const cfg = getFileStudioConfig();
+workspaceRouter.get('/file-studio/config', requireAuth, async (req, res) => {
+  const cfg = await getFileStudioConfig();
   const isAdmin = req.authUser?.role === 'admin';
-  const planSlug = resolveUserPlanSlugForStudio(req.authUser!.id);
+  const planSlug = await resolveUserPlanSlugForStudio(req.authUser!.id);
   const allowed = (cfg.enabled || isAdmin) && isPlanAllowedForFileStudio(planSlug, cfg.allowedPlanSlugs, isAdmin);
   const usedToday = countUserFileStudioItemsToday(req.authUser!.id);
 
@@ -7371,16 +7372,16 @@ workspaceRouter.get('/file-studio/config', requireAuth, (req, res) => {
     imageCreditCost: isAdmin ? 0 : cfg.imageCreditCost,
     maxDailyGenerations: cfg.maxDailyGenerations,
     usedToday,
-    imageProvidersReady: getHybridImageProvidersReadiness(),
+    imageProvidersReady: await getHybridImageProvidersReadiness(),
   });
 });
 
-workspaceRouter.get('/file-studio/items', requireAuth, (req, res) => {
+workspaceRouter.get('/file-studio/items', requireAuth, async (req, res) => {
   const items = listUserFileStudioItems(req.authUser!.id, 40);
   res.json({ items });
 });
 
-workspaceRouter.get('/file-studio/items/:id', requireAuth, (req, res) => {
+workspaceRouter.get('/file-studio/items/:id', requireAuth, async (req, res) => {
   const item = getUserFileStudioItem(req.authUser!.id, String(req.params.id || ''));
   if (!item) {
     res.status(404).json({ error: 'File item not found.' });
@@ -7401,7 +7402,7 @@ const fileStudioGenerateSchema = z.object({
 });
 
 workspaceRouter.post('/file-studio/generate', requireAuth, aiRateLimit, async (req, res) => {
-  if (enforceMaintenanceGate(req, res)) return;
+  if (await enforceMaintenanceGate(req, res)) return;
   const parsed = fileStudioGenerateSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid generation request.' });
@@ -7410,14 +7411,14 @@ workspaceRouter.post('/file-studio/generate', requireAuth, aiRateLimit, async (r
 
   const userId = req.authUser!.id;
   const isAdmin = req.authUser?.role === 'admin';
-  const cfg = getFileStudioConfig();
+  const cfg = await getFileStudioConfig();
 
   if (!cfg.enabled && !isAdmin) {
     res.status(403).json({ error: 'File & Image Studio is currently disabled by the administrator.' });
     return;
   }
 
-  const planSlug = resolveUserPlanSlugForStudio(userId);
+  const planSlug = await resolveUserPlanSlugForStudio(userId);
   if (!isPlanAllowedForFileStudio(planSlug, cfg.allowedPlanSlugs, isAdmin)) {
     res.status(403).json({
       code: 'PLAN_UPGRADE_REQUIRED',
@@ -7433,7 +7434,7 @@ workspaceRouter.post('/file-studio/generate', requireAuth, aiRateLimit, async (r
   }
 
   if (!isAdmin && cfg.maxDailyGenerations > 0) {
-    const usedToday = countUserFileStudioItemsToday(userId);
+    const usedToday = await countUserFileStudioItemsToday(userId);
     if (usedToday >= cfg.maxDailyGenerations) {
       res.status(429).json({
         error: `Daily limit of ${cfg.maxDailyGenerations} File & Image Studio generations reached. Try again tomorrow.`,
@@ -7451,7 +7452,7 @@ workspaceRouter.post('/file-studio/generate', requireAuth, aiRateLimit, async (r
   let creditsBalance: number | undefined;
   let deducted = false;
   if (creditCost > 0) {
-    const userRow = db
+    const userRow = await db
       .prepare('SELECT credits_balance FROM users WHERE id = ?')
       .get(userId) as { credits_balance: number } | undefined;
     const currentBal = Number(userRow?.credits_balance ?? 0);
@@ -7462,7 +7463,7 @@ workspaceRouter.post('/file-studio/generate', requireAuth, aiRateLimit, async (r
       return;
     }
     const nowIso = new Date().toISOString();
-    db.prepare('UPDATE users SET credits_balance = credits_balance - ?, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE users SET credits_balance = credits_balance - ?, updated_at = ? WHERE id = ?').run(
       creditCost,
       nowIso,
       userId
@@ -7490,7 +7491,7 @@ workspaceRouter.post('/file-studio/generate', requireAuth, aiRateLimit, async (r
     res.json({ item, creditsBalance });
   } catch (err) {
     if (deducted && creditCost > 0) {
-      db.prepare('UPDATE users SET credits_balance = credits_balance + ?, updated_at = ? WHERE id = ?').run(
+      await db.prepare('UPDATE users SET credits_balance = credits_balance + ?, updated_at = ? WHERE id = ?').run(
         creditCost,
         new Date().toISOString(),
         userId
@@ -7515,14 +7516,14 @@ workspaceRouter.post('/file-studio/items/:id/export', requireAuth, async (req, r
   }
   const userId = req.authUser!.id;
   const isAdmin = req.authUser?.role === 'admin';
-  const cfg = getFileStudioConfig();
+  const cfg = await getFileStudioConfig();
   if (!isAdmin && !cfg.enabledFormats.includes(parsed.data.targetFormat)) {
     res.status(403).json({
       error: `Exporting to ${parsed.data.targetFormat.toUpperCase()} is disabled by the administrator.`,
     });
     return;
   }
-  const item = getUserFileStudioItem(userId, String(req.params.id || ''));
+  const item = await getUserFileStudioItem(userId, String(req.params.id || ''));
   if (!item) {
     res.status(404).json({ error: 'File item not found.' });
     return;
@@ -7541,7 +7542,7 @@ workspaceRouter.post('/file-studio/items/:id/export', requireAuth, async (req, r
   }
 });
 
-workspaceRouter.delete('/file-studio/items/:id', requireAuth, (req, res) => {
+workspaceRouter.delete('/file-studio/items/:id', requireAuth, async (req, res) => {
   const deleted = deleteUserFileStudioItem(req.authUser!.id, String(req.params.id || ''));
   if (!deleted) {
     res.status(404).json({ error: 'File item not found.' });
@@ -7615,12 +7616,12 @@ const syncSkillsSchema = z.object({
     .max(MAX_SKILLS_PER_USER),
 });
 
-workspaceRouter.get('/skills', requireAuth, (req, res) => {
-  const skills = listUserSkills(req.authUser!.id);
+workspaceRouter.get('/skills', requireAuth, async (req, res) => {
+  const skills = await listUserSkills(req.authUser!.id);
   res.json({ skills });
 });
 
-workspaceRouter.post('/skills', requireAuth, skillsManageRateLimit, (req, res) => {
+workspaceRouter.post('/skills', requireAuth, skillsManageRateLimit, async (req, res) => {
   const userId = req.authUser!.id;
   const parsed = createSkillSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -7629,7 +7630,7 @@ workspaceRouter.post('/skills', requireAuth, skillsManageRateLimit, (req, res) =
   }
 
   const existingCount = (
-    db
+    await db
       .prepare('SELECT COUNT(*) as c FROM user_skills WHERE user_id = ?')
       .get(userId) as { c: number }
   ).c;
@@ -7650,7 +7651,7 @@ workspaceRouter.post('/skills', requireAuth, skillsManageRateLimit, (req, res) =
 
   const now = new Date().toISOString();
   const id = 'skl-' + crypto.randomUUID().slice(0, 12);
-  db.prepare(
+  await db.prepare(
     `INSERT INTO user_skills (
       id, user_id, name, description, instructions, source_type, is_enabled, created_at, updated_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -7666,13 +7667,13 @@ workspaceRouter.post('/skills', requireAuth, skillsManageRateLimit, (req, res) =
     now
   );
 
-  const createdRow = db
+  const createdRow = await db
     .prepare('SELECT * FROM user_skills WHERE id = ? AND user_id = ?')
     .get(id, userId) as Record<string, unknown>;
   res.status(201).json({ ok: true, skill: mapUserSkillRow(createdRow) });
 });
 
-workspaceRouter.post('/skills/import', requireAuth, skillsManageRateLimit, (req, res) => {
+workspaceRouter.post('/skills/import', requireAuth, skillsManageRateLimit, async (req, res) => {
   const userId = req.authUser!.id;
   const parsed = importSkillSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -7681,7 +7682,7 @@ workspaceRouter.post('/skills/import', requireAuth, skillsManageRateLimit, (req,
   }
 
   const existingCount = (
-    db
+    await db
       .prepare('SELECT COUNT(*) as c FROM user_skills WHERE user_id = ?')
       .get(userId) as { c: number }
   ).c;
@@ -7714,7 +7715,7 @@ workspaceRouter.post('/skills/import', requireAuth, skillsManageRateLimit, (req,
 
     const now = new Date().toISOString();
     const id = 'skl-' + crypto.randomUUID().slice(0, 12);
-    db.prepare(
+    await db.prepare(
       `INSERT INTO user_skills (
         id, user_id, name, description, instructions, source_type, is_enabled, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
@@ -7729,7 +7730,7 @@ workspaceRouter.post('/skills/import', requireAuth, skillsManageRateLimit, (req,
       now
     );
 
-    const createdRow = db
+    const createdRow = await db
       .prepare('SELECT * FROM user_skills WHERE id = ? AND user_id = ?')
       .get(id, userId) as Record<string, unknown>;
     res.status(201).json({ ok: true, skill: mapUserSkillRow(createdRow) });
@@ -7740,7 +7741,7 @@ workspaceRouter.post('/skills/import', requireAuth, skillsManageRateLimit, (req,
   }
 });
 
-workspaceRouter.post('/skills/sync', requireAuth, skillsManageRateLimit, (req, res) => {
+workspaceRouter.post('/skills/sync', requireAuth, skillsManageRateLimit, async (req, res) => {
   const userId = req.authUser!.id;
   const parsed = syncSkillsSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -7748,10 +7749,11 @@ workspaceRouter.post('/skills/sync', requireAuth, skillsManageRateLimit, (req, r
     return;
   }
 
-  const upsertTx = db.transaction((items: typeof parsed.data.skills) => {
+  await db.transaction(async (tx) => {
+    const items = parsed.data.skills;
     const nowIso = new Date().toISOString();
     for (const item of items.slice(0, MAX_SKILLS_PER_USER)) {
-      const existing = db
+      const existing = await db
         .prepare('SELECT id, user_id, updated_at FROM user_skills WHERE id = ?')
         .get(item.id) as { id: string; user_id: string; updated_at: string } | undefined;
       if (existing && existing.user_id !== userId) {
@@ -7764,12 +7766,12 @@ workspaceRouter.post('/skills/sync', requireAuth, skillsManageRateLimit, (req, r
 
       if (!existing) {
         const count = (
-          db
+          (await tx
             .prepare('SELECT COUNT(*) as c FROM user_skills WHERE user_id = ?')
-            .get(userId) as { c: number }
+            .get(userId)) as { c: number }
         ).c;
         if (count >= MAX_SKILLS_PER_USER) break;
-        db.prepare(
+        await db.prepare(
           `INSERT INTO user_skills (
             id, user_id, name, description, instructions, source_type, is_enabled, created_at, updated_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -7785,7 +7787,7 @@ workspaceRouter.post('/skills/sync', requireAuth, skillsManageRateLimit, (req, r
           item.updatedAt || nowIso
         );
       } else if (item.updatedAt && item.updatedAt > existing.updated_at) {
-        db.prepare(
+        await db.prepare(
           `UPDATE user_skills
            SET name = ?, description = ?, instructions = ?, source_type = ?, is_enabled = ?, updated_at = ?
            WHERE id = ? AND user_id = ?`
@@ -7802,15 +7804,13 @@ workspaceRouter.post('/skills/sync', requireAuth, skillsManageRateLimit, (req, r
       }
     }
   });
-
-  upsertTx(parsed.data.skills);
-  res.json({ ok: true, skills: listUserSkills(userId) });
+  res.json({ ok: true, skills: await listUserSkills(userId) });
 });
 
-workspaceRouter.patch('/skills/:id', requireAuth, skillsManageRateLimit, (req, res) => {
+workspaceRouter.patch('/skills/:id', requireAuth, skillsManageRateLimit, async (req, res) => {
   const userId = req.authUser!.id;
   const skillId = String(req.params.id || '');
-  const existing = db
+  const existing = await db
     .prepare('SELECT * FROM user_skills WHERE id = ? AND user_id = ?')
     .get(skillId, userId) as Record<string, unknown> | undefined;
   if (!existing) {
@@ -7847,7 +7847,7 @@ workspaceRouter.patch('/skills/:id', requireAuth, skillsManageRateLimit, (req, r
   }
 
   const now = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     `UPDATE user_skills
      SET name = ?, description = ?, instructions = ?, source_type = ?, is_enabled = ?, updated_at = ?
      WHERE id = ? AND user_id = ?`
@@ -7862,16 +7862,16 @@ workspaceRouter.patch('/skills/:id', requireAuth, skillsManageRateLimit, (req, r
     userId
   );
 
-  const updated = db
+  const updated = await db
     .prepare('SELECT * FROM user_skills WHERE id = ? AND user_id = ?')
     .get(skillId, userId) as Record<string, unknown>;
   res.json({ ok: true, skill: mapUserSkillRow(updated) });
 });
 
-workspaceRouter.delete('/skills/:id', requireAuth, skillsManageRateLimit, (req, res) => {
+workspaceRouter.delete('/skills/:id', requireAuth, skillsManageRateLimit, async (req, res) => {
   const userId = req.authUser!.id;
   const skillId = String(req.params.id || '');
-  const info = db
+  const info = await db
     .prepare('DELETE FROM user_skills WHERE id = ? AND user_id = ?')
     .run(skillId, userId);
   if (info.changes === 0) {

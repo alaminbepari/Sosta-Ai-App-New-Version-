@@ -305,10 +305,10 @@ function pickBestModelInGroup(
  * or any custom OpenAI-compatible provider) works smoothly and
  * automatically fails over to another provider if one fails.
  */
-export function resolveMotionModelCandidatesForStage(
+export async function resolveMotionModelCandidatesForStage(
   stage: MotionPipelineStage = 'storyboard'
-): ResolvedMotionClaudeModel[] {
-  const adminConfig = getMotionVideoConfig();
+): Promise<ResolvedMotionClaudeModel[]> {
+  const adminConfig = await getMotionVideoConfig();
   const preferredModelId =
     stage === 'script'
       ? adminConfig.scriptModelId
@@ -316,7 +316,7 @@ export function resolveMotionModelCandidatesForStage(
       ? adminConfig.renderCodeModelId
       : adminConfig.storyboardModelId;
 
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT m.id, m.display_name, m.model_key, m.max_output_tokens,
               p.slug AS provider_slug, p.base_url, p.env_key_name
@@ -461,17 +461,17 @@ export function resolveMotionModelCandidatesForStage(
  * - 'script': defaults to best configured GPT model (honoring Admin selection first)
  * - 'storyboard' | 'renderCode': defaults to best configured Claude model (honoring Admin selection first)
  */
-export function resolveMotionModelForStage(
+export async function resolveMotionModelForStage(
   stage: MotionPipelineStage = 'storyboard'
-): ResolvedMotionClaudeModel {
-  return resolveMotionModelCandidatesForStage(stage)[0];
+): Promise<ResolvedMotionClaudeModel> {
+  return (await resolveMotionModelCandidatesForStage(stage))[0];
 }
 
 /** Backward-compatible alias */
-export function resolveClaudeMotionModel(
+export async function resolveClaudeMotionModel(
   stage: MotionPipelineStage = 'storyboard'
-): ResolvedMotionClaudeModel {
-  return resolveMotionModelForStage(stage);
+): Promise<ResolvedMotionClaudeModel> {
+  return await resolveMotionModelForStage(stage);
 }
 
 export function extractJsonObjectFromText(raw: string): Record<string, unknown> | null {
@@ -1003,7 +1003,7 @@ async function runStagePrompt(params: {
   timeoutMs?: number;
   signal: AbortSignal;
 }): Promise<{ text: string; modelDisplayName: string }> {
-  const candidates = resolveMotionModelCandidatesForStage(params.stage);
+  const candidates = await resolveMotionModelCandidatesForStage(params.stage);
   const deadlineAt =
     params.timeoutMs && params.timeoutMs > 0 ? Date.now() + params.timeoutMs : 0;
   let lastError: unknown;
@@ -1896,7 +1896,7 @@ export async function testMotionVoiceProvider(params: {
     (params.text || '').trim() || 'Hello! Voice engine connection verified.';
   const safeVoice: MotionVoiceName =
     params.voiceName && VALID_MOTION_VOICES.has(params.voiceName) ? params.voiceName : 'Kore';
-  const adminCfg = getMotionVideoConfig();
+  const adminCfg = await getMotionVideoConfig();
   const effectiveCartesiaVoiceId =
     params.cartesiaVoiceId !== undefined
       ? params.cartesiaVoiceId.trim()
@@ -2023,7 +2023,7 @@ export async function synthesizeMotionTtsClip(params: {
   if (!clean) {
     throw new Error('Voiceover text is empty.');
   }
-  const adminCfg = getMotionVideoConfig();
+  const adminCfg = await getMotionVideoConfig();
   const safeVoice: MotionVoiceName =
     params.voiceName && VALID_MOTION_VOICES.has(params.voiceName) ? params.voiceName : 'Kore';
   const resolvedEmotion: Exclude<MotionVoiceEmotion, 'auto'> =
@@ -2157,7 +2157,7 @@ async function synthesizeSceneVoiceoversMultiProvider(params: {
     string,
     { audioDataUrl: string; audioDurationSec: number; sceneDurationSec: number }
   >();
-  const adminCfg = getMotionVideoConfig();
+  const adminCfg = await getMotionVideoConfig();
 
   if (!params.includeVoiceover || !adminCfg.voiceoverEnabled) {
     return {
@@ -2512,7 +2512,7 @@ export async function directProduceMotionVideo(params: {
   footageFrames?: string[];
   signal: AbortSignal;
 }): Promise<MotionProduceResult> {
-  const adminCfg = getMotionVideoConfig();
+  const adminCfg = await getMotionVideoConfig();
   const motionDimension: MotionDimensionMode = params.motionDimension ?? '2.5D';
   const showCaptions = params.showCaptions ?? true;
   const chosenVoice: MotionVoiceName =

@@ -116,16 +116,16 @@ export function verifyAdminAccessPin(providedPin: string | undefined): boolean {
   return crypto.timingSafeEqual(expected, actual);
 }
 
-export function getActiveAdminPortalPath(): string {
-  const settings = getSystemSettings();
+export async function getActiveAdminPortalPath(): Promise<string> {
+  const settings = await getSystemSettings();
   const raw = settings.adminPortalPath?.trim() || process.env.ADMIN_PORTAL_PATH?.trim() || ADMIN_PORTAL_PATH;
   const check = normalizeAdminPortalPath(raw);
   return check.valid ? check.normalized : ADMIN_PORTAL_PATH;
 }
 
-export function matchesActiveAdminPortalPath(pathname: string): boolean {
+export async function matchesActiveAdminPortalPath(pathname: string): Promise<boolean> {
   const candidate = (pathname.trim().replace(/\/+$/, '') || '/').toLowerCase();
-  const active = getActiveAdminPortalPath().toLowerCase();
+  const active = (await getActiveAdminPortalPath()).toLowerCase();
   const a = crypto.createHash('sha256').update(candidate).digest();
   const b = crypto.createHash('sha256').update(active).digest();
   return crypto.timingSafeEqual(a, b);
@@ -178,16 +178,16 @@ function makeLockKeySpecs(ip: string, identifier?: string): Array<{ key: string;
   return specs;
 }
 
-export function checkAdminLockout(ip: string, identifier?: string): {
+export async function checkAdminLockout(ip: string, identifier?: string): Promise<{
   locked: boolean;
   retryAfterSec: number;
-} {
+}> {
   const specs = makeLockKeySpecs(ip, identifier);
   const now = Date.now();
   let maxRemainingMs = 0;
 
   for (const { key } of specs) {
-    const row = db
+    const row = await db
       .prepare('SELECT locked_until FROM admin_login_attempts WHERE attempt_key = ?')
       .get(key) as { locked_until: string | null } | undefined;
     if (row?.locked_until) {
@@ -204,19 +204,19 @@ export function checkAdminLockout(ip: string, identifier?: string): {
   return { locked: false, retryAfterSec: 0 };
 }
 
-export function recordAdminLoginFailure(ip: string, identifier?: string): {
+export async function recordAdminLoginFailure(ip: string, identifier?: string): Promise<{
   locked: boolean;
   remainingAttempts: number;
   retryAfterSec: number;
-} {
+}> {
   const specs = makeLockKeySpecs(ip, identifier);
   const nowIso = new Date().toISOString();
   let minRemaining = ADMIN_LOCKOUT_THRESHOLD;
   let locked = false;
 
-  const tx = db.transaction(() => {
+  await db.transaction(async () => {
     for (const { key, threshold } of specs) {
-      const existing = db
+      const existing = await db
         .prepare('SELECT failed_count, locked_until FROM admin_login_attempts WHERE attempt_key = ?')
         .get(key) as { failed_count: number; locked_until: string | null } | undefined;
 
@@ -230,7 +230,7 @@ export function recordAdminLoginFailure(ip: string, identifier?: string): {
         ? new Date(Date.now() + ADMIN_LOCKOUT_DURATION_MS).toISOString()
         : null;
 
-      db.prepare(`
+      await db.prepare(`
         INSERT INTO admin_login_attempts (attempt_key, failed_count, locked_until, last_ip, updated_at)
         VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(attempt_key) DO UPDATE SET
@@ -244,7 +244,6 @@ export function recordAdminLoginFailure(ip: string, identifier?: string): {
       if (shouldLock) locked = true;
     }
   });
-  tx();
 
   return {
     locked,
@@ -253,9 +252,9 @@ export function recordAdminLoginFailure(ip: string, identifier?: string): {
   };
 }
 
-export function clearAdminLoginFailures(ip: string, identifier?: string): void {
+export async function clearAdminLoginFailures(ip: string, identifier?: string): Promise<void> {
   const specs = makeLockKeySpecs(ip, identifier);
-  const stmt = db.prepare('DELETE FROM admin_login_attempts WHERE attempt_key = ?');
+  const stmt = await db.prepare('DELETE FROM admin_login_attempts WHERE attempt_key = ?');
   for (const { key } of specs) stmt.run(key);
 }
 

@@ -51,9 +51,9 @@ interface ModelJoinRow {
   env_key_name: string;
 }
 
-function loadActiveModelRow(modelId?: string): ModelJoinRow | undefined {
+async function loadActiveModelRow(modelId?: string): Promise<ModelJoinRow | undefined> {
   if (modelId) {
-    const exact = db
+    const exact = await db
       .prepare(
         `SELECT m.id, m.model_key, m.display_name, m.max_output_tokens, m.min_plan_tier,
                 m.credit_cost_base, m.credit_cost_per_1k_tokens,
@@ -66,7 +66,7 @@ function loadActiveModelRow(modelId?: string): ModelJoinRow | undefined {
     if (exact) return exact;
     return undefined;
   }
-  return db
+  return await db
     .prepare(
       `SELECT m.id, m.model_key, m.display_name, m.max_output_tokens, m.min_plan_tier,
               m.credit_cost_base, m.credit_cost_per_1k_tokens,
@@ -80,8 +80,8 @@ function loadActiveModelRow(modelId?: string): ModelJoinRow | undefined {
     .get() as ModelJoinRow | undefined;
 }
 
-function enforcePowerMaintenanceGate(req: Request, res: Response): boolean {
-  const runtime = getRuntimeConfig();
+async function enforcePowerMaintenanceGate(req: Request, res: Response): Promise<boolean> {
+  const runtime = await getRuntimeConfig();
   if (runtime.maintenanceMode && req.authUser?.role !== 'admin') {
     res.status(503).json({
       error: runtime.maintenanceMessage || 'Service is temporarily under maintenance. Please try again soon.',
@@ -91,8 +91,8 @@ function enforcePowerMaintenanceGate(req: Request, res: Response): boolean {
   return false;
 }
 
-function getUserPlanMeta(userId: string): { tierLevel: number; slug: string } {
-  const row = db
+async function getUserPlanMeta(userId: string): Promise<{ tierLevel: number; slug: string }> {
+  const row = await db
     .prepare(
       `SELECT COALESCE(p.tier_level, 0) as tier_level, COALESCE(p.slug, 'free') as slug
        FROM users u
@@ -106,14 +106,14 @@ function getUserPlanMeta(userId: string): { tierLevel: number; slug: string } {
   };
 }
 
-function hasEnoughPowerCredits(userId: string, requiredCredits: number): boolean {
+async function hasEnoughPowerCredits(userId: string, requiredCredits: number): Promise<boolean> {
   if (requiredCredits <= 0) return true;
-  const snap = getUserCreditQuotaSnapshot(userId);
+  const snap = await getUserCreditQuotaSnapshot(userId);
   if (!snap) return false;
   return snap.creditsBalance + snap.topupCredits >= requiredCredits;
 }
 
-function chargePowerUsage(params: {
+async function chargePowerUsage(params: {
   userId: string;
   modelId: string;
   providerSlug: string;
@@ -123,15 +123,15 @@ function chargePowerUsage(params: {
   credits: number;
   description: string;
   latencyMs: number;
-}): void {
+}): Promise<void> {
   if (params.credits <= 0) return;
   try {
-    const snap = getUserCreditQuotaSnapshot(params.userId);
+    const snap = await getUserCreditQuotaSnapshot(params.userId);
     const preferTopup = Boolean(
       snap && (snap.dailyCreditsUsed >= snap.dailyCreditLimit || snap.weeklyCreditsUsed >= snap.weeklyCreditLimit)
     );
     const idempKey = `power-${params.mode}-${crypto.randomUUID()}`;
-    const deductRes = deductCreditsAtomic({
+    const deductRes = await deductCreditsAtomic({
       userId: params.userId,
       amount: params.credits,
       description: params.description,
@@ -139,7 +139,7 @@ function chargePowerUsage(params: {
       preferTopup,
     });
     const actualCredits = deductRes.ok ? params.credits : 0;
-    db.prepare(`
+    await db.prepare(`
       INSERT OR IGNORE INTO usage_logs (
         id, user_id, conversation_id, model_id, provider_slug, mode,
         input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms,
@@ -176,12 +176,12 @@ function estimateModelCredits(row: ModelJoinRow, inputTokens: number, outputToke
 // 1. Custom Instructions & Persistent Memory
 // ============================================================================
 
-powerRouter.get('/memory/instructions', requireAuth, (req: Request, res: Response) => {
+powerRouter.get('/memory/instructions', requireAuth, async (req: Request, res: Response) => {
   const userId = req.authUser!.id;
-  res.json({ instructions: getUserCustomInstructions(userId) });
+  res.json({ instructions: await getUserCustomInstructions(userId) });
 });
 
-powerRouter.put('/memory/instructions', requireAuth, (req: Request, res: Response) => {
+powerRouter.put('/memory/instructions', requireAuth, async (req: Request, res: Response) => {
   const schema = z.object({
     aboutUser: z.string().max(4000).optional(),
     responseStyle: z.string().max(4000).optional(),
@@ -194,15 +194,15 @@ powerRouter.put('/memory/instructions', requireAuth, (req: Request, res: Respons
     res.status(400).json({ error: 'Invalid custom instructions payload.' });
     return;
   }
-  const updated = saveUserCustomInstructions(req.authUser!.id, parsed.data);
+  const updated = await saveUserCustomInstructions(req.authUser!.id, parsed.data);
   res.json({ instructions: updated });
 });
 
-powerRouter.get('/memory/items', requireAuth, (req: Request, res: Response) => {
-  res.json({ memories: listUserMemories(req.authUser!.id, 100) });
+powerRouter.get('/memory/items', requireAuth, async (req: Request, res: Response) => {
+  res.json({ memories: await listUserMemories(req.authUser!.id, 100) });
 });
 
-powerRouter.post('/memory/items', requireAuth, (req: Request, res: Response) => {
+powerRouter.post('/memory/items', requireAuth, async (req: Request, res: Response) => {
   const schema = z.object({
     content: z.string().min(2).max(600),
     category: z.string().max(40).optional(),
@@ -213,7 +213,7 @@ powerRouter.post('/memory/items', requireAuth, (req: Request, res: Response) => 
     res.status(400).json({ error: 'Memory content must be 2–600 characters.' });
     return;
   }
-  const memory = addUserMemory({
+  const memory = await addUserMemory({
     userId: req.authUser!.id,
     content: parsed.data.content,
     category: parsed.data.category,
@@ -222,14 +222,14 @@ powerRouter.post('/memory/items', requireAuth, (req: Request, res: Response) => 
   res.status(201).json({ memory });
 });
 
-powerRouter.patch('/memory/items/:id', requireAuth, (req: Request, res: Response) => {
+powerRouter.patch('/memory/items/:id', requireAuth, async (req: Request, res: Response) => {
   const schema = z.object({ isPinned: z.boolean() });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid pin state.' });
     return;
   }
-  const ok = togglePinUserMemory(req.authUser!.id, String(req.params.id), parsed.data.isPinned);
+  const ok = await togglePinUserMemory(req.authUser!.id, String(req.params.id), parsed.data.isPinned);
   if (!ok) {
     res.status(404).json({ error: 'Memory not found.' });
     return;
@@ -237,8 +237,8 @@ powerRouter.patch('/memory/items/:id', requireAuth, (req: Request, res: Response
   res.json({ ok: true });
 });
 
-powerRouter.delete('/memory/items/:id', requireAuth, (req: Request, res: Response) => {
-  const ok = deleteUserMemory(req.authUser!.id, String(req.params.id));
+powerRouter.delete('/memory/items/:id', requireAuth, async (req: Request, res: Response) => {
+  const ok = await deleteUserMemory(req.authUser!.id, String(req.params.id));
   if (!ok) {
     res.status(404).json({ error: 'Memory not found.' });
     return;
@@ -246,26 +246,26 @@ powerRouter.delete('/memory/items/:id', requireAuth, (req: Request, res: Respons
   res.json({ ok: true });
 });
 
-powerRouter.get('/memory/brain', requireAuth, (req: Request, res: Response) => {
-  const brain = getUserBehaviorBrain(req.authUser!.id);
+powerRouter.get('/memory/brain', requireAuth, async (req: Request, res: Response) => {
+  const brain = await getUserBehaviorBrain(req.authUser!.id);
   res.json({ brain });
 });
 
-powerRouter.delete('/memory/brain', requireAuth, (req: Request, res: Response) => {
-  resetUserBehaviorBrain(req.authUser!.id);
-  res.json({ ok: true, brain: getUserBehaviorBrain(req.authUser!.id) });
+powerRouter.delete('/memory/brain', requireAuth, async (req: Request, res: Response) => {
+  await resetUserBehaviorBrain(req.authUser!.id);
+  res.json({ ok: true, brain: await getUserBehaviorBrain(req.authUser!.id) });
 });
 
 // ============================================================================
 // 2. Project Knowledge Base (RAG)
 // ============================================================================
 
-powerRouter.get('/projects/:projectId/knowledge', requireAuth, (req: Request, res: Response) => {
-  const docs = listProjectKnowledgeDocs(req.authUser!.id, String(req.params.projectId));
+powerRouter.get('/projects/:projectId/knowledge', requireAuth, async (req: Request, res: Response) => {
+  const docs = await listProjectKnowledgeDocs(req.authUser!.id, String(req.params.projectId));
   res.json({ docs });
 });
 
-powerRouter.post('/projects/:projectId/knowledge', requireAuth, (req: Request, res: Response) => {
+powerRouter.post('/projects/:projectId/knowledge', requireAuth, async (req: Request, res: Response) => {
   const schema = z.object({
     fileName: z.string().min(1).max(180),
     mimeType: z.string().max(100).optional(),
@@ -277,7 +277,7 @@ powerRouter.post('/projects/:projectId/knowledge', requireAuth, (req: Request, r
     return;
   }
   try {
-    const doc = ingestProjectKnowledgeDoc({
+    const doc = await ingestProjectKnowledgeDoc({
       userId: req.authUser!.id,
       projectId: String(req.params.projectId),
       fileName: parsed.data.fileName,
@@ -291,8 +291,8 @@ powerRouter.post('/projects/:projectId/knowledge', requireAuth, (req: Request, r
   }
 });
 
-powerRouter.delete('/projects/:projectId/knowledge/:docId', requireAuth, (req: Request, res: Response) => {
-  const ok = deleteProjectKnowledgeDoc(
+powerRouter.delete('/projects/:projectId/knowledge/:docId', requireAuth, async (req: Request, res: Response) => {
+  const ok = await deleteProjectKnowledgeDoc(
     req.authUser!.id,
     String(req.params.projectId),
     String(req.params.docId)
@@ -309,7 +309,7 @@ powerRouter.delete('/projects/:projectId/knowledge/:docId', requireAuth, (req: R
 // ============================================================================
 
 powerRouter.post('/code/execute', requireAuth, powerAiRateLimit, async (req: Request, res: Response) => {
-  if (enforcePowerMaintenanceGate(req, res)) return;
+  if (await enforcePowerMaintenanceGate(req, res)) return;
   const isAdmin = req.authUser?.role === 'admin';
   const hostExecEnabled = process.env.ENABLE_HOST_CODE_EXECUTION === 'true';
   if (!isAdmin && !hostExecEnabled) {
@@ -346,7 +346,7 @@ powerRouter.post('/code/execute', requireAuth, powerAiRateLimit, async (req: Req
 // ============================================================================
 
 powerRouter.post('/research/stream', requireAuth, powerAiRateLimit, async (req: Request, res: Response) => {
-  if (enforcePowerMaintenanceGate(req, res)) return;
+  if (await enforcePowerMaintenanceGate(req, res)) return;
   const schema = z.object({
     query: z.string().min(3).max(4000),
     modelId: z.string().optional(),
@@ -360,18 +360,18 @@ powerRouter.post('/research/stream', requireAuth, powerAiRateLimit, async (req: 
 
   const userId = req.authUser!.id;
   const isAdmin = req.authUser?.role === 'admin';
-  const modelRow = loadActiveModelRow(parsed.data.modelId);
+  const modelRow = await loadActiveModelRow(parsed.data.modelId);
   if (!modelRow) {
     res.status(400).json({ error: 'Selected AI model is unavailable or its provider is inactive.' });
     return;
   }
-  const userPlan = getUserPlanMeta(userId);
+  const userPlan = await getUserPlanMeta(userId);
   if (!isAdmin && userPlan.tierLevel < Number(modelRow.min_plan_tier || 0)) {
     res.status(403).json({ error: 'Please upgrade your plan to use this model for Deep Research.' });
     return;
   }
   const minCredits = isAdmin ? 0 : Math.max(5000, estimateModelCredits(modelRow, 1000, 1500, 5000));
-  if (!isAdmin && !hasEnoughPowerCredits(userId, minCredits)) {
+  if (!isAdmin && !await hasEnoughPowerCredits(userId, minCredits)) {
     res.status(402).json({ error: 'Insufficient credits for Deep Research. Please top up or upgrade your plan.' });
     return;
   }
@@ -409,7 +409,7 @@ powerRouter.post('/research/stream', requireAuth, powerAiRateLimit, async (req: 
     });
     if (!isAdmin) {
       const creditsCharged = Math.max(minCredits, estimateModelCredits(modelRow, 1500, 2000, 5000));
-      chargePowerUsage({
+      await chargePowerUsage({
         userId,
         modelId: modelRow.id,
         providerSlug: modelRow.provider_slug,
@@ -434,7 +434,7 @@ powerRouter.post('/research/stream', requireAuth, powerAiRateLimit, async (req: 
 // ============================================================================
 
 powerRouter.post('/chat/compare', requireAuth, powerAiRateLimit, async (req: Request, res: Response) => {
-  if (enforcePowerMaintenanceGate(req, res)) return;
+  if (await enforcePowerMaintenanceGate(req, res)) return;
   const schema = z.object({
     prompt: z.string().min(1).max(16000),
     modelIds: z.array(z.string().min(1)).min(2).max(4),
@@ -449,8 +449,10 @@ powerRouter.post('/chat/compare', requireAuth, powerAiRateLimit, async (req: Req
 
   const userId = req.authUser!.id;
   const isAdmin = req.authUser?.role === 'admin';
-  const userPlan = getUserPlanMeta(userId);
-  const resolvedRows = parsed.data.modelIds.map((id) => ({ id, row: loadActiveModelRow(id) }));
+  const userPlan = await getUserPlanMeta(userId);
+  const resolvedRows = await Promise.all(
+    parsed.data.modelIds.map(async (id) => ({ id, row: await loadActiveModelRow(id) }))
+  );
 
   if (!isAdmin) {
     for (const item of resolvedRows) {
@@ -463,7 +465,7 @@ powerRouter.post('/chat/compare', requireAuth, powerAiRateLimit, async (req: Req
     }
     const activeCount = resolvedRows.filter((item) => Boolean(item.row)).length;
     const estCredits = activeCount * 2000 + (parsed.data.synthesize ? 2000 : 0);
-    if (estCredits > 0 && !hasEnoughPowerCredits(userId, estCredits)) {
+    if (estCredits > 0 && !await hasEnoughPowerCredits(userId, estCredits)) {
       res.status(402).json({
         error: 'Insufficient credits for Multi-Model Compare. Please top up credits or upgrade your plan.',
       });
@@ -505,7 +507,7 @@ powerRouter.post('/chat/compare', requireAuth, powerAiRateLimit, async (req: Req
         const latencyMs = Date.now() - started;
         if (!isAdmin) {
           const credits = estimateModelCredits(row, completion.inputTokens, completion.outputTokens, 1000);
-          chargePowerUsage({
+          await chargePowerUsage({
             userId,
             modelId: row.id,
             providerSlug: row.provider_slug,
@@ -541,7 +543,7 @@ powerRouter.post('/chat/compare', requireAuth, powerAiRateLimit, async (req: Req
   let synthesis: string | null = null;
   if (parsed.data.synthesize) {
     const successful = results.filter((r) => r.text && !r.error);
-    const judgeRow = loadActiveModelRow(parsed.data.modelIds[0]);
+    const judgeRow = await loadActiveModelRow(parsed.data.modelIds[0]);
     if (successful.length >= 2 && judgeRow) {
       const judgeStart = Date.now();
       try {
@@ -570,7 +572,7 @@ powerRouter.post('/chat/compare', requireAuth, powerAiRateLimit, async (req: Req
         synthesis = synthRes.fullText;
         if (!isAdmin) {
           const credits = estimateModelCredits(judgeRow, synthRes.inputTokens, synthRes.outputTokens, 1000);
-          chargePowerUsage({
+          await chargePowerUsage({
             userId,
             modelId: judgeRow.id,
             providerSlug: judgeRow.provider_slug,
@@ -596,7 +598,7 @@ powerRouter.post('/chat/compare', requireAuth, powerAiRateLimit, async (req: Req
 // ============================================================================
 
 powerRouter.post('/writing/inline-edit', requireAuth, powerAiRateLimit, async (req: Request, res: Response) => {
-  if (enforcePowerMaintenanceGate(req, res)) return;
+  if (await enforcePowerMaintenanceGate(req, res)) return;
   const schema = z.object({
     fullDocument: z.string().min(1).max(100000),
     selectedText: z.string().min(1).max(20000),
@@ -611,17 +613,17 @@ powerRouter.post('/writing/inline-edit', requireAuth, powerAiRateLimit, async (r
 
   const userId = req.authUser!.id;
   const isAdmin = req.authUser?.role === 'admin';
-  const row = loadActiveModelRow(parsed.data.modelId);
+  const row = await loadActiveModelRow(parsed.data.modelId);
   if (!row) {
     res.status(400).json({ error: 'Selected AI model is unavailable or its provider is inactive.' });
     return;
   }
-  const userPlan = getUserPlanMeta(userId);
+  const userPlan = await getUserPlanMeta(userId);
   if (!isAdmin && userPlan.tierLevel < Number(row.min_plan_tier || 0)) {
     res.status(403).json({ error: 'Please upgrade your plan to use this model for inline editing.' });
     return;
   }
-  if (!isAdmin && !hasEnoughPowerCredits(userId, 1000)) {
+  if (!isAdmin && !await hasEnoughPowerCredits(userId, 1000)) {
     res.status(402).json({ error: 'Insufficient credits for inline editing. Please top up or upgrade your plan.' });
     return;
   }
@@ -651,7 +653,7 @@ powerRouter.post('/writing/inline-edit', requireAuth, powerAiRateLimit, async (r
     });
     if (!isAdmin) {
       const credits = estimateModelCredits(row, completion.inputTokens, completion.outputTokens, 1000);
-      chargePowerUsage({
+      await chargePowerUsage({
         userId,
         modelId: row.id,
         providerSlug: row.provider_slug,
@@ -685,9 +687,9 @@ powerRouter.post('/voice/realtime-session', requireAuth, async (_req: Request, r
 // 8. Public Shareable Conversation Links
 // ============================================================================
 
-powerRouter.post('/conversations/:id/share', requireAuth, (req: Request, res: Response) => {
+powerRouter.post('/conversations/:id/share', requireAuth, async (req: Request, res: Response) => {
   try {
-    const shared = createSharedConversation({
+    const shared = await createSharedConversation({
       userId: req.authUser!.id,
       conversationId: String(req.params.id),
     });
@@ -702,7 +704,7 @@ powerRouter.post('/conversations/:id/share', requireAuth, (req: Request, res: Re
   }
 });
 
-powerRouter.get('/public/share/:token', (req: Request, res: Response) => {
+powerRouter.get('/public/share/:token', async (req: Request, res: Response) => {
   const shared = getSharedConversationByToken(String(req.params.token));
   if (!shared) {
     res.status(404).json({ error: 'Shared conversation not found.' });
@@ -716,15 +718,15 @@ powerRouter.get('/public/share/:token', (req: Request, res: Response) => {
 // ============================================================================
 
 powerRouter.post('/motion-video/cartoon-story', requireAuth, powerAiRateLimit, async (req: Request, res: Response) => {
-  if (enforcePowerMaintenanceGate(req, res)) return;
+  if (await enforcePowerMaintenanceGate(req, res)) return;
   const userId = req.authUser!.id;
   const isAdmin = req.authUser?.role === 'admin';
-  const motionCfg = getMotionVideoConfig();
+  const motionCfg = await getMotionVideoConfig();
   if (!motionCfg.enabled && !isAdmin) {
     res.status(403).json({ error: 'AI Motion Video Studio is currently disabled by the administrator.' });
     return;
   }
-  const userPlan = getUserPlanMeta(userId);
+  const userPlan = await getUserPlanMeta(userId);
   if (!isPlanAllowedForMotionVideo(userPlan.slug, motionCfg.allowedPlanSlugs, isAdmin)) {
     res.status(403).json({
       code: 'MOTION_VIDEO_UPGRADE_REQUIRED',
@@ -745,7 +747,7 @@ powerRouter.post('/motion-video/cartoon-story', requireAuth, powerAiRateLimit, a
     return;
   }
 
-  const row = loadActiveModelRow(parsed.data.modelId);
+  const row = await loadActiveModelRow(parsed.data.modelId);
   if (!row) {
     res.status(400).json({ error: 'Selected AI model is unavailable or its provider is inactive.' });
     return;
@@ -755,7 +757,7 @@ powerRouter.post('/motion-video/cartoon-story', requireAuth, powerAiRateLimit, a
     return;
   }
   const minCredits = isAdmin ? 0 : 5000;
-  if (!isAdmin && !hasEnoughPowerCredits(userId, minCredits)) {
+  if (!isAdmin && !await hasEnoughPowerCredits(userId, minCredits)) {
     res.status(402).json({
       error: 'Insufficient credits for Cartoon Story generation. Please top up credits or upgrade your plan.',
     });
@@ -778,7 +780,7 @@ powerRouter.post('/motion-video/cartoon-story', requireAuth, powerAiRateLimit, a
       signal: controller.signal,
     });
     if (!isAdmin) {
-      chargePowerUsage({
+      await chargePowerUsage({
         userId,
         modelId: row.id,
         providerSlug: row.provider_slug,

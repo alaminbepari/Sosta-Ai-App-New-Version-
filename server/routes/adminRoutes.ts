@@ -180,7 +180,7 @@ adminRouter.use(async (req, res, next) => {
         return origJson(body);
       }
       if (res.statusCode >= 200 && res.statusCode < 400) {
-        markLocalAdminModified();
+        void markLocalAdminModified();
         const cachedFb = getAdminFirebaseToken({
           sessionTokenHash: req.sessionTokenHash,
           userId: req.authUser?.id,
@@ -214,8 +214,8 @@ adminRouter.use(async (req, res, next) => {
 });
 
 // 1. Overview & Analytics
-adminRouter.get('/overview', (_req, res) => {
-  const userStats = db
+adminRouter.get('/overview', async (_req, res) => {
+  const userStats = await db
     .prepare(
       `SELECT COUNT(*) as total_users,
               COALESCE(SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0) as active_users,
@@ -224,13 +224,13 @@ adminRouter.get('/overview', (_req, res) => {
     )
     .get() as { total_users: number; active_users: number; suspended_users: number };
 
-  const subStats = db
+  const subStats = await db
     .prepare(
       `SELECT COUNT(*) as active_subscriptions FROM subscriptions WHERE status = 'active'`
     )
     .get() as { active_subscriptions: number };
 
-  const usageStats = db
+  const usageStats = await db
     .prepare(
       `SELECT COALESCE(SUM(requests), 0) as total_requests,
               COALESCE(SUM(input_tokens), 0) as total_input_tokens,
@@ -257,7 +257,7 @@ adminRouter.get('/overview', (_req, res) => {
     total_provider_cost_usd: number;
   };
 
-  const revenueStats = db
+  const revenueStats = await db
     .prepare(
       `SELECT COALESCE(SUM(CASE WHEN status = 'verified' THEN amount_usd ELSE 0 END), 0) as total_revenue_usd,
               COALESCE(SUM(CASE WHEN status = 'refunded' THEN amount_usd ELSE 0 END), 0) as total_refunded_usd
@@ -265,7 +265,7 @@ adminRouter.get('/overview', (_req, res) => {
     )
     .get() as { total_revenue_usd: number; total_refunded_usd: number };
 
-  const dailyUsage = db
+  const dailyUsage = await db
     .prepare(
       `SELECT day, requests, credits, tokens, cost_usd
        FROM (
@@ -298,7 +298,7 @@ adminRouter.get('/overview', (_req, res) => {
     )
     .all();
 
-  const rawModelBreakdown = db
+  const rawModelBreakdown = await db
     .prepare(
       `SELECT agg.model_id,
               COALESCE(m.display_name, agg.model_id) as model_name,
@@ -363,7 +363,7 @@ adminRouter.get('/overview', (_req, res) => {
     provider_name: formatApiProviderLabel(row.provider_slug, row.provider_name),
   }));
 
-  const rawProviderBreakdown = db
+  const rawProviderBreakdown = await db
     .prepare(
       `SELECT agg.provider_slug,
               p.name as provider_name,
@@ -445,7 +445,7 @@ adminRouter.get('/overview', (_req, res) => {
 });
 
 // 2. User Management
-adminRouter.get('/users', (req, res) => {
+adminRouter.get('/users', async (req, res) => {
   const search = typeof req.query.q === 'string' ? req.query.q.trim() : '';
   const status = typeof req.query.status === 'string' ? req.query.status : 'all';
 
@@ -464,12 +464,12 @@ adminRouter.get('/users', (req, res) => {
     params.push(status);
   }
   if (search) {
-    sql += ' AND (u.email LIKE ? OR u.name LIKE ?)';
+    sql += ' AND (u.email ILIKE ? OR u.name ILIKE ?)';
     params.push(`%${search}%`, `%${search}%`);
   }
   sql += ' ORDER BY u.created_at DESC';
 
-  const rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+  const rows = await db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
   res.json({
     users: rows.map((u) => ({
       id: String(u.id),
@@ -498,7 +498,7 @@ const patchUserSchema = z.object({
   creditReason: z.string().max(200).optional(),
 });
 
-adminRouter.patch('/users/:id', (req, res) => {
+adminRouter.patch('/users/:id', async (req, res) => {
   const parsed = patchUserSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid user update.' });
@@ -506,7 +506,7 @@ adminRouter.patch('/users/:id', (req, res) => {
   }
 
   const targetId = req.params.id;
-  const target = db
+  const target = await db
     .prepare('SELECT id, email, role, plan_id, billing_cycle FROM users WHERE id = ?')
     .get(targetId) as
     | { id: string; email: string; role: string; plan_id: string; billing_cycle: 'monthly' | 'yearly' }
@@ -528,7 +528,7 @@ adminRouter.patch('/users/:id', (req, res) => {
       return;
     }
     const adminCount = (
-      db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'admin'").get() as { c: number }
+      await db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'admin'").get() as { c: number }
     ).c;
     if (adminCount <= 1) {
       res.status(400).json({ error: 'Cannot demote the last remaining administrator.' });
@@ -538,31 +538,31 @@ adminRouter.patch('/users/:id', (req, res) => {
 
   const nowIso = new Date().toISOString();
   if (parsed.data.name) {
-    db.prepare('UPDATE users SET name = ?, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE users SET name = ?, updated_at = ? WHERE id = ?').run(
       parsed.data.name.trim(),
       nowIso,
       targetId
     );
   }
   if (parsed.data.role) {
-    db.prepare('UPDATE users SET role = ?, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE users SET role = ?, updated_at = ? WHERE id = ?').run(
       parsed.data.role,
       nowIso,
       targetId
     );
   }
   if (parsed.data.status) {
-    db.prepare('UPDATE users SET status = ?, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE users SET status = ?, updated_at = ? WHERE id = ?').run(
       parsed.data.status,
       nowIso,
       targetId
     );
     if (parsed.data.status === 'suspended') {
-      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId);
+      await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId);
     }
   }
   if (parsed.data.planId && parsed.data.planId !== target.plan_id) {
-    const planExists = db
+    const planExists = await db
       .prepare('SELECT id, name, monthly_credits FROM subscription_plans WHERE id = ?')
       .get(parsed.data.planId) as { id: string; name: string; monthly_credits: number } | undefined;
     if (!planExists) {
@@ -570,17 +570,17 @@ adminRouter.patch('/users/:id', (req, res) => {
       return;
     }
     const nextRenewal = getNextCycleDate(target.billing_cycle || 'monthly');
-    const syncPlanTx = db.transaction(() => {
-      db.prepare(
+    await db.transaction(async () => {
+      await db.prepare(
         'UPDATE users SET plan_id = ?, cycle_renews_at = ?, updated_at = ? WHERE id = ?'
       ).run(planExists.id, nextRenewal, nowIso, targetId);
 
       // Sync active subscriptions ledger so Financials reflects admin plan updates
-      db.prepare(
+      await db.prepare(
         "UPDATE subscriptions SET status = 'expired', updated_at = ? WHERE user_id = ? AND status = 'active'"
       ).run(nowIso, targetId);
 
-      db.prepare(`
+      await db.prepare(`
         INSERT INTO subscriptions (
           id, user_id, plan_id, billing_cycle, status, gateway, external_sub_id,
           current_period_start, current_period_end, created_at, updated_at
@@ -596,10 +596,9 @@ adminRouter.patch('/users/:id', (req, res) => {
         nowIso
       );
     });
-    syncPlanTx();
 
     if (parsed.data.grantPlanCredits && planExists.monthly_credits > 0) {
-      adjustCreditsAtomic({
+      await adjustCreditsAtomic({
         userId: targetId,
         delta: planExists.monthly_credits,
         type: 'plan_upgrade',
@@ -608,7 +607,7 @@ adminRouter.patch('/users/:id', (req, res) => {
     }
   }
   if (parsed.data.creditDelta && parsed.data.creditDelta !== 0) {
-    adjustCreditsAtomic({
+    await adjustCreditsAtomic({
       userId: targetId,
       delta: parsed.data.creditDelta,
       type: 'admin_adjustment',
@@ -616,7 +615,7 @@ adminRouter.patch('/users/:id', (req, res) => {
     });
   }
 
-  logAdminActivity({
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: 'update_user',
     targetType: 'user',
@@ -627,8 +626,8 @@ adminRouter.patch('/users/:id', (req, res) => {
   res.json({ ok: true });
 });
 
-adminRouter.post('/users/:id/revoke-sessions', (req, res) => {
-  const target = db.prepare('SELECT id, email FROM users WHERE id = ?').get(req.params.id) as
+adminRouter.post('/users/:id/revoke-sessions', async (req, res) => {
+  const target = await db.prepare('SELECT id, email FROM users WHERE id = ?').get(req.params.id) as
     | { id: string; email: string }
     | undefined;
   if (!target) {
@@ -636,8 +635,8 @@ adminRouter.post('/users/:id/revoke-sessions', (req, res) => {
     return;
   }
   const keepToken = target.id === req.authUser!.id ? req.sessionTokenHash : undefined;
-  const revokedCount = revokeUserSessions(target.id, keepToken);
-  logAdminActivity({
+  const revokedCount = await revokeUserSessions(target.id, keepToken);
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: 'revoke_user_sessions',
     targetType: 'user',
@@ -647,8 +646,8 @@ adminRouter.post('/users/:id/revoke-sessions', (req, res) => {
   res.json({ ok: true, revokedCount });
 });
 
-adminRouter.delete('/users/:id', (req, res) => {
-  const target = db
+adminRouter.delete('/users/:id', async (req, res) => {
+  const target = await db
     .prepare('SELECT id, email, role FROM users WHERE id = ?')
     .get(req.params.id) as { id: string; email: string; role: string } | undefined;
   if (!target) {
@@ -663,7 +662,7 @@ adminRouter.delete('/users/:id', (req, res) => {
   }
   if (target.role === 'admin') {
     const adminCount = (
-      db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'admin'").get() as { c: number }
+      await db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'admin'").get() as { c: number }
     ).c;
     if (adminCount <= 1) {
       res.status(403).json({ error: 'Cannot delete the last remaining administrator.' });
@@ -671,13 +670,13 @@ adminRouter.delete('/users/:id', (req, res) => {
     }
   }
 
-  db.transaction(() => {
-    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(target.id);
-    db.prepare('DELETE FROM users WHERE id = ?').run(target.id);
-  })();
-  recordDeletedUserEmail(target.email);
+  await db.transaction(async (tx) => {
+    await tx.prepare('DELETE FROM sessions WHERE user_id = ?').run(target.id);
+    await tx.prepare('DELETE FROM users WHERE id = ?').run(target.id);
+  });
+  await recordDeletedUserEmail(target.email);
 
-  logAdminActivity({
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: 'delete_user',
     targetType: 'user',
@@ -687,8 +686,8 @@ adminRouter.delete('/users/:id', (req, res) => {
   res.json({ ok: true });
 });
 
-adminRouter.get('/users/:id/usage', (req, res) => {
-  const logs = db
+adminRouter.get('/users/:id/usage', async (req, res) => {
+  const logs = await db
     .prepare(
       `SELECT u.*, m.display_name as model_name
        FROM usage_logs u
@@ -698,16 +697,16 @@ adminRouter.get('/users/:id/usage', (req, res) => {
        LIMIT 40`
     )
     .all(req.params.id);
-  const transactions = db
+  const transactions = await db
     .prepare('SELECT * FROM credit_transactions WHERE user_id = ? ORDER BY created_at DESC LIMIT 40')
     .all(req.params.id);
   res.json({ logs, transactions });
 });
 
 // 3. AI Providers (Environment-based server credentials only — no UI secret inputs)
-adminRouter.get('/providers', (_req, res) => {
+adminRouter.get('/providers', async (_req, res) => {
   syncConfiguredEnvProviders(db);
-  const rows = db
+  const rows = await db
     .prepare('SELECT * FROM ai_providers ORDER BY is_active DESC, name ASC')
     .all() as Array<Record<string, unknown>>;
   const existingSlugs = new Set(rows.map((p) => String(p.slug).toLowerCase()));
@@ -808,20 +807,20 @@ adminRouter.post('/providers', async (req, res) => {
     runLiveTest = parsed.data.runLiveTest ?? true;
   }
 
-  const existing = db
+  const existing = await db
     .prepare('SELECT id, slug, name, base_url, env_key_name, is_active, timeout_ms, max_retries, rate_limit_rpm, updated_at FROM ai_providers WHERE LOWER(slug) = LOWER(?) LIMIT 1')
     .get(slug) as Record<string, unknown> | undefined;
 
   let created = false;
   if (existing) {
     providerId = String(existing.id);
-    db.prepare('UPDATE ai_providers SET is_active = 1, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE ai_providers SET is_active = 1, updated_at = ? WHERE id = ?').run(
       nowIso,
       providerId
     );
   } else {
     created = true;
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO ai_providers (
         id, slug, name, base_url, env_key_name, is_active, timeout_ms, max_retries, rate_limit_rpm, updated_at
       ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
@@ -830,7 +829,7 @@ adminRouter.post('/providers', async (req, res) => {
 
   clearProviderRouteCache(providerId);
 
-  const freshRow = db
+  const freshRow = await db
     .prepare('SELECT * FROM ai_providers WHERE id = ?')
     .get(providerId) as Record<string, unknown>;
 
@@ -860,7 +859,7 @@ adminRouter.post('/providers', async (req, res) => {
     });
   }
 
-  logAdminActivity({
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: created ? 'create_provider' : 'connect_provider',
     targetType: 'ai_provider',
@@ -884,13 +883,13 @@ const patchProviderSchema = z.object({
   rateLimitRpm: z.number().int().min(1).max(10000).optional(),
 });
 
-adminRouter.patch('/providers/:id', (req, res) => {
+adminRouter.patch('/providers/:id', async (req, res) => {
   const parsed = patchProviderSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid provider settings.' });
     return;
   }
-  const existing = db.prepare('SELECT id FROM ai_providers WHERE id = ?').get(req.params.id);
+  const existing = await db.prepare('SELECT id FROM ai_providers WHERE id = ?').get(req.params.id);
   if (!existing) {
     res.status(404).json({ error: 'Provider not found.' });
     return;
@@ -898,7 +897,7 @@ adminRouter.patch('/providers/:id', (req, res) => {
 
   const nowIso = new Date().toISOString();
   if (parsed.data.isActive !== undefined) {
-    db.prepare('UPDATE ai_providers SET is_active = ?, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE ai_providers SET is_active = ?, updated_at = ? WHERE id = ?').run(
       parsed.data.isActive ? 1 : 0,
       nowIso,
       req.params.id
@@ -910,35 +909,35 @@ adminRouter.patch('/providers/:id', (req, res) => {
       res.status(400).json({ error: urlCheck.error || 'Invalid provider Base URL.' });
       return;
     }
-    db.prepare('UPDATE ai_providers SET base_url = ?, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE ai_providers SET base_url = ?, updated_at = ? WHERE id = ?').run(
       parsed.data.baseUrl.trim(),
       nowIso,
       req.params.id
     );
   }
   if (parsed.data.timeoutMs !== undefined) {
-    db.prepare('UPDATE ai_providers SET timeout_ms = ?, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE ai_providers SET timeout_ms = ?, updated_at = ? WHERE id = ?').run(
       parsed.data.timeoutMs,
       nowIso,
       req.params.id
     );
   }
   if (parsed.data.maxRetries !== undefined) {
-    db.prepare('UPDATE ai_providers SET max_retries = ?, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE ai_providers SET max_retries = ?, updated_at = ? WHERE id = ?').run(
       parsed.data.maxRetries,
       nowIso,
       req.params.id
     );
   }
   if (parsed.data.rateLimitRpm !== undefined) {
-    db.prepare('UPDATE ai_providers SET rate_limit_rpm = ?, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE ai_providers SET rate_limit_rpm = ?, updated_at = ? WHERE id = ?').run(
       parsed.data.rateLimitRpm,
       nowIso,
       req.params.id
     );
   }
 
-  logAdminActivity({
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: 'update_provider',
     targetType: 'ai_provider',
@@ -950,7 +949,7 @@ adminRouter.patch('/providers/:id', (req, res) => {
 });
 
 adminRouter.post('/providers/:id/test', async (req, res) => {
-  const provider = db
+  const provider = await db
     .prepare('SELECT id, slug, name, base_url, env_key_name, is_active FROM ai_providers WHERE id = ?')
     .get(req.params.id) as
     | { id: string; slug: string; name: string; base_url: string; env_key_name: string; is_active: number }
@@ -981,7 +980,7 @@ adminRouter.get('/model-hub', async (req, res) => {
   const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
 
   syncConfiguredEnvProviders(db);
-  const providerRows = db
+  const providerRows = await db
     .prepare('SELECT * FROM ai_providers ORDER BY name ASC')
     .all() as Array<Record<string, unknown>>;
 
@@ -994,7 +993,7 @@ adminRouter.get('/model-hub', async (req, res) => {
     isActive: Boolean(p.is_active),
   }));
 
-  const registeredRows = db
+  const registeredRows = await db
     .prepare(
       `SELECT m.id, m.provider_id, m.model_key, m.display_name, m.capabilities_json, m.is_active, m.assigned_family_id, p.slug as provider_slug
        FROM ai_models m
@@ -1117,14 +1116,14 @@ adminRouter.get('/model-hub', async (req, res) => {
     models: matched,
     totalMatchingInScope: combinedDiscovered.length,
     availableFamilies: Array.from(familyOptionsMap.values()),
-    providerFamilyVisibility: getProviderFamilyVisibility(),
+    providerFamilyVisibility: await getProviderFamilyVisibility(),
   });
 });
 
 // 4. AI Models CRUD
-adminRouter.get('/models', (_req, res) => {
+adminRouter.get('/models', async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT m.*, p.slug as provider_slug, p.name as provider_name, p.env_key_name, p.is_active as provider_active
        FROM ai_models m
@@ -1156,8 +1155,8 @@ adminRouter.get('/models', (_req, res) => {
       assignedFamilyId: r.assigned_family_id ? String(r.assigned_family_id) : null,
       logoUrl: r.logo_url ? String(r.logo_url) : null,
     })),
-    providerFamilyVisibility: getProviderFamilyVisibility(),
-    providerFamilyBranding: getProviderFamilyBranding(),
+    providerFamilyVisibility: await getProviderFamilyVisibility(),
+    providerFamilyBranding: await getProviderFamilyBranding(),
   });
 });
 
@@ -1165,7 +1164,7 @@ const providerFamilyToggleSchema = z.object({
   enabled: z.boolean(),
 });
 
-adminRouter.patch('/provider-families/:familyId', (req, res) => {
+adminRouter.patch('/provider-families/:familyId', async (req, res) => {
   const familyId = String(req.params.familyId || '').trim().toLowerCase();
   if (!isProviderFamilyId(familyId)) {
     res.status(400).json({ error: 'Invalid AI provider family.' });
@@ -1178,11 +1177,11 @@ adminRouter.patch('/provider-families/:familyId', (req, res) => {
     return;
   }
 
-  const providerFamilyVisibility = saveProviderFamilyVisibility({
+  const providerFamilyVisibility = await saveProviderFamilyVisibility({
     [familyId]: parsed.data.enabled,
   });
 
-  logAdminActivity({
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: parsed.data.enabled ? 'enable_provider_family' : 'disable_provider_family',
     targetType: 'provider_family',
@@ -1203,7 +1202,7 @@ const providerFamilyBrandingSchema = z.object({
   badgeColor: z.string().max(16).nullable().optional(),
 });
 
-adminRouter.patch('/provider-families/:familyId/branding', (req, res) => {
+adminRouter.patch('/provider-families/:familyId/branding', async (req, res) => {
   const familyId = String(req.params.familyId || '').trim().toLowerCase();
   if (!isProviderFamilyId(familyId)) {
     res.status(400).json({ error: 'Invalid AI provider family.' });
@@ -1218,8 +1217,8 @@ adminRouter.patch('/provider-families/:familyId/branding', (req, res) => {
 
   const d = parsed.data;
   if (d.reset) {
-    const providerFamilyBranding = saveProviderFamilyBranding(familyId, null);
-    logAdminActivity({
+    const providerFamilyBranding = await saveProviderFamilyBranding(familyId, null);
+    await logAdminActivity({
       adminUserId: req.authUser!.id,
       action: 'reset_provider_family_branding',
       targetType: 'provider_family',
@@ -1244,7 +1243,7 @@ adminRouter.patch('/provider-families/:familyId/branding', (req, res) => {
     return;
   }
 
-  const providerFamilyBranding = saveProviderFamilyBranding(familyId, {
+  const providerFamilyBranding = await saveProviderFamilyBranding(familyId, {
     label: d.label?.trim() || undefined,
     shortLabel: d.shortLabel?.trim() || undefined,
     subtitle: d.subtitle?.trim() || undefined,
@@ -1253,7 +1252,7 @@ adminRouter.patch('/provider-families/:familyId/branding', (req, res) => {
     badgeColor: trimmedColor || null,
   });
 
-  logAdminActivity({
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: 'update_provider_family_branding',
     targetType: 'provider_family',
@@ -1274,7 +1273,7 @@ const bulkFamilyModelsToggleSchema = z.object({
   isActive: z.boolean(),
 });
 
-adminRouter.post('/provider-families/:familyId/models-toggle', (req, res) => {
+adminRouter.post('/provider-families/:familyId/models-toggle', async (req, res) => {
   const familyId = String(req.params.familyId || '').trim().toLowerCase();
   if (!isAdminModelGroupId(familyId)) {
     res.status(400).json({ error: 'Invalid provider group.' });
@@ -1287,7 +1286,7 @@ adminRouter.post('/provider-families/:familyId/models-toggle', (req, res) => {
     return;
   }
 
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT m.id, m.model_key, m.display_name, m.capabilities_json, m.assigned_family_id, p.slug as provider_slug
        FROM ai_models m
@@ -1311,15 +1310,14 @@ adminRouter.post('/provider-families/:familyId/models-toggle', (req, res) => {
   }
 
   const nowIso = new Date().toISOString();
-  const updateStmt = db.prepare('UPDATE ai_models SET is_active = ?, updated_at = ? WHERE id = ?');
-  const tx = db.transaction((ids: string[]) => {
-    for (const id of ids) {
-      updateStmt.run(parsed.data.isActive ? 1 : 0, nowIso, id);
+  await db.transaction(async (tx) => {
+    const updateStmt = tx.prepare('UPDATE ai_models SET is_active = ?, updated_at = ? WHERE id = ?');
+    for (const id of targetIds) {
+      await updateStmt.run(parsed.data.isActive ? 1 : 0, nowIso, id);
     }
   });
-  tx(targetIds);
 
-  logAdminActivity({
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: parsed.data.isActive ? 'bulk_enable_family_models' : 'bulk_disable_family_models',
     targetType: 'provider_family',
@@ -1358,13 +1356,13 @@ adminRouter.get('/models/live-catalog', async (req, res) => {
 
   const { models: liveCatalog, source, totalLiveCount } = await fetchLiveOpenRouterCatalog(refresh);
 
-  const existingRows = db
+  const existingRows = (await db
     .prepare(
       `SELECT m.id, m.model_key, m.display_name, m.capabilities_json, m.assigned_family_id, p.slug as provider_slug
        FROM ai_models m
        JOIN ai_providers p ON p.id = m.provider_id`
     )
-    .all() as Array<Record<string, unknown>>;
+    .all()) as Array<Record<string, unknown>>;
 
   const existingModelKeys = new Set<string>();
   const existingFamilies = new Set<string>(['chatgpt', 'gemini', 'claude', 'grok']);
@@ -1382,7 +1380,7 @@ adminRouter.get('/models/live-catalog', async (req, res) => {
     if (fam) existingFamilies.add(fam);
   }
 
-  const openrouterProv = db
+  const openrouterProv = await db
     .prepare("SELECT id FROM ai_providers WHERE slug = 'openrouter' LIMIT 1")
     .get() as { id: string } | undefined;
 
@@ -1401,7 +1399,7 @@ adminRouter.get('/models/live-catalog', async (req, res) => {
   });
 });
 
-adminRouter.post('/models', (req, res) => {
+adminRouter.post('/models', async (req, res) => {
   const parsed = modelPayloadSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid model fields.' });
@@ -1414,12 +1412,12 @@ adminRouter.post('/models', (req, res) => {
   const trimmedKey = d.modelKey.trim();
   const trimmedName = d.displayName.trim();
 
-  let providerRow = db
+  let providerRow = await db
     .prepare('SELECT id, slug, name, is_active FROM ai_providers WHERE id = ?')
     .get(d.providerId) as { id: string; slug: string; name: string; is_active: number } | undefined;
 
   if (!providerRow) {
-    providerRow = db
+    providerRow = await db
       .prepare("SELECT id, slug, name, is_active FROM ai_providers WHERE slug = 'openrouter' LIMIT 1")
       .get() as { id: string; slug: string; name: string; is_active: number } | undefined;
   }
@@ -1429,7 +1427,7 @@ adminRouter.post('/models', (req, res) => {
     return;
   }
 
-  const duplicate = db
+  const duplicate = await db
     .prepare(
       'SELECT id, display_name FROM ai_models WHERE provider_id = ? AND LOWER(model_key) = LOWER(?)'
     )
@@ -1442,7 +1440,7 @@ adminRouter.post('/models', (req, res) => {
   }
 
   if (!providerRow.is_active) {
-    db.prepare('UPDATE ai_providers SET is_active = 1, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE ai_providers SET is_active = 1, updated_at = ? WHERE id = ?').run(
       nowIso,
       providerRow.id
     );
@@ -1464,7 +1462,7 @@ adminRouter.post('/models', (req, res) => {
 
   let familyExistedBefore = true;
   if (detectedFamilyId && !isBuiltInProviderFamilyId(detectedFamilyId)) {
-    const existingRows = db
+    const existingRows = await db
       .prepare(
         `SELECT m.id, m.model_key, m.display_name, m.capabilities_json, m.assigned_family_id, p.slug as provider_slug
          FROM ai_models m
@@ -1493,7 +1491,7 @@ adminRouter.post('/models', (req, res) => {
   }
   const cleanLogoUrl = rawLogoUrl || null;
 
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO ai_models (
       id, provider_id, model_key, display_name, description, capabilities_json,
       credit_cost_base, credit_cost_per_1k_tokens, provider_input_cost_per_1m,
@@ -1521,10 +1519,10 @@ adminRouter.post('/models', (req, res) => {
     nowIso
   );
 
-  let updatedVisibility = getProviderFamilyVisibility();
+  let updatedVisibility = await getProviderFamilyVisibility();
   let autoAddedProviderFamily: { id: string; label: string; isNew: boolean } | null = null;
   if (detectedFamilyId && isProviderFamilyId(detectedFamilyId)) {
-    updatedVisibility = saveProviderFamilyVisibility({ [detectedFamilyId]: true });
+    updatedVisibility = await saveProviderFamilyVisibility({ [detectedFamilyId]: true });
     const meta = getProviderFamilyMeta(detectedFamilyId);
     autoAddedProviderFamily = {
       id: meta.id,
@@ -1533,7 +1531,7 @@ adminRouter.post('/models', (req, res) => {
     };
   }
 
-  logAdminActivity({
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: 'create_model',
     targetType: 'ai_model',
@@ -1553,13 +1551,13 @@ adminRouter.post('/models', (req, res) => {
   });
 });
 
-adminRouter.patch('/models/:id', (req, res) => {
+adminRouter.patch('/models/:id', async (req, res) => {
   const parsed = modelPayloadSchema.partial().safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid model update.' });
     return;
   }
-  const existing = db.prepare('SELECT id FROM ai_models WHERE id = ?').get(req.params.id);
+  const existing = await db.prepare('SELECT id FROM ai_models WHERE id = ?').get(req.params.id);
   if (!existing) {
     res.status(404).json({ error: 'Model not found.' });
     return;
@@ -1606,14 +1604,14 @@ adminRouter.patch('/models/:id', (req, res) => {
   }
 
   values.push(req.params.id);
-  db.prepare(`UPDATE ai_models SET ${updates.join(', ')} WHERE id = ?`).run(...values);
+  await db.prepare(`UPDATE ai_models SET ${updates.join(', ')} WHERE id = ?`).run(...values);
 
   const safeAuditDetails: Record<string, unknown> = { ...d };
   if (typeof safeAuditDetails.logoUrl === 'string' && safeAuditDetails.logoUrl.startsWith('data:')) {
     safeAuditDetails.logoUrl = '[uploaded-logo]';
   }
 
-  logAdminActivity({
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: 'update_model',
     targetType: 'ai_model',
@@ -1624,13 +1622,13 @@ adminRouter.patch('/models/:id', (req, res) => {
   res.json({ ok: true });
 });
 
-adminRouter.delete('/models/:id', (req, res) => {
-  const result = db.prepare('DELETE FROM ai_models WHERE id = ?').run(req.params.id);
+adminRouter.delete('/models/:id', async (req, res) => {
+  const result = await db.prepare('DELETE FROM ai_models WHERE id = ?').run(req.params.id);
   if (result.changes === 0) {
     res.status(404).json({ error: 'Model not found.' });
     return;
   }
-  logAdminActivity({
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: 'delete_model',
     targetType: 'ai_model',
@@ -1640,8 +1638,8 @@ adminRouter.delete('/models/:id', (req, res) => {
 });
 
 // 5. Subscription Plans & Offer Campaigns CRUD
-adminRouter.get('/plans', (_req, res) => {
-  const rows = db
+adminRouter.get('/plans', async (_req, res) => {
+  const rows = await db
     .prepare('SELECT * FROM subscription_plans ORDER BY tier_level ASC')
     .all() as Array<Record<string, unknown>>;
   res.json({
@@ -1668,8 +1666,8 @@ adminRouter.get('/plans', (_req, res) => {
         updatedAt: String(r.updated_at),
       };
     }),
-    promoCampaign: getPromoCampaignConfig(),
-    bdtRate: getManualPaymentConfig().bdtRate,
+    promoCampaign: await getPromoCampaignConfig(),
+    bdtRate: (await getManualPaymentConfig()).bdtRate,
   });
 });
 
@@ -1708,7 +1706,7 @@ const planSchema = z.object({
   isActive: z.boolean().default(true),
 });
 
-adminRouter.post('/plans', (req, res) => {
+adminRouter.post('/plans', async (req, res) => {
   const parsed = planSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid subscription plan.' });
@@ -1722,7 +1720,7 @@ adminRouter.post('/plans', (req, res) => {
     ? Math.max(1, getPlanTotalDailyChat(normalizedQuota))
     : d.dailyRequestLimit;
   try {
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO subscription_plans (
         id, slug, name, target_audience, monthly_price_usd, yearly_price_usd,
         monthly_credits, allowed_model_ids_json, max_input_tokens, max_output_tokens,
@@ -1752,7 +1750,7 @@ adminRouter.post('/plans', (req, res) => {
     return;
   }
 
-  logAdminActivity({
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: 'create_plan',
     targetType: 'subscription_plan',
@@ -1762,13 +1760,13 @@ adminRouter.post('/plans', (req, res) => {
   res.status(201).json({ id });
 });
 
-adminRouter.patch('/plans/:id', (req, res) => {
+adminRouter.patch('/plans/:id', async (req, res) => {
   const parsed = planSchema.partial().safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid plan update.' });
     return;
   }
-  const existing = db
+  const existing = await db
     .prepare('SELECT id, tier_level FROM subscription_plans WHERE id = ?')
     .get(req.params.id) as { id: string; tier_level: number } | undefined;
   if (!existing) {
@@ -1816,9 +1814,9 @@ adminRouter.patch('/plans/:id', (req, res) => {
     }
   }
   values.push(req.params.id);
-  db.prepare(`UPDATE subscription_plans SET ${updates.join(', ')} WHERE id = ?`).run(...values);
+  await db.prepare(`UPDATE subscription_plans SET ${updates.join(', ')} WHERE id = ?`).run(...values);
 
-  logAdminActivity({
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: 'update_plan',
     targetType: 'subscription_plan',
@@ -1828,13 +1826,13 @@ adminRouter.patch('/plans/:id', (req, res) => {
   res.json({ ok: true });
 });
 
-adminRouter.delete('/plans/:id', (req, res) => {
+adminRouter.delete('/plans/:id', async (req, res) => {
   const planId = String(req.params.id || '').trim();
   if (planId === 'plan-free') {
     res.status(400).json({ error: 'The default Free plan cannot be deleted.' });
     return;
   }
-  const existing = db
+  const existing = await db
     .prepare('SELECT id, name FROM subscription_plans WHERE id = ?')
     .get(planId) as { id: string; name: string } | undefined;
   if (!existing) {
@@ -1842,7 +1840,7 @@ adminRouter.delete('/plans/:id', (req, res) => {
     return;
   }
   const assignedUsers = (
-    db.prepare('SELECT COUNT(*) as c FROM users WHERE plan_id = ?').get(planId) as { c: number }
+    await db.prepare('SELECT COUNT(*) as c FROM users WHERE plan_id = ?').get(planId) as { c: number }
   ).c;
   if (assignedUsers > 0) {
     res.status(409).json({
@@ -1851,10 +1849,10 @@ adminRouter.delete('/plans/:id', (req, res) => {
     return;
   }
   const subRefs = (
-    db.prepare('SELECT COUNT(*) as c FROM subscriptions WHERE plan_id = ?').get(planId) as { c: number }
+    await db.prepare('SELECT COUNT(*) as c FROM subscriptions WHERE plan_id = ?').get(planId) as { c: number }
   ).c;
   const payRefs = (
-    db.prepare('SELECT COUNT(*) as c FROM payments WHERE plan_id = ?').get(planId) as { c: number }
+    await db.prepare('SELECT COUNT(*) as c FROM payments WHERE plan_id = ?').get(planId) as { c: number }
   ).c;
   if (subRefs > 0 || payRefs > 0) {
     res.status(409).json({
@@ -1863,8 +1861,8 @@ adminRouter.delete('/plans/:id', (req, res) => {
     return;
   }
 
-  db.prepare('DELETE FROM subscription_plans WHERE id = ?').run(planId);
-  logAdminActivity({
+  await db.prepare('DELETE FROM subscription_plans WHERE id = ?').run(planId);
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: 'delete_plan',
     targetType: 'subscription_plan',
@@ -1884,7 +1882,7 @@ const promoCampaignSchema = z.object({
   endsAt: z.string().nullable().optional(),
 });
 
-const handleUpdatePromoCampaign: RequestHandler = (req, res) => {
+const handleUpdatePromoCampaign: RequestHandler = async (req, res) => {
   const parsed = promoCampaignSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({
@@ -1893,8 +1891,8 @@ const handleUpdatePromoCampaign: RequestHandler = (req, res) => {
     return;
   }
   const clean = parsePromoCampaign(parsed.data);
-  const saved = savePromoCampaignConfig(clean);
-  logAdminActivity({
+  const saved = await savePromoCampaignConfig(clean);
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: 'update_promo_campaign',
     targetType: 'system_settings',
@@ -1908,8 +1906,8 @@ adminRouter.patch('/promo-campaign', handleUpdatePromoCampaign);
 adminRouter.post('/promo-campaign', handleUpdatePromoCampaign);
 
 // 6. Payments, Subscriptions & Usage Logs
-adminRouter.get('/financials', (_req, res) => {
-  const payments = db
+adminRouter.get('/financials', async (_req, res) => {
+  const payments = await db
     .prepare(
       `SELECT p.*, u.email as user_email, pl.name as plan_name
        FROM payments p
@@ -1920,7 +1918,7 @@ adminRouter.get('/financials', (_req, res) => {
     )
     .all() as Array<Record<string, unknown>>;
 
-  const subscriptions = db
+  const subscriptions = await db
     .prepare(
       `SELECT s.*, u.email as user_email, u.name as user_name, pl.name as plan_name
        FROM subscriptions s
@@ -1932,7 +1930,7 @@ adminRouter.get('/financials', (_req, res) => {
     .all() as Array<Record<string, unknown>>;
 
   res.json({
-    manualPayment: getManualPaymentConfig(),
+    manualPayment: await getManualPaymentConfig(),
     payments: payments.map((p) => ({
       id: String(p.id),
       userId: String(p.user_id),
@@ -1978,7 +1976,7 @@ const manualPaymentConfigSchema = z.object({
   instructions: z.string().max(600),
 });
 
-const handleUpdateManualPaymentConfig: RequestHandler = (req, res) => {
+const handleUpdateManualPaymentConfig: RequestHandler = async (req, res) => {
   const parsed = manualPaymentConfigSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({
@@ -2008,7 +2006,7 @@ const handleUpdateManualPaymentConfig: RequestHandler = (req, res) => {
     normalizedNagad = check.normalized;
   }
 
-  const saved = saveManualPaymentConfig({
+  const saved = await saveManualPaymentConfig({
     enabled: d.enabled,
     bkashEnabled: d.bkashEnabled,
     bkashNumber: normalizedBkash,
@@ -2020,7 +2018,7 @@ const handleUpdateManualPaymentConfig: RequestHandler = (req, res) => {
     instructions: d.instructions,
   });
 
-  logAdminActivity({
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: 'update_manual_payment_config',
     targetType: 'system_settings',
@@ -2038,14 +2036,14 @@ const handleUpdateManualPaymentConfig: RequestHandler = (req, res) => {
   res.json({ ok: true, manualPayment: saved });
 };
 
-adminRouter.get('/credit-packs', (_req, res) => {
+adminRouter.get('/credit-packs', async (_req, res) => {
   res.json({
-    creditPacks: getCreditPacks(),
-    yearlyDiscountBadgePercent: getYearlyDiscountBadgePercent(),
+    creditPacks: await getCreditPacks(),
+    yearlyDiscountBadgePercent: await getYearlyDiscountBadgePercent(),
   });
 });
 
-adminRouter.put('/credit-packs', (req, res) => {
+adminRouter.put('/credit-packs', async (req, res) => {
   const schema = z.object({
     creditPacks: z.array(
       z.object({
@@ -2065,18 +2063,18 @@ adminRouter.put('/credit-packs', (req, res) => {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid credit packs payload.' });
     return;
   }
-  const saved = saveCreditPacks(parsed.data.creditPacks);
+  const saved = await saveCreditPacks(parsed.data.creditPacks);
   const savedYearlyPct =
     typeof parsed.data.yearlyDiscountBadgePercent === 'number'
-      ? saveYearlyDiscountBadgePercent(parsed.data.yearlyDiscountBadgePercent)
-      : getYearlyDiscountBadgePercent();
+      ? await saveYearlyDiscountBadgePercent(parsed.data.yearlyDiscountBadgePercent)
+      : await getYearlyDiscountBadgePercent();
   res.json({ ok: true, creditPacks: saved, yearlyDiscountBadgePercent: savedYearlyPct });
 });
 
 adminRouter.patch('/manual-payment-config', handleUpdateManualPaymentConfig);
 adminRouter.post('/manual-payment-config', handleUpdateManualPaymentConfig);
 
-adminRouter.patch('/payments/:id', (req, res) => {
+adminRouter.patch('/payments/:id', async (req, res) => {
   const status = req.body?.status;
   const adminNote =
     typeof req.body?.adminNote === 'string' ? req.body.adminNote.trim().slice(0, 240) : '';
@@ -2088,7 +2086,7 @@ adminRouter.patch('/payments/:id', (req, res) => {
     return;
   }
 
-  const existing = db
+  const existing = await db
     .prepare('SELECT id, user_id, plan_id, gateway, status, metadata_json FROM payments WHERE id = ?')
     .get(req.params.id) as
     | {
@@ -2135,7 +2133,7 @@ adminRouter.patch('/payments/:id', (req, res) => {
       return;
     }
 
-    const activated = activateVerifiedSubscriptionPayment(existing.id);
+    const activated = await activateVerifiedSubscriptionPayment(existing.id);
     if (!activated) {
       res.status(500).json({ error: 'Failed to activate subscription for this payment.' });
       return;
@@ -2147,13 +2145,13 @@ adminRouter.patch('/payments/:id', (req, res) => {
       reviewedBy: req.authUser!.email,
       reviewedAt: nowIso,
     };
-    db.prepare('UPDATE payments SET metadata_json = ?, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE payments SET metadata_json = ?, updated_at = ? WHERE id = ?').run(
       JSON.stringify(updatedMeta),
       nowIso,
       existing.id
     );
 
-    logAdminActivity({
+    await logAdminActivity({
       adminUserId: req.authUser!.id,
       action: 'approve_manual_payment',
       targetType: 'payment',
@@ -2184,14 +2182,14 @@ adminRouter.patch('/payments/:id', (req, res) => {
     reviewedBy: req.authUser!.email,
     reviewedAt: nowIso,
   };
-  db.prepare('UPDATE payments SET status = ?, metadata_json = ?, updated_at = ? WHERE id = ?').run(
+  await db.prepare('UPDATE payments SET status = ?, metadata_json = ?, updated_at = ? WHERE id = ?').run(
     status,
     JSON.stringify(updatedMeta),
     nowIso,
     existing.id
   );
 
-  logAdminActivity({
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: status === 'failed' && existing.gateway === 'manual' ? 'reject_manual_payment' : 'update_payment_status',
     targetType: 'payment',
@@ -2201,7 +2199,7 @@ adminRouter.patch('/payments/:id', (req, res) => {
   res.json({ ok: true, status });
 });
 
-adminRouter.get('/usage-logs', (req, res) => {
+adminRouter.get('/usage-logs', async (req, res) => {
   const search = typeof req.query.q === 'string' ? req.query.q.trim() : '';
   const statusFilter = typeof req.query.status === 'string' ? req.query.status.trim() : 'all';
   const rawLimit = Number.parseInt(String(req.query.limit ?? '150'), 10);
@@ -2228,7 +2226,7 @@ adminRouter.get('/usage-logs', (req, res) => {
   sql += ' ORDER BY u.created_at DESC LIMIT ?';
   params.push(limit);
 
-  const rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+  const rows = await db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
 
   res.json({
     logs: rows.map((r) => ({
@@ -2257,9 +2255,9 @@ adminRouter.get('/usage-logs', (req, res) => {
 });
 
 // 7. System Settings, Admin Security & Activity Logs
-adminRouter.get('/settings', (req, res) => {
-  const raw = getSystemSettings();
-  const logs = db
+adminRouter.get('/settings', async (req, res) => {
+  const raw = await getSystemSettings();
+  const logs = await db
     .prepare(
       `SELECT l.*, u.email as admin_email
        FROM admin_activity_logs l
@@ -2269,7 +2267,7 @@ adminRouter.get('/settings', (req, res) => {
     )
     .all() as Array<Record<string, unknown>>;
 
-  const secEvents = db
+  const secEvents = await db
     .prepare(
       `SELECT id, event_type, email_masked, ip_address, success, details, created_at
        FROM admin_security_events
@@ -2278,17 +2276,17 @@ adminRouter.get('/settings', (req, res) => {
     )
     .all() as Array<Record<string, unknown>>;
 
-  const totpRow = db
+  const totpRow = await db
     .prepare('SELECT totp_enabled FROM users WHERE id = ?')
     .get(req.authUser!.id) as { totp_enabled: number } | undefined;
 
   const activeSessions = (
-    db
+    await db
       .prepare('SELECT COUNT(*) as c FROM sessions WHERE user_id = ? AND expires_at > ?')
       .get(req.authUser!.id, new Date().toISOString()) as { c: number }
   ).c;
 
-  const runtime = getRuntimeConfig();
+  const runtime = await getRuntimeConfig();
 
   res.json({
     settings: {
@@ -2299,8 +2297,8 @@ adminRouter.get('/settings', (req, res) => {
       defaultFreeCredits: Number(raw.defaultFreeCredits || 100000),
       ...runtime,
       adminGoogleOnly: raw.adminGoogleOnly === 'true',
-      adminPortalPath: getActiveAdminPortalPath(),
-      manualPayment: getManualPaymentConfig(),
+      adminPortalPath: await getActiveAdminPortalPath(),
+      manualPayment: await getManualPaymentConfig(),
     },
     security: {
       totpEnabled: totpRow?.totp_enabled === 1,
@@ -2357,7 +2355,7 @@ const settingsSchema = z.object({
   adminPortalPath: z.string().min(4).max(48).optional(),
 });
 
-adminRouter.patch('/settings', (req, res) => {
+adminRouter.patch('/settings', async (req, res) => {
   const parsed = settingsSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid system settings.' });
@@ -2375,11 +2373,11 @@ adminRouter.patch('/settings', (req, res) => {
   }
 
   const nowIso = new Date().toISOString();
-  const upsert = db.prepare(
+  const upsert = await db.prepare(
     'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
   );
   const d = parsed.data;
-  const tx = db.transaction(() => {
+  await db.transaction(async () => {
     upsert.run('siteName', d.siteName.trim(), nowIso);
     upsert.run('tagline', d.tagline.trim(), nowIso);
     upsert.run('supportEmail', d.supportEmail.trim(), nowIso);
@@ -2439,22 +2437,21 @@ adminRouter.patch('/settings', (req, res) => {
       upsert.run('adminPortalPath', validatedPortalPath, nowIso);
     }
   });
-  tx();
 
-  logAdminActivity({
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: 'update_system_settings',
     targetType: 'system_settings',
     targetId: 'global',
     details: { ...d, ...(validatedPortalPath ? { adminPortalPath: validatedPortalPath } : {}) },
   });
-  res.json({ ok: true, adminPortalPath: validatedPortalPath ?? getActiveAdminPortalPath() });
+  res.json({ ok: true, adminPortalPath: validatedPortalPath ?? await getActiveAdminPortalPath() });
 });
 
 // 8. Admin 2FA (TOTP Authenticator) & Session Revocation
-adminRouter.post('/security/totp/setup', (req, res) => {
+adminRouter.post('/security/totp/setup', async (req, res) => {
   const secret = generateTotpSecret();
-  const settings = getSystemSettings();
+  const settings = await getSystemSettings();
   const issuer = settings.siteName || 'SostaAI';
   db.prepare('UPDATE users SET totp_secret = ?, totp_enabled = 0, updated_at = ? WHERE id = ?').run(
     secret,
@@ -2469,9 +2466,9 @@ adminRouter.post('/security/totp/setup', (req, res) => {
   res.json({ secret, otpauthUri });
 });
 
-adminRouter.post('/security/totp/enable', (req, res) => {
+adminRouter.post('/security/totp/enable', async (req, res) => {
   const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
-  const row = db
+  const row = await db
     .prepare('SELECT totp_secret FROM users WHERE id = ?')
     .get(req.authUser!.id) as { totp_secret: string | null } | undefined;
   if (!row?.totp_secret) {
@@ -2482,7 +2479,7 @@ adminRouter.post('/security/totp/enable', (req, res) => {
     res.status(400).json({ error: 'Invalid 6-digit code. Check your Authenticator app and try again.' });
     return;
   }
-  db.prepare('UPDATE users SET totp_enabled = 1, updated_at = ? WHERE id = ?').run(
+  await db.prepare('UPDATE users SET totp_enabled = 1, updated_at = ? WHERE id = ?').run(
     new Date().toISOString(),
     req.authUser!.id
   );
@@ -2496,16 +2493,16 @@ adminRouter.post('/security/totp/enable', (req, res) => {
   res.json({ ok: true });
 });
 
-adminRouter.post('/security/totp/disable', (req, res) => {
+adminRouter.post('/security/totp/disable', async (req, res) => {
   const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
-  const row = db
+  const row = await db
     .prepare('SELECT totp_secret, totp_enabled FROM users WHERE id = ?')
     .get(req.authUser!.id) as { totp_secret: string | null; totp_enabled: number } | undefined;
   if (row?.totp_enabled === 1 && row.totp_secret && !verifyTotpCode(row.totp_secret, code)) {
     res.status(400).json({ error: 'Enter a valid 6-digit code from your Authenticator app to disable 2FA.' });
     return;
   }
-  db.prepare('UPDATE users SET totp_enabled = 0, totp_secret = NULL, updated_at = ? WHERE id = ?').run(
+  await db.prepare('UPDATE users SET totp_enabled = 0, totp_secret = NULL, updated_at = ? WHERE id = ?').run(
     new Date().toISOString(),
     req.authUser!.id
   );
@@ -2519,8 +2516,8 @@ adminRouter.post('/security/totp/disable', (req, res) => {
   res.json({ ok: true });
 });
 
-adminRouter.post('/security/revoke-sessions', (req, res) => {
-  const revokedCount = revokeUserSessions(req.authUser!.id, req.sessionTokenHash);
+adminRouter.post('/security/revoke-sessions', async (req, res) => {
+  const revokedCount = await revokeUserSessions(req.authUser!.id, req.sessionTokenHash);
   logAdminSecurityEvent({
     eventType: 'admin_sessions_revoked',
     email: req.authUser!.email,
@@ -2574,11 +2571,11 @@ const trioAgentConfigSchema = z.object({
   visualBrowserConfig: visualBrowserConfigSchema.optional(),
 });
 
-adminRouter.get('/trio-agent', (_req, res) => {
-  const config = getTrioAgentConfig();
-  const visualBrowserConfig = getVisualBrowserConfig();
+adminRouter.get('/trio-agent', async (_req, res) => {
+  const config = await getTrioAgentConfig();
+  const visualBrowserConfig = await getVisualBrowserConfig();
 
-  const modelRows = db
+  const modelRows = await db
     .prepare(`
       SELECT m.*, p.slug as provider_slug, p.name as provider_name,
              p.env_key_name, p.is_active as provider_active
@@ -2614,7 +2611,7 @@ adminRouter.get('/trio-agent', (_req, res) => {
     }))
     .filter((m) => isChatCapableModel(m));
 
-  const planRows = db
+  const planRows = await db
     .prepare('SELECT * FROM subscription_plans ORDER BY tier_level ASC, monthly_price_usd ASC')
     .all() as Array<Record<string, unknown>>;
 
@@ -2642,11 +2639,11 @@ adminRouter.get('/trio-agent', (_req, res) => {
     visualBrowserConfig,
     models,
     plans,
-    providerFamilyBranding: getProviderFamilyBranding(),
+    providerFamilyBranding: await getProviderFamilyBranding(),
   });
 });
 
-adminRouter.put('/trio-agent', (req, res) => {
+adminRouter.put('/trio-agent', async (req, res) => {
   const parsed = trioAgentConfigSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
@@ -2656,12 +2653,12 @@ adminRouter.put('/trio-agent', (req, res) => {
   }
 
   const normalized: TrioAgentConfig = normalizeTrioAgentConfig(parsed.data);
-  const saved = saveTrioAgentConfig(normalized);
+  const saved = await saveTrioAgentConfig(normalized);
   const savedVisualBrowser = parsed.data.visualBrowserConfig
-    ? saveVisualBrowserConfig(normalizeVisualBrowserConfig(parsed.data.visualBrowserConfig))
-    : getVisualBrowserConfig();
+    ? await saveVisualBrowserConfig(normalizeVisualBrowserConfig(parsed.data.visualBrowserConfig))
+    : await getVisualBrowserConfig();
 
-  logAdminActivity({
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: 'update_trio_agent_config',
     targetType: 'system_settings',
@@ -2716,14 +2713,14 @@ const motionVideoAdminConfigSchema = z.object({
     .optional(),
 });
 
-function safeResolveMotionModelPreview(stage: MotionPipelineStage): {
+async function safeResolveMotionModelPreview(stage: MotionPipelineStage): Promise<{
   id: string;
   displayName: string;
   modelKey: string;
   providerSlug: string;
-} | null {
+} | null> {
   try {
-    const m = resolveMotionModelForStage(stage);
+    const m = await resolveMotionModelForStage(stage);
     return {
       id: m.id,
       displayName: m.displayName,
@@ -2735,10 +2732,10 @@ function safeResolveMotionModelPreview(stage: MotionPipelineStage): {
   }
 }
 
-adminRouter.get('/motion-video', (_req, res) => {
-  const config = getMotionVideoConfig();
+adminRouter.get('/motion-video', async (_req, res) => {
+  const config = await getMotionVideoConfig();
   // Return ALL models registered across the entire site so Admin can pick any model in the sleek dropdown
-  const modelRows = db
+  const modelRows = await db
     .prepare(`
       SELECT m.*, p.slug as provider_slug, p.name as provider_name,
              p.env_key_name, p.is_active as provider_active
@@ -2771,7 +2768,7 @@ adminRouter.get('/motion-video', (_req, res) => {
     logoUrl: r.logo_url ? String(r.logo_url) : null,
   }));
 
-  const planRows = db
+  const planRows = await db
     .prepare('SELECT id, slug, name, tier_level, is_active FROM subscription_plans ORDER BY tier_level ASC')
     .all() as Array<Record<string, unknown>>;
 
@@ -2795,7 +2792,7 @@ adminRouter.get('/motion-video', (_req, res) => {
   });
 });
 
-adminRouter.put('/motion-video', (req, res) => {
+adminRouter.put('/motion-video', async (req, res) => {
   const parsed = motionVideoAdminConfigSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({
@@ -2808,7 +2805,7 @@ adminRouter.put('/motion-video', (req, res) => {
   for (const field of ['scriptModelId', 'storyboardModelId', 'renderCodeModelId'] as const) {
     const modelId = parsed.data[field];
     if (modelId !== 'auto') {
-      const exists = db.prepare('SELECT id FROM ai_models WHERE id = ?').get(modelId);
+      const exists = await db.prepare('SELECT id FROM ai_models WHERE id = ?').get(modelId);
       if (!exists) {
         res.status(400).json({ error: `Selected model (${modelId}) does not exist.` });
         return;
@@ -2817,9 +2814,9 @@ adminRouter.put('/motion-video', (req, res) => {
   }
 
   const normalized: MotionVideoAdminConfig = normalizeMotionVideoConfig(parsed.data);
-  const saved = saveMotionVideoConfig(normalized);
+  const saved = await saveMotionVideoConfig(normalized);
 
-  logAdminActivity({
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: 'update_motion_video_config',
     targetType: 'system_settings',
@@ -2923,9 +2920,9 @@ const fileStudioAdminConfigSchema = z.object({
   allowedPlanSlugs: z.array(z.string().trim().min(1).max(60)).max(20).default([]),
 });
 
-adminRouter.get('/file-studio', (_req, res) => {
-  const config = getFileStudioConfig();
-  const modelRows = db
+adminRouter.get('/file-studio', async (_req, res) => {
+  const config = await getFileStudioConfig();
+  const modelRows = await db
     .prepare(
       `SELECT m.*, p.slug as provider_slug, p.name as provider_name,
               p.env_key_name, p.is_active as provider_active
@@ -2958,11 +2955,11 @@ adminRouter.get('/file-studio', (_req, res) => {
     logoUrl: r.logo_url ? String(r.logo_url) : null,
   }));
 
-  const planRows = db
+  const planRows = await db
     .prepare('SELECT id, slug, name, tier_level, is_active FROM subscription_plans ORDER BY tier_level ASC')
     .all() as Array<Record<string, unknown>>;
 
-  const resolvedModel = resolveFileStudioModel(config.modelId);
+  const resolvedModel = await resolveFileStudioModel(config.modelId);
 
   res.json({
     config,
@@ -2974,7 +2971,7 @@ adminRouter.get('/file-studio', (_req, res) => {
       tierLevel: Number(p.tier_level),
       isActive: Boolean(p.is_active),
     })),
-    imageProvidersReady: getHybridImageProvidersReadiness(),
+    imageProvidersReady: await getHybridImageProvidersReadiness(),
     resolvedModel: {
       id: resolvedModel.id,
       displayName: resolvedModel.displayName,
@@ -2984,7 +2981,7 @@ adminRouter.get('/file-studio', (_req, res) => {
   });
 });
 
-adminRouter.put('/file-studio', (req, res) => {
+adminRouter.put('/file-studio', async (req, res) => {
   const parsed = fileStudioAdminConfigSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({
@@ -2994,7 +2991,7 @@ adminRouter.put('/file-studio', (req, res) => {
   }
 
   if (parsed.data.modelId !== 'auto') {
-    const exists = db.prepare('SELECT id FROM ai_models WHERE id = ?').get(parsed.data.modelId);
+    const exists = await db.prepare('SELECT id FROM ai_models WHERE id = ?').get(parsed.data.modelId);
     if (!exists) {
       res.status(400).json({ error: `Selected model (${parsed.data.modelId}) does not exist.` });
       return;
@@ -3002,10 +2999,10 @@ adminRouter.put('/file-studio', (req, res) => {
   }
 
   const normalized: FileStudioAdminConfig = normalizeFileStudioConfig(parsed.data);
-  const saved = saveFileStudioConfig(normalized);
-  const resolvedModel = resolveFileStudioModel(saved.modelId);
+  const saved = await saveFileStudioConfig(normalized);
+  const resolvedModel = await resolveFileStudioModel(saved.modelId);
 
-  logAdminActivity({
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: 'update_file_studio_config',
     targetType: 'system_settings',
@@ -3023,7 +3020,7 @@ adminRouter.put('/file-studio', (req, res) => {
   res.json({
     ok: true,
     config: saved,
-    imageProvidersReady: getHybridImageProvidersReadiness(),
+    imageProvidersReady: await getHybridImageProvidersReadiness(),
     resolvedModel: {
       id: resolvedModel.id,
       displayName: resolvedModel.displayName,
@@ -3043,7 +3040,7 @@ adminRouter.post('/file-studio/test-image', async (req, res) => {
     res.status(400).json({ error: 'Invalid test image request.' });
     return;
   }
-  const cfg = getFileStudioConfig();
+  const cfg = await getFileStudioConfig();
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 28_000);
   try {
@@ -3062,13 +3059,13 @@ adminRouter.post('/file-studio/test-image', async (req, res) => {
       mimeType: out.mimeType,
       sizeBytes: out.sizeBytes,
       previewKind: out.previewKind,
-      imageProvidersReady: getHybridImageProvidersReadiness(),
+      imageProvidersReady: await getHybridImageProvidersReadiness(),
     });
   } catch (err) {
     res.status(502).json({
       ok: false,
       error: err instanceof Error ? err.message : 'Hybrid image test failed.',
-      imageProvidersReady: getHybridImageProvidersReadiness(),
+      imageProvidersReady: await getHybridImageProvidersReadiness(),
     });
   } finally {
     clearTimeout(timer);
@@ -3110,9 +3107,9 @@ const adminUpdateMcpServerSchema = z.object({
   allowedPlanSlugs: z.array(z.string().min(1).max(64)).max(20).optional(),
 });
 
-adminRouter.get('/mcp', (_req, res) => {
-  const config = getMcpGlobalConfig();
-  const serverRows = db
+adminRouter.get('/mcp', async (_req, res) => {
+  const config = await getMcpGlobalConfig();
+  const serverRows = await db
     .prepare(
       `SELECT * FROM mcp_servers
        WHERE scope = 'global'
@@ -3121,10 +3118,10 @@ adminRouter.get('/mcp', (_req, res) => {
     .all() as Array<Record<string, unknown>>;
 
   const customUserCount = (
-    db.prepare(`SELECT COUNT(*) as c FROM mcp_servers WHERE scope = 'user'`).get() as { c: number }
+    await db.prepare(`SELECT COUNT(*) as c FROM mcp_servers WHERE scope = 'user'`).get() as { c: number }
   ).c;
 
-  const planRows = db
+  const planRows = await db
     .prepare('SELECT id, slug, name, tier_level, is_active FROM subscription_plans ORDER BY tier_level ASC')
     .all() as Array<Record<string, unknown>>;
 
@@ -3142,15 +3139,15 @@ adminRouter.get('/mcp', (_req, res) => {
   });
 });
 
-adminRouter.put('/mcp/config', (req, res) => {
+adminRouter.put('/mcp/config', async (req, res) => {
   const parsed = adminMcpConfigSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid MCP configuration.' });
     return;
   }
 
-  const saved = saveMcpGlobalConfig(parsed.data);
-  logAdminActivity({
+  const saved = await saveMcpGlobalConfig(parsed.data);
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: 'update_mcp_config',
     targetType: 'system_settings',
@@ -3197,7 +3194,7 @@ adminRouter.post('/mcp/servers', async (req, res) => {
 
   const now = new Date().toISOString();
   const id = 'mcp-global-' + crypto.randomUUID().slice(0, 12);
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO mcp_servers (
       id, scope, owner_user_id, name, description, connector_type, endpoint_url,
       auth_header_name, auth_header_encrypted, is_enabled, is_verified,
@@ -3222,8 +3219,8 @@ adminRouter.post('/mcp/servers', async (req, res) => {
     now
   );
 
-  const createdRow = db.prepare('SELECT * FROM mcp_servers WHERE id = ?').get(id) as Record<string, unknown>;
-  logAdminActivity({
+  const createdRow = await db.prepare('SELECT * FROM mcp_servers WHERE id = ?').get(id) as Record<string, unknown>;
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: 'create_mcp_server',
     targetType: 'mcp_servers',
@@ -3240,7 +3237,7 @@ adminRouter.post('/mcp/servers', async (req, res) => {
 });
 
 adminRouter.patch('/mcp/servers/:id', async (req, res) => {
-  const existing = db
+  const existing = await db
     .prepare(`SELECT * FROM mcp_servers WHERE id = ? AND scope = 'global'`)
     .get(req.params.id) as Record<string, unknown> | undefined;
   if (!existing) {
@@ -3309,7 +3306,7 @@ adminRouter.patch('/mcp/servers/:id', async (req, res) => {
   }
 
   const now = new Date().toISOString();
-  db.prepare(`
+  await db.prepare(`
     UPDATE mcp_servers
     SET name = ?,
         description = ?,
@@ -3344,8 +3341,8 @@ adminRouter.patch('/mcp/servers/:id', async (req, res) => {
     existing.id
   );
 
-  const updatedRow = db.prepare('SELECT * FROM mcp_servers WHERE id = ?').get(existing.id) as Record<string, unknown>;
-  logAdminActivity({
+  const updatedRow = await db.prepare('SELECT * FROM mcp_servers WHERE id = ?').get(existing.id) as Record<string, unknown>;
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: 'update_mcp_server',
     targetType: 'mcp_servers',
@@ -3357,7 +3354,7 @@ adminRouter.patch('/mcp/servers/:id', async (req, res) => {
 });
 
 adminRouter.post('/mcp/servers/:id/test', async (req, res) => {
-  const existing = db
+  const existing = await db
     .prepare(`SELECT * FROM mcp_servers WHERE id = ? AND scope = 'global'`)
     .get(req.params.id) as Record<string, unknown> | undefined;
   if (!existing) {
@@ -3388,7 +3385,7 @@ adminRouter.post('/mcp/servers/:id/test', async (req, res) => {
     testRes.ok || testRes.tools.length > 0
       ? JSON.stringify(testRes.tools)
       : String(existing.discovered_tools_json || '[]');
-  db.prepare(`
+  await db.prepare(`
     UPDATE mcp_servers
     SET discovered_tools_json = ?,
         last_tested_at = ?,
@@ -3405,7 +3402,7 @@ adminRouter.post('/mcp/servers/:id/test', async (req, res) => {
     existing.id
   );
 
-  const updatedRow = db.prepare('SELECT * FROM mcp_servers WHERE id = ?').get(existing.id) as Record<string, unknown>;
+  const updatedRow = await db.prepare('SELECT * FROM mcp_servers WHERE id = ?').get(existing.id) as Record<string, unknown>;
   res.json({
     ok: testRes.ok,
     detail: testRes.ok
@@ -3416,8 +3413,8 @@ adminRouter.post('/mcp/servers/:id/test', async (req, res) => {
   });
 });
 
-adminRouter.delete('/mcp/servers/:id', (req, res) => {
-  const existing = db
+adminRouter.delete('/mcp/servers/:id', async (req, res) => {
+  const existing = await db
     .prepare(`SELECT * FROM mcp_servers WHERE id = ? AND scope = 'global'`)
     .get(req.params.id) as Record<string, unknown> | undefined;
   if (!existing) {
@@ -3429,8 +3426,8 @@ adminRouter.delete('/mcp/servers/:id', (req, res) => {
     return;
   }
 
-  db.prepare('DELETE FROM mcp_servers WHERE id = ?').run(existing.id);
-  logAdminActivity({
+  await db.prepare('DELETE FROM mcp_servers WHERE id = ?').run(existing.id);
+  await logAdminActivity({
     adminUserId: req.authUser!.id,
     action: 'delete_mcp_server',
     targetType: 'mcp_servers',
@@ -3490,7 +3487,7 @@ const cloudRestorePayloadSchema = z.object({
     .optional(),
 });
 
-adminRouter.get('/cloud-snapshot', (_req, res) => {
+adminRouter.get('/cloud-snapshot', async (_req, res) => {
   res.json(exportAdminCloudSnapshot());
 });
 
@@ -3538,7 +3535,7 @@ adminRouter.post('/cloud-token', async (req, res) => {
   }
 });
 
-adminRouter.post('/cloud-restore', (req, res) => {
+adminRouter.post('/cloud-restore', async (req, res) => {
   const parsed = cloudRestorePayloadSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({
@@ -3548,15 +3545,15 @@ adminRouter.post('/cloud-restore', (req, res) => {
   }
 
   const payload = parsed.data as unknown as CloudRestorePayload;
-  const result = restoreFromCloudSnapshot(payload, {
+  const result = await restoreFromCloudSnapshot(payload, {
     onlyIfLocalUnmodified: !parsed.data.force,
     markAsLocalModified: Boolean(parsed.data.force),
   });
 
   if (result.restored) {
     clearProviderRouteCache();
-    const recordRestoreLog = () =>
-      logAdminActivity({
+    const recordRestoreLog = async () =>
+      await logAdminActivity({
         adminUserId: req.authUser!.id,
         action: 'restore_cloud_backup',
         targetType: 'system_settings',
@@ -3569,7 +3566,7 @@ adminRouter.post('/cloud-restore', (req, res) => {
     if (parsed.data.force) {
       recordRestoreLog();
     } else {
-      withSuppressedAdminModifiedTracking(recordRestoreLog);
+      await withSuppressedAdminModifiedTracking(recordRestoreLog);
     }
   }
 
@@ -3646,15 +3643,15 @@ const guardianAddModelSchema = z.object({
   description: z.string().max(400).optional(),
 });
 
-adminRouter.post('/guardian/add-model', (req, res) => {
+adminRouter.post('/guardian/add-model', async (req, res) => {
   const parsed = guardianAddModelSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid model payload.' });
     return;
   }
   try {
-    const added = addMarketModelToCatalog(parsed.data);
-    logAdminActivity({
+    const added = await addMarketModelToCatalog(parsed.data);
+    await logAdminActivity({
       adminUserId: req.authUser!.id,
       action: 'guardian_add_model',
       targetType: 'ai_models',

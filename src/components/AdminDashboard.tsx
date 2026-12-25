@@ -685,61 +685,10 @@ export function AdminDashboard({
   loadTabDataRef.current = loadTabData;
 
   useEffect(() => {
-    const fbUid = firebaseAdminUser?.emailVerified ? firebaseAdminUser.uid : null;
-    if (!fbUid) {
-      setCloudSyncState('unconnected');
-      return;
-    }
-    if (reconciledFirebaseUidRef.current === fbUid) return;
-    reconciledFirebaseUidRef.current = fbUid;
-    let active = true;
-    const runAutoReconcile = (showSyncingBadge: boolean) => {
-      if (!active || document.visibilityState === 'hidden') return;
-      if (showSyncingBadge) {
-        setCloudSyncState('syncing');
-        setCloudSyncError(null);
-      }
-      void reconcileAdminCloudState({
-        getSnapshot: api.adminCloudSnapshot,
-        restoreSnapshot: api.adminCloudRestore,
-        updatedBy: firebaseAdminUser?.email || user.email,
-      }).then((res) => {
-        if (!active) return;
-        if (res.action === 'restored') {
-          setCloudSyncState('synced');
-          setLastCloudSyncAt(res.cloudUpdatedAt || new Date().toISOString());
-          onCatalogUpdatedRef.current();
-          void loadTabDataRef.current();
-        } else if (res.action === 'backed_up' || res.action === 'in_sync') {
-          setCloudSyncState('synced');
-          setLastCloudSyncAt(res.cloudUpdatedAt || new Date().toISOString());
-        } else if (res.action === 'error') {
-          setCloudSyncState('error');
-          setCloudSyncError(res.errorMessage || 'Could not sync with Firestore cloud backup.');
-        } else {
-          setCloudSyncState('unconnected');
-        }
-      });
-    };
-
-    runAutoReconcile(true);
-
-    const intervalId = window.setInterval(() => runAutoReconcile(false), 45_000);
-    const handleFocusOrVisible = () => {
-      if (document.visibilityState === 'visible') {
-        runAutoReconcile(false);
-      }
-    };
-    window.addEventListener('focus', handleFocusOrVisible);
-    document.addEventListener('visibilitychange', handleFocusOrVisible);
-
-    return () => {
-      active = false;
-      window.clearInterval(intervalId);
-      window.removeEventListener('focus', handleFocusOrVisible);
-      document.removeEventListener('visibilitychange', handleFocusOrVisible);
-    };
-  }, [firebaseAdminUser?.uid, firebaseAdminUser?.email, firebaseAdminUser?.emailVerified, user.email]);
+    // Primary database is Supabase PostgreSQL; Firestore auto-reconcile is disabled.
+    setCloudSyncState('synced');
+    setCloudSyncError(null);
+  }, []);
 
   const handleConnectGoogleCloudSync = async () => {
     setConnectingCloudGoogle(true);

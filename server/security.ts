@@ -55,7 +55,7 @@ export const ADMIN_SESSION_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours for admin ses
 export const USER_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days for standard users
 
 let cachedSessionSigningKey: Buffer | null = null;
-function getSessionSigningKey(): Buffer {
+async function getSessionSigningKey(): Promise<Buffer> {
   const configured = process.env.SESSION_SECRET?.trim();
   if (configured) {
     return crypto.createHash('sha256').update(configured).digest();
@@ -64,7 +64,7 @@ function getSessionSigningKey(): Buffer {
     return cachedSessionSigningKey;
   }
   try {
-    const row = db
+    const row = await db
       .prepare("SELECT value FROM system_settings WHERE key = 'session_signing_secret'")
       .get() as { value: string } | undefined;
     const existing = row?.value?.trim();
@@ -73,10 +73,10 @@ function getSessionSigningKey(): Buffer {
       return cachedSessionSigningKey;
     }
     const generated = crypto.randomBytes(32).toString('hex');
-    db.prepare(
+    await db.prepare(
       "INSERT OR IGNORE INTO system_settings (key, value, updated_at) VALUES ('session_signing_secret', ?, ?)"
     ).run(generated, new Date().toISOString());
-    const storedRow = db
+    const storedRow = await db
       .prepare("SELECT value FROM system_settings WHERE key = 'session_signing_secret'")
       .get() as { value: string } | undefined;
     const finalSecret = storedRow?.value?.trim() || generated;
@@ -96,13 +96,13 @@ interface SignedSessionPayload {
   jti: string;
 }
 
-function createSignedSessionToken(payload: SignedSessionPayload): string {
+async function createSignedSessionToken(payload: SignedSessionPayload): Promise<string> {
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-  const sig = crypto.createHmac('sha256', getSessionSigningKey()).update(encoded).digest('hex');
+  const sig = crypto.createHmac('sha256', await getSessionSigningKey()).update(encoded).digest('hex');
   return `v2.${encoded}.${sig}`;
 }
 
-export function verifySignedSessionToken(token: string): SignedSessionPayload | null {
+export async function verifySignedSessionToken(token: string): Promise<SignedSessionPayload | null> {
   if (!token.startsWith('v2.')) return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
@@ -112,7 +112,7 @@ export function verifySignedSessionToken(token: string): SignedSessionPayload | 
   }
   try {
     const expectedSig = crypto
-      .createHmac('sha256', getSessionSigningKey())
+      .createHmac('sha256', await getSessionSigningKey())
       .update(encoded)
       .digest('hex');
     const providedBuf = Buffer.from(providedSig, 'hex');
@@ -150,29 +150,31 @@ export function markTokenRevoked(tokenOrHash: string, isHash = false): void {
   }
 }
 
-export function revokeUserSessions(userId: string, keepTokenHash?: string): number {
+export async function revokeUserSessions(userId: string, keepTokenHash?: string): Promise<number> {
   clearAdminFirebaseTokenByUser(userId, keepTokenHash);
   if (keepTokenHash) {
-    return db
-      .prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?')
-      .run(userId, keepTokenHash).changes;
+    return (
+      await db
+        .prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?')
+        .run(userId, keepTokenHash)
+    ).changes;
   }
   revokedBeforeByUserId.set(userId, Date.now());
-  return db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId).changes;
+  return (await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId)).changes;
 }
 
-export function createSession(
+export async function createSession(
   userId: string,
   options?: { role?: 'user' | 'admin'; revokeExisting?: boolean }
-): { token: string; expiresAt: string; maxAgeSec: number } {
+): Promise<{ token: string; expiresAt: string; maxAgeSec: number }> {
   if (options?.revokeExisting) {
-    revokeUserSessions(userId);
+    await revokeUserSessions(userId);
   }
   const role: 'user' | 'admin' = options?.role === 'admin' ? 'admin' : 'user';
   const ttlMs = role === 'admin' ? ADMIN_SESSION_TTL_MS : USER_SESSION_TTL_MS;
   const nowMs = Date.now();
   const expiresMs = nowMs + ttlMs;
-  const token = createSignedSessionToken({
+  const token = await createSignedSessionToken({
     uid: userId,
     role,
     iat: nowMs,
@@ -182,7 +184,7 @@ export function createSession(
   const tokenHash = hashSessionToken(token);
   const nowIso = new Date(nowMs).toISOString();
   const expiresAt = new Date(expiresMs).toISOString();
-  db.prepare(
+  await db.prepare(
     'INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
   ).run(tokenHash, userId, expiresAt, nowIso);
   return { token, expiresAt, maxAgeSec: Math.floor(ttlMs / 1000) };
@@ -407,13 +409,13 @@ export interface SessionLookupResult {
   revoked: boolean;
 }
 
-export function authenticateSessionToken(token: string): SessionLookupResult {
+export async function authenticateSessionToken(token: string): Promise<SessionLookupResult> {
   const tokenHash = hashSessionToken(token);
   if (revokedTokenHashes.has(tokenHash)) {
     return { tokenHash, expired: false, revoked: true };
   }
 
-  const row = db
+  const row = await db
     .prepare(
       `SELECT u.id, u.email, u.name, u.role, u.status, u.credits_balance, u.plan_id,
               u.billing_cycle, u.cycle_renews_at, u.default_model_id, u.created_at, s.expires_at
@@ -427,7 +429,7 @@ export function authenticateSessionToken(token: string): SessionLookupResult {
   if (row) {
     const expiresMs = Date.parse(row.expires_at);
     if (Number.isNaN(expiresMs) || expiresMs <= nowMs) {
-      db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+      await db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
       return { tokenHash, expired: true, revoked: false };
     }
 
@@ -436,7 +438,7 @@ export function authenticateSessionToken(token: string): SessionLookupResult {
     if (expiresMs - nowMs < ttlMs * 0.5) {
       const nextExpiresAt = new Date(nowMs + ttlMs).toISOString();
       try {
-        db.prepare('UPDATE sessions SET expires_at = ? WHERE token_hash = ?').run(nextExpiresAt, tokenHash);
+        await db.prepare('UPDATE sessions SET expires_at = ? WHERE token_hash = ?').run(nextExpiresAt, tokenHash);
         row.expires_at = nextExpiresAt;
       } catch {
         // Ignore transient SQLite lock on sliding refresh
@@ -447,7 +449,7 @@ export function authenticateSessionToken(token: string): SessionLookupResult {
   }
 
   // Fallback: verify stateless HMAC-signed v2 session token & re-hydrate SQLite sessions row if user exists
-  const signed = verifySignedSessionToken(token);
+  const signed = await verifySignedSessionToken(token);
   if (!signed) {
     return { tokenHash, expired: false, revoked: false };
   }
@@ -459,7 +461,7 @@ export function authenticateSessionToken(token: string): SessionLookupResult {
     return { tokenHash, expired: false, revoked: true };
   }
 
-  const userRow = db
+  const userRow = await db
     .prepare(
       `SELECT id, email, name, role, status, credits_balance, plan_id,
               billing_cycle, cycle_renews_at, default_model_id, created_at
@@ -475,7 +477,7 @@ export function authenticateSessionToken(token: string): SessionLookupResult {
   const ttlMs = userRow.role === 'admin' ? ADMIN_SESSION_TTL_MS : USER_SESSION_TTL_MS;
   const refreshedExpiresAt = new Date(Math.max(signed.exp, nowMs + ttlMs * 0.5)).toISOString();
   try {
-    db.prepare(
+    await db.prepare(
       'INSERT OR IGNORE INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
     ).run(tokenHash, userRow.id, refreshedExpiresAt, new Date(signed.iat).toISOString());
   } catch {
@@ -490,7 +492,7 @@ export function authenticateSessionToken(token: string): SessionLookupResult {
   };
 }
 
-export function requireAuth(req: Request, res: Response, next: NextFunction): void {
+export async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
   const { bearerToken, cookieToken } = extractSessionCandidates(req);
   if (!bearerToken && !cookieToken) {
     res.status(401).json({ code: 'SESSION_INVALID', error: 'Authentication required. Please sign in.' });
@@ -501,7 +503,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
   let shouldClearCookie = false;
 
   if (bearerToken) {
-    const resBearer = authenticateSessionToken(bearerToken);
+    const resBearer = await authenticateSessionToken(bearerToken);
     if (resBearer.row) {
       matched = resBearer;
     } else if (cookieToken === bearerToken && (resBearer.expired || resBearer.revoked)) {
@@ -510,7 +512,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
   }
 
   if (!matched && cookieToken && cookieToken !== bearerToken) {
-    const resCookie = authenticateSessionToken(cookieToken);
+    const resCookie = await authenticateSessionToken(cookieToken);
     if (resCookie.row) {
       matched = resCookie;
     } else if (resCookie.expired || resCookie.revoked) {
@@ -541,14 +543,14 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
   next();
 }
 
-export function optionalAuth(req: Request, _res: Response, next: NextFunction): void {
+export async function optionalAuth(req: Request, _res: Response, next: NextFunction): Promise<void> {
   const { bearerToken, cookieToken } = extractSessionCandidates(req);
   const candidates = [bearerToken, cookieToken].filter(
     (token, idx, arr): token is string => Boolean(token) && arr.indexOf(token) === idx
   );
 
   for (const token of candidates) {
-    const resLookup = authenticateSessionToken(token);
+    const resLookup = await authenticateSessionToken(token);
     if (resLookup.row && resLookup.row.status !== 'suspended') {
       req.authUser = resLookup.row;
       req.sessionTokenHash = resLookup.tokenHash;
@@ -558,8 +560,8 @@ export function optionalAuth(req: Request, _res: Response, next: NextFunction): 
   next();
 }
 
-export function requireAdmin(req: Request, res: Response, next: NextFunction): void {
-  requireAuth(req, res, () => {
+export async function requireAdmin(req: Request, res: Response, next: NextFunction): Promise<void> {
+  await requireAuth(req, res, () => {
     if (!req.authUser || req.authUser.role !== 'admin') {
       res.status(403).json({ error: 'Administrator privileges required.' });
       return;

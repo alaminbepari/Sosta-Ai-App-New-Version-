@@ -151,12 +151,12 @@ export function selectImageCandidateForPreferredModel(
   return bestCandidate;
 }
 
-export function resolveFileStudioModel(preferredModelId?: string): ResolvedFileStudioModel {
-  const cfg = getFileStudioConfig();
+export async function resolveFileStudioModel(preferredModelId?: string): Promise<ResolvedFileStudioModel> {
+  const cfg = await getFileStudioConfig();
   const explicitId = (preferredModelId || '').trim();
   const cfgId = (cfg.modelId || 'auto').trim();
 
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT m.id, m.display_name, m.model_key, m.capabilities_json, m.max_output_tokens, m.is_active,
               p.slug as provider_slug, p.base_url, p.env_key_name, p.is_active as provider_active
@@ -234,13 +234,13 @@ export function resolveFileStudioModel(preferredModelId?: string): ResolvedFileS
   };
 }
 
-export function getHybridImageProvidersReadiness(): {
+export async function getHybridImageProvidersReadiness(): Promise<{
   freeKeyless: boolean;
   builtInDesign: boolean;
   paidImageApi: boolean;
   paidModelName: string | null;
-} {
-  const paidRow = findConfiguredPaidImageModel();
+}> {
+  const paidRow = await findConfiguredPaidImageModel();
   return {
     freeKeyless: false,
     builtInDesign: true,
@@ -249,7 +249,7 @@ export function getHybridImageProvidersReadiness(): {
   };
 }
 
-function findConfiguredPaidImageModel(preferredModel?: PreferredStudioModelContext): ImageCandidateModel | null {
+async function findConfiguredPaidImageModel(preferredModel?: PreferredStudioModelContext): Promise<ImageCandidateModel | null> {
   const pool: ImageCandidateModel[] = [];
   const pushUnique = (item: ImageCandidateModel) => {
     if (
@@ -265,7 +265,7 @@ function findConfiguredPaidImageModel(preferredModel?: PreferredStudioModelConte
 
 
 
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT m.id, m.display_name, m.model_key, m.capabilities_json,
               p.slug as provider_slug, p.base_url, p.env_key_name
@@ -312,7 +312,7 @@ async function runFileStudioLlm(params: {
   attachments?: AttachmentPayload[];
   signal?: AbortSignal;
 }): Promise<{ text: string; modelDisplayName: string }> {
-  const model = resolveFileStudioModel(params.preferredModelId);
+  const model = await resolveFileStudioModel(params.preferredModelId);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 75_000);
   const onParentAbort = () => controller.abort();
@@ -726,7 +726,7 @@ export async function generateHybridImage(params: {
 
   for (const tier of order) {
     if (tier === 'paid' && canPaid) {
-      const paidModel = findConfiguredPaidImageModel(params.preferredModel);
+      const paidModel = await findConfiguredPaidImageModel(params.preferredModel);
       if (paidModel) {
         try {
           const paidPrompt = preferDesign
@@ -2239,8 +2239,8 @@ export async function exportStructuredAsFormat(
   };
 }
 
-function persistFileStudioItem(item: FileStudioItemRecord): void {
-  db.prepare(
+async function persistFileStudioItem(item: FileStudioItemRecord): Promise<void> {
+  await db.prepare(
     `INSERT INTO file_studio_items
       (id, user_id, title, prompt, format, mime_type, file_name, size_bytes, engine_label, preview_kind, preview_text, structured_json, binary_base64, aspect_ratio, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -2263,8 +2263,8 @@ function persistFileStudioItem(item: FileStudioItemRecord): void {
   );
 }
 
-export function listUserFileStudioItems(userId: string, limit = 40): FileStudioItemRecord[] {
-  const rows = db
+export async function listUserFileStudioItems(userId: string, limit = 40): Promise<FileStudioItemRecord[]> {
+  const rows = await db
     .prepare(
       `SELECT id, user_id, title, prompt, format, mime_type, file_name, size_bytes,
               engine_label, preview_kind, preview_text, structured_json, binary_base64,
@@ -2305,8 +2305,8 @@ export function listUserFileStudioItems(userId: string, limit = 40): FileStudioI
   });
 }
 
-export function getUserFileStudioItem(userId: string, itemId: string): FileStudioItemRecord | null {
-  const row = db
+export async function getUserFileStudioItem(userId: string, itemId: string): Promise<FileStudioItemRecord | null> {
+  const row = await db
     .prepare(
       `SELECT id, user_id, title, prompt, format, mime_type, file_name, size_bytes,
               engine_label, preview_kind, preview_text, structured_json, binary_base64,
@@ -2343,16 +2343,16 @@ export function getUserFileStudioItem(userId: string, itemId: string): FileStudi
   };
 }
 
-export function deleteUserFileStudioItem(userId: string, itemId: string): boolean {
-  const res = db
+export async function deleteUserFileStudioItem(userId: string, itemId: string): Promise<boolean> {
+  const res = await db
     .prepare('DELETE FROM file_studio_items WHERE id = ? AND user_id = ?')
     .run(itemId, userId);
   return res.changes > 0;
 }
 
-export function countUserFileStudioItemsToday(userId: string): number {
+export async function countUserFileStudioItemsToday(userId: string): Promise<number> {
   const todayPrefix = new Date().toISOString().slice(0, 10);
-  const row = db
+  const row = await db
     .prepare('SELECT COUNT(*) as c FROM file_studio_items WHERE user_id = ? AND created_at LIKE ?')
     .get(userId, `${todayPrefix}%`) as { c: number } | undefined;
   return Number(row?.c || 0);

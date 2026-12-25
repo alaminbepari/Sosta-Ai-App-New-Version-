@@ -15,8 +15,8 @@ const assistantSchema = z.object({
   modelId: z.string().trim().max(120).nullable().optional(),
 });
 
-growthRouter.get('/assistants', requireAuth, (req, res) => {
-  const rows = db
+growthRouter.get('/assistants', requireAuth, async (req, res) => {
+  const rows = await db
     .prepare(
       `SELECT id, name, description, system_prompt as systemPrompt, icon, model_id as modelId, created_at as createdAt, updated_at as updatedAt
        FROM user_assistants
@@ -27,14 +27,14 @@ growthRouter.get('/assistants', requireAuth, (req, res) => {
   res.json({ assistants: rows });
 });
 
-growthRouter.post('/assistants', requireAuth, (req, res) => {
+growthRouter.post('/assistants', requireAuth, async (req, res) => {
   const parsed = assistantSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid assistant data.' });
     return;
   }
 
-  const countRow = db
+  const countRow = await db
     .prepare('SELECT COUNT(*) as c FROM user_assistants WHERE user_id = ?')
     .get(req.authUser!.id) as { c: number } | undefined;
   if ((countRow?.c ?? 0) >= 20) {
@@ -44,7 +44,7 @@ growthRouter.post('/assistants', requireAuth, (req, res) => {
 
   const id = 'ast-' + crypto.randomUUID();
   const nowIso = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     `INSERT INTO user_assistants (id, user_id, name, description, system_prompt, icon, model_id, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
@@ -73,8 +73,8 @@ growthRouter.post('/assistants', requireAuth, (req, res) => {
   });
 });
 
-growthRouter.delete('/assistants/:id', requireAuth, (req, res) => {
-  const result = db
+growthRouter.delete('/assistants/:id', requireAuth, async (req, res) => {
+  const result = await db
     .prepare('DELETE FROM user_assistants WHERE id = ? AND user_id = ?')
     .run(req.params.id, req.authUser!.id);
   if (result.changes === 0) {

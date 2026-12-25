@@ -140,13 +140,13 @@ function safeJsonArray<T = string>(raw: unknown): T[] {
   }
 }
 
-export function hasLocalAdminModifications(): {
+export async function hasLocalAdminModifications(): Promise<{
   hasLocalAdminChanges: boolean;
   localModifiedAt: string | null;
   cloudHydratedAt: string | null;
-} {
-  const raw = getSystemSettings();
-  const logRow = db
+}> {
+  const raw = await getSystemSettings();
+  const logRow = await db
     .prepare("SELECT COUNT(*) as c FROM admin_activity_logs WHERE action != 'restore_cloud_backup'")
     .get() as { c: number };
   const localModifiedAt = raw.localAdminModifiedAt?.trim() || null;
@@ -166,12 +166,12 @@ function compactLogoForCloud(rawLogo: string | null | undefined): string | null 
   return trimmed;
 }
 
-export function exportAdminCloudSnapshot(): AdminCloudSnapshot {
-  const raw = getSystemSettings();
-  const runtime = getRuntimeConfig();
-  const state = hasLocalAdminModifications();
+export async function exportAdminCloudSnapshot(): Promise<AdminCloudSnapshot> {
+  const raw = await getSystemSettings();
+  const runtime = await getRuntimeConfig();
+  const state = await hasLocalAdminModifications();
 
-  const providerRows = db
+  const providerRows = await db
     .prepare('SELECT * FROM ai_providers ORDER BY slug ASC')
     .all() as Array<Record<string, unknown>>;
   const providers: CloudProviderBackupItem[] = providerRows.slice(0, 50).map((p) => ({
@@ -187,7 +187,7 @@ export function exportAdminCloudSnapshot(): AdminCloudSnapshot {
     updatedAt: String(p.updated_at || new Date().toISOString()),
   }));
 
-  const modelRows = db
+  const modelRows = await db
     .prepare('SELECT * FROM ai_models ORDER BY min_plan_tier ASC, display_name ASC')
     .all() as Array<Record<string, unknown>>;
   const models: CloudModelBackupItem[] = modelRows.slice(0, 250).map((m) => ({
@@ -210,7 +210,7 @@ export function exportAdminCloudSnapshot(): AdminCloudSnapshot {
     updatedAt: String(m.updated_at || new Date().toISOString()),
   }));
 
-  const planRows = db
+  const planRows = await db
     .prepare('SELECT * FROM subscription_plans ORDER BY tier_level ASC')
     .all() as Array<Record<string, unknown>>;
   const plans: CloudPlanBackupItem[] = planRows.slice(0, 50).map((pl) => {
@@ -238,14 +238,14 @@ export function exportAdminCloudSnapshot(): AdminCloudSnapshot {
   });
 
   const compactedBranding: CloudPlatformSettingsPayload['providerFamilyBranding'] = {};
-  for (const [k, v] of Object.entries(getProviderFamilyBranding())) {
+  for (const [k, v] of Object.entries(await getProviderFamilyBranding())) {
     compactedBranding[k] = {
       ...v,
       ...(v.logoUrl !== undefined ? { logoUrl: compactLogoForCloud(v.logoUrl) } : {}),
     };
   }
 
-  const mcpRows = db
+  const mcpRows = await db
     .prepare("SELECT * FROM mcp_servers WHERE scope = 'global' ORDER BY created_at ASC")
     .all() as Array<Record<string, unknown>>;
   const mcpServers: CloudMcpServerBackupItem[] = mcpRows.slice(0, 100).map((srv) => ({
@@ -294,24 +294,24 @@ export function exportAdminCloudSnapshot(): AdminCloudSnapshot {
     backgroundModelId: runtime.backgroundModelId,
     openrouterProfitMarginPercent: runtime.openrouterProfitMarginPercent,
     globalSystemPrompt: runtime.globalSystemPrompt,
-    providerFamilyVisibility: getProviderFamilyVisibility(),
+    providerFamilyVisibility: await getProviderFamilyVisibility(),
     providerFamilyBranding: compactedBranding,
-    promoCampaign: getPromoCampaignConfig(),
-    trioAgentConfig: getTrioAgentConfig(),
-    visualBrowserConfig: getVisualBrowserConfig(),
-    motionVideoConfig: getMotionVideoConfig(),
-    fileStudioConfig: getFileStudioConfig(),
+    promoCampaign: await getPromoCampaignConfig(),
+    trioAgentConfig: await getTrioAgentConfig(),
+    visualBrowserConfig: await getVisualBrowserConfig(),
+    motionVideoConfig: await getMotionVideoConfig(),
+    fileStudioConfig: await getFileStudioConfig(),
     mcpGlobalConfig: {
-      ...getMcpGlobalConfig(),
+      ...await getMcpGlobalConfig(),
       ...(Object.keys(builtinConnectorStates).length > 0 ? { builtinConnectorStates } : {}),
     },
-    creditPacks: getCreditPacks(),
-    yearlyDiscountBadgePercent: getYearlyDiscountBadgePercent(),
+    creditPacks: await getCreditPacks(),
+    yearlyDiscountBadgePercent: await getYearlyDiscountBadgePercent(),
     modelCount: models.length,
     planCount: plans.length,
   };
 
-  const userRows = db
+  const userRows = await db
     .prepare(
       `SELECT id, email, name, role, status, credits_balance, plan_id, billing_cycle,
               cycle_renews_at, default_model_id, phone, totp_enabled, has_password, created_at, updated_at
@@ -338,7 +338,7 @@ export function exportAdminCloudSnapshot(): AdminCloudSnapshot {
     updatedAt: String(u.updated_at),
   }));
 
-  const subRows = db
+  const subRows = await db
     .prepare('SELECT * FROM subscriptions ORDER BY created_at DESC LIMIT 500')
     .all() as Array<Record<string, unknown>>;
   const subscriptions: CloudSubscriptionBackupItem[] = subRows.map((s) => ({
@@ -357,7 +357,7 @@ export function exportAdminCloudSnapshot(): AdminCloudSnapshot {
     updatedAt: String(s.updated_at),
   }));
 
-  const payRows = db
+  const payRows = await db
     .prepare('SELECT * FROM payments ORDER BY created_at DESC LIMIT 500')
     .all() as Array<Record<string, unknown>>;
   const paymentsList: CloudPaymentBackupItem[] = payRows.map((p) => ({
@@ -385,7 +385,7 @@ export function exportAdminCloudSnapshot(): AdminCloudSnapshot {
     updatedAt: String(p.updated_at),
   }));
 
-  const usageLogRows = db
+  const usageLogRows = await db
     .prepare(
       `SELECT ul.*, u.email as user_email
        FROM usage_logs ul
@@ -416,7 +416,7 @@ export function exportAdminCloudSnapshot(): AdminCloudSnapshot {
     createdAt: String(r.created_at || new Date().toISOString()),
   }));
 
-  const creditTxRows = db
+  const creditTxRows = await db
     .prepare(
       `SELECT ct.*, u.email as user_email
        FROM credit_transactions ct
@@ -443,7 +443,7 @@ export function exportAdminCloudSnapshot(): AdminCloudSnapshot {
 
   // Aggregate overflow rows (>800) + any previously archived rollups so long-term KPIs never drift
   const rollupMap = new Map<string, CloudUsageRollupItem>();
-  const existingRollupRows = db
+  const existingRollupRows = await db
     .prepare('SELECT * FROM archived_usage_rollups')
     .all() as Array<Record<string, unknown>>;
   for (const row of existingRollupRows) {
@@ -461,7 +461,7 @@ export function exportAdminCloudSnapshot(): AdminCloudSnapshot {
       latencyMsSum: Math.max(0, Math.round(Number(row.latency_ms_sum) || 0)),
     });
   }
-  const overflowRows = db
+  const overflowRows = await db
     .prepare(
       `SELECT substr(created_at, 1, 10) as day,
               model_id,
@@ -504,7 +504,7 @@ export function exportAdminCloudSnapshot(): AdminCloudSnapshot {
     .sort((a, b) => b.day.localeCompare(a.day))
     .slice(0, 300);
 
-  const deletedUserEmails = getDeletedUserEmails();
+  const deletedUserEmails = await getDeletedUserEmails();
 
   return {
     hasLocalAdminChanges: state.hasLocalAdminChanges,
@@ -517,10 +517,10 @@ export function exportAdminCloudSnapshot(): AdminCloudSnapshot {
       plans,
     },
     payments: {
-      manualPayment: getManualPaymentConfig(),
+      manualPayment: await getManualPaymentConfig(),
     },
     security: {
-      adminPortalPath: getActiveAdminPortalPath(),
+      adminPortalPath: await getActiveAdminPortalPath(),
       adminGoogleOnly: raw.adminGoogleOnly === 'true',
     },
     mcpServers,
@@ -542,12 +542,15 @@ function toAccountType(rawVal: unknown): 'personal' | 'merchant' | 'agent' {
   return rawVal === 'merchant' || rawVal === 'agent' ? rawVal : 'personal';
 }
 
-export function restoreFromCloudSnapshot(
+export async function restoreFromCloudSnapshot(
   payload: CloudRestorePayload,
   options?: { onlyIfLocalUnmodified?: boolean; markAsLocalModified?: boolean }
-): { restored: boolean; sections: string[] } {
-  const runRestore = (): { restored: boolean; sections: string[] } => {
-    const state = hasLocalAdminModifications();
+): Promise<{ restored: boolean; sections: string[] }> {
+  if (process.env.ENABLE_FIRESTORE_SYNC !== 'true' && !payload.force) {
+    return { restored: false, sections: [] };
+  }
+  const runRestore = async (): Promise<{ restored: boolean; sections: string[] }> => {
+    const state = await hasLocalAdminModifications();
     const localMs = state.localModifiedAt ? Date.parse(state.localModifiedAt) : Number.NaN;
     const cloudMs = payload.cloudUpdatedAt ? Date.parse(payload.cloudUpdatedAt) : Number.NaN;
     const skipConfigOverwrite = Boolean(
@@ -559,7 +562,7 @@ export function restoreFromCloudSnapshot(
 
     const nowIso = new Date().toISOString();
     const sections: string[] = [];
-    const upsertSetting = db.prepare(
+    const upsertSetting = await db.prepare(
       'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
     );
 
@@ -567,7 +570,7 @@ export function restoreFromCloudSnapshot(
   const cat = !skipConfigOverwrite ? payload.catalog : null;
   if (cat && typeof cat === 'object') {
     let catalogChanged = false;
-    db.transaction(() => {
+    await db.transaction(async () => {
       if (Array.isArray(cat.providers) && cat.providers.length > 0) {
         const upsertProvider = db.prepare(`
           INSERT INTO ai_providers (
@@ -586,7 +589,7 @@ export function restoreFromCloudSnapshot(
         `);
         for (const p of cat.providers) {
           if (!p || !p.id || !p.slug) continue;
-          upsertProvider.run(
+          await upsertProvider.run(
             String(p.id),
             String(p.slug).trim().toLowerCase(),
             String(p.name || p.slug),
@@ -637,7 +640,7 @@ export function restoreFromCloudSnapshot(
             1,
             Number(pl.dailyRequestLimit) || getPlanTotalDailyChat(normalizedQuota)
           );
-          upsertPlan.run(
+          await upsertPlan.run(
             id,
             String(pl.slug),
             String(pl.name || pl.slug),
@@ -661,14 +664,14 @@ export function restoreFromCloudSnapshot(
         }
         // Hide any default seeded plan not present in cloud snapshot unless users/billing reference it
         if (restoredPlanIds.has('plan-free')) {
-          const allPlanRows = db
+          const allPlanRows = (await db
             .prepare('SELECT id FROM subscription_plans')
-            .all() as Array<{ id: string }>;
+            .all()) as Array<{ id: string }>;
           for (const row of allPlanRows) {
             if (!restoredPlanIds.has(row.id)) {
-              const refUser = db.prepare('SELECT 1 FROM users WHERE plan_id = ? LIMIT 1').get(row.id);
+              const refUser = await db.prepare('SELECT 1 FROM users WHERE plan_id = ? LIMIT 1').get(row.id);
               if (!refUser) {
-                db.prepare('UPDATE subscription_plans SET is_active = 0, updated_at = ? WHERE id = ?').run(
+                await db.prepare('UPDATE subscription_plans SET is_active = 0, updated_at = ? WHERE id = ?').run(
                   nowIso,
                   row.id
                 );
@@ -679,7 +682,7 @@ export function restoreFromCloudSnapshot(
       }
 
       if (Array.isArray(cat.models) && cat.models.length > 0) {
-        const upsertModel = db.prepare(`
+        const upsertModel = await db.prepare(`
           INSERT INTO ai_models (
             id, provider_id, model_key, display_name, description, capabilities_json,
             credit_cost_base, credit_cost_per_1k_tokens, provider_input_cost_per_1m,
@@ -706,7 +709,7 @@ export function restoreFromCloudSnapshot(
         `);
         const restoredModelIds = new Set<string>();
         const existingProviders = new Set(
-          (db.prepare('SELECT id FROM ai_providers').all() as Array<{ id: string }>).map((r) => r.id)
+          ((await db.prepare('SELECT id FROM ai_providers').all()) as Array<{ id: string }>).map((r) => r.id)
         );
         for (const m of cat.models) {
           if (!m || !m.id || !m.modelKey) continue;
@@ -715,7 +718,7 @@ export function restoreFromCloudSnapshot(
             : 'prov-openrouter';
           if (!existingProviders.has(providerId)) continue;
           const id = String(m.id);
-          upsertModel.run(
+          await upsertModel.run(
             id,
             providerId,
             String(m.modelKey),
@@ -740,8 +743,8 @@ export function restoreFromCloudSnapshot(
         }
         // Keep deleted default models deleted when full catalog backup is present
         if (restoredModelIds.size > 0) {
-          const existingModels = db.prepare('SELECT id FROM ai_models').all() as Array<{ id: string }>;
-          const deleteStmt = db.prepare('DELETE FROM ai_models WHERE id = ?');
+          const existingModels = await db.prepare('SELECT id FROM ai_models').all() as Array<{ id: string }>;
+          const deleteStmt = await db.prepare('DELETE FROM ai_models WHERE id = ?');
           for (const row of existingModels) {
             if (!restoredModelIds.has(row.id)) {
               deleteStmt.run(row.id);
@@ -749,7 +752,7 @@ export function restoreFromCloudSnapshot(
           }
         }
       }
-    })();
+    });
     if (catalogChanged) sections.push('catalog');
   }
 
@@ -757,81 +760,81 @@ export function restoreFromCloudSnapshot(
   const s = !skipConfigOverwrite ? payload.settings : null;
   if (s && typeof s === 'object') {
     let settingsChanged = false;
-    db.transaction(() => {
+    await db.transaction(async () => {
       if (typeof s.siteName === 'string' && s.siteName.trim()) {
         const cleanSite = s.siteName.trim().toLowerCase() === 'zelora ai' ? 'SostaAI' : s.siteName.trim();
-        upsertSetting.run('siteName', cleanSite, nowIso);
+        await upsertSetting.run('siteName', cleanSite, nowIso);
         settingsChanged = true;
       }
       if (typeof s.tagline === 'string') {
-        upsertSetting.run('tagline', s.tagline.trim(), nowIso);
+        await upsertSetting.run('tagline', s.tagline.trim(), nowIso);
         settingsChanged = true;
       }
       if (typeof s.supportEmail === 'string' && s.supportEmail.trim()) {
-        upsertSetting.run('supportEmail', s.supportEmail.trim(), nowIso);
+        await upsertSetting.run('supportEmail', s.supportEmail.trim(), nowIso);
         settingsChanged = true;
       }
       if (typeof s.allowRegistration === 'boolean') {
-        upsertSetting.run('allowRegistration', String(s.allowRegistration), nowIso);
+        await upsertSetting.run('allowRegistration', String(s.allowRegistration), nowIso);
         settingsChanged = true;
       }
       if (typeof s.defaultFreeCredits === 'number' && Number.isFinite(s.defaultFreeCredits)) {
-        upsertSetting.run('defaultFreeCredits', String(Math.max(0, Math.floor(s.defaultFreeCredits))), nowIso);
+        await upsertSetting.run('defaultFreeCredits', String(Math.max(0, Math.floor(s.defaultFreeCredits))), nowIso);
         settingsChanged = true;
       }
       if (typeof s.maintenanceMode === 'boolean') {
-        upsertSetting.run('maintenanceMode', String(s.maintenanceMode), nowIso);
+        await upsertSetting.run('maintenanceMode', String(s.maintenanceMode), nowIso);
         settingsChanged = true;
       }
       if (typeof s.maintenanceMessage === 'string') {
-        upsertSetting.run('maintenanceMessage', s.maintenanceMessage.trim(), nowIso);
+        await upsertSetting.run('maintenanceMessage', s.maintenanceMessage.trim(), nowIso);
         settingsChanged = true;
       }
       if (typeof s.announcementEnabled === 'boolean') {
-        upsertSetting.run('announcementEnabled', String(s.announcementEnabled), nowIso);
+        await upsertSetting.run('announcementEnabled', String(s.announcementEnabled), nowIso);
         settingsChanged = true;
       }
       if (typeof s.announcementText === 'string') {
-        upsertSetting.run('announcementText', s.announcementText.trim(), nowIso);
+        await upsertSetting.run('announcementText', s.announcementText.trim(), nowIso);
         settingsChanged = true;
       }
       if (typeof s.guestChatEnabled === 'boolean') {
-        upsertSetting.run('guestChatEnabled', String(s.guestChatEnabled), nowIso);
+        await upsertSetting.run('guestChatEnabled', String(s.guestChatEnabled), nowIso);
         settingsChanged = true;
       }
       if (typeof s.guestChatLimit === 'number' && Number.isFinite(s.guestChatLimit)) {
-        upsertSetting.run('guestChatLimit', String(Math.max(0, Math.min(100, Math.round(s.guestChatLimit)))), nowIso);
+        await upsertSetting.run('guestChatLimit', String(Math.max(0, Math.min(100, Math.round(s.guestChatLimit)))), nowIso);
         settingsChanged = true;
       }
       if (typeof s.voiceChatEnabled === 'boolean') {
-        upsertSetting.run('voiceChatEnabled', String(s.voiceChatEnabled), nowIso);
+        await upsertSetting.run('voiceChatEnabled', String(s.voiceChatEnabled), nowIso);
         settingsChanged = true;
       }
       if (typeof s.imageStudioEnabled === 'boolean') {
-        upsertSetting.run('imageStudioEnabled', String(s.imageStudioEnabled), nowIso);
+        await upsertSetting.run('imageStudioEnabled', String(s.imageStudioEnabled), nowIso);
         settingsChanged = true;
       }
       if (typeof s.videoStudioEnabled === 'boolean') {
-        upsertSetting.run('videoStudioEnabled', String(s.videoStudioEnabled), nowIso);
+        await upsertSetting.run('videoStudioEnabled', String(s.videoStudioEnabled), nowIso);
         settingsChanged = true;
       }
       if (typeof s.fileUploadEnabled === 'boolean') {
-        upsertSetting.run('fileUploadEnabled', String(s.fileUploadEnabled), nowIso);
+        await upsertSetting.run('fileUploadEnabled', String(s.fileUploadEnabled), nowIso);
         settingsChanged = true;
       }
       if (typeof s.defaultNewUserModelId === 'string' && s.defaultNewUserModelId.trim()) {
-        upsertSetting.run('defaultNewUserModelId', s.defaultNewUserModelId.trim(), nowIso);
+        await upsertSetting.run('defaultNewUserModelId', s.defaultNewUserModelId.trim(), nowIso);
         settingsChanged = true;
       }
       if (typeof s.backgroundModelId === 'string' && s.backgroundModelId.trim()) {
-        upsertSetting.run('backgroundModelId', s.backgroundModelId.trim(), nowIso);
+        await upsertSetting.run('backgroundModelId', s.backgroundModelId.trim(), nowIso);
         settingsChanged = true;
       }
       if (
         typeof s.openrouterProfitMarginPercent === 'number' &&
         Number.isFinite(s.openrouterProfitMarginPercent)
       ) {
-        upsertSetting.run(
+        await upsertSetting.run(
           'openrouterProfitMarginPercent',
           String(
             clampProfitMarginPercent(
@@ -843,11 +846,11 @@ export function restoreFromCloudSnapshot(
         settingsChanged = true;
       }
       if (typeof s.globalSystemPrompt === 'string') {
-        upsertSetting.run('globalSystemPrompt', s.globalSystemPrompt.trim(), nowIso);
+        await upsertSetting.run('globalSystemPrompt', s.globalSystemPrompt.trim(), nowIso);
         settingsChanged = true;
       }
       if (s.providerFamilyVisibility && typeof s.providerFamilyVisibility === 'object') {
-        upsertSetting.run(
+        await upsertSetting.run(
           'providerFamilyVisibility',
           JSON.stringify(parseProviderFamilyVisibility(s.providerFamilyVisibility)),
           nowIso
@@ -857,7 +860,7 @@ export function restoreFromCloudSnapshot(
       if (s.providerFamilyBranding && typeof s.providerFamilyBranding === 'object') {
         const parsedBranding = parseProviderFamilyBranding(s.providerFamilyBranding);
         // Preserve existing local custom uploaded logos if cloud snapshot omitted oversized data URLs
-        const currentBranding = getProviderFamilyBranding();
+        const currentBranding = await getProviderFamilyBranding();
         for (const [fid, curOverride] of Object.entries(currentBranding)) {
           if (curOverride?.logoUrl && !parsedBranding[fid]?.logoUrl) {
             parsedBranding[fid] = {
@@ -866,33 +869,32 @@ export function restoreFromCloudSnapshot(
             };
           }
         }
-        upsertSetting.run('providerFamilyBranding', JSON.stringify(parsedBranding), nowIso);
+        await upsertSetting.run('providerFamilyBranding', JSON.stringify(parsedBranding), nowIso);
         settingsChanged = true;
       }
-    })();
-
+    });
     if (s.promoCampaign && typeof s.promoCampaign === 'object') {
-      savePromoCampaignConfig(parsePromoCampaign(s.promoCampaign));
+      await savePromoCampaignConfig(parsePromoCampaign(s.promoCampaign));
       settingsChanged = true;
     }
     if (s.trioAgentConfig && typeof s.trioAgentConfig === 'object') {
-      saveTrioAgentConfig(normalizeTrioAgentConfig(s.trioAgentConfig));
+      await saveTrioAgentConfig(normalizeTrioAgentConfig(s.trioAgentConfig));
       settingsChanged = true;
     }
     if (s.visualBrowserConfig && typeof s.visualBrowserConfig === 'object') {
-      saveVisualBrowserConfig(normalizeVisualBrowserConfig(s.visualBrowserConfig));
+      await saveVisualBrowserConfig(normalizeVisualBrowserConfig(s.visualBrowserConfig));
       settingsChanged = true;
     }
     if (s.motionVideoConfig && typeof s.motionVideoConfig === 'object') {
-      saveMotionVideoConfig(normalizeMotionVideoConfig(s.motionVideoConfig));
+      await saveMotionVideoConfig(normalizeMotionVideoConfig(s.motionVideoConfig));
       settingsChanged = true;
     }
     if (s.fileStudioConfig && typeof s.fileStudioConfig === 'object') {
-      saveFileStudioConfig(normalizeFileStudioConfig(s.fileStudioConfig));
+      await saveFileStudioConfig(normalizeFileStudioConfig(s.fileStudioConfig));
       settingsChanged = true;
     }
     if (s.mcpGlobalConfig && typeof s.mcpGlobalConfig === 'object') {
-      saveMcpGlobalConfig(normalizeMcpGlobalConfig(s.mcpGlobalConfig));
+      await saveMcpGlobalConfig(normalizeMcpGlobalConfig(s.mcpGlobalConfig));
       const builtinStates = (s.mcpGlobalConfig as unknown as Record<string, unknown>)
         .builtinConnectorStates;
       if (builtinStates && typeof builtinStates === 'object' && !Array.isArray(builtinStates)) {
@@ -903,7 +905,7 @@ export function restoreFromCloudSnapshot(
               updated_at = ?
           WHERE id = ? AND scope = 'global' AND connector_type != 'remote_http'
         `);
-        db.transaction(() => {
+        await db.transaction(async () => {
           for (const [srvId, rawState] of Object.entries(
             builtinStates as Record<string, unknown>
           )) {
@@ -916,21 +918,21 @@ export function restoreFromCloudSnapshot(
                   .filter(Boolean)
                   .slice(0, 30)
               : [];
-            updateBuiltinStmt.run(enabledInt, JSON.stringify(slugs), nowIso, srvId);
+            await updateBuiltinStmt.run(enabledInt, JSON.stringify(slugs), nowIso, srvId);
           }
-        })();
+    });
       }
       settingsChanged = true;
     }
     if (Array.isArray(s.creditPacks) && s.creditPacks.length > 0) {
-      saveCreditPacks(s.creditPacks);
+      await saveCreditPacks(s.creditPacks);
       settingsChanged = true;
     }
     if (
       typeof s.yearlyDiscountBadgePercent === 'number' &&
       Number.isFinite(s.yearlyDiscountBadgePercent)
     ) {
-      saveYearlyDiscountBadgePercent(s.yearlyDiscountBadgePercent);
+      await saveYearlyDiscountBadgePercent(s.yearlyDiscountBadgePercent);
       settingsChanged = true;
     }
 
@@ -941,13 +943,13 @@ export function restoreFromCloudSnapshot(
   if (!skipConfigOverwrite && payload.payments && typeof payload.payments === 'object') {
     const mp = payload.payments.manualPayment;
     if (mp && typeof mp === 'object') {
-      const current = getManualPaymentConfig();
+      const current = await getManualPaymentConfig();
       const rawRate = Number(mp.bdtRate ?? current.bdtRate ?? DEFAULT_MANUAL_BDT_RATE);
       const bdtRate =
         Number.isFinite(rawRate) && rawRate >= 50 && rawRate <= 500
           ? Math.round(rawRate)
           : DEFAULT_MANUAL_BDT_RATE;
-      saveManualPaymentConfig({
+      await saveManualPaymentConfig({
         enabled: mp.enabled !== false,
         bkashEnabled: mp.bkashEnabled !== false,
         bkashNumber: typeof mp.bkashNumber === 'string' ? normalizeBdMobileNumber(mp.bkashNumber) : current.bkashNumber,
@@ -971,12 +973,12 @@ export function restoreFromCloudSnapshot(
     if (typeof payload.security.adminPortalPath === 'string') {
       const pathCheck = normalizeAdminPortalPath(payload.security.adminPortalPath);
       if (pathCheck.valid && pathCheck.normalized) {
-        upsertSetting.run('adminPortalPath', pathCheck.normalized, nowIso);
+        await upsertSetting.run('adminPortalPath', pathCheck.normalized, nowIso);
         secChanged = true;
       }
     }
     if (typeof payload.security.adminGoogleOnly === 'boolean') {
-      upsertSetting.run('adminGoogleOnly', String(payload.security.adminGoogleOnly), nowIso);
+      await upsertSetting.run('adminGoogleOnly', String(payload.security.adminGoogleOnly), nowIso);
       secChanged = true;
     }
     if (secChanged) sections.push('security');
@@ -1003,7 +1005,7 @@ export function restoreFromCloudSnapshot(
         last_status = excluded.last_status,
         updated_at = excluded.updated_at
     `);
-    db.transaction(() => {
+    await db.transaction(async () => {
       for (const srv of payload.mcpServers!) {
         if (!srv || !srv.id || !srv.name) continue;
         const ctype = ['builtin_web', 'builtin_context7', 'builtin_github', 'remote_http'].includes(
@@ -1011,7 +1013,7 @@ export function restoreFromCloudSnapshot(
         )
           ? String(srv.connectorType)
           : 'remote_http';
-        upsertMcp.run(
+        await upsertMcp.run(
           String(srv.id),
           String(srv.name),
           String(srv.description || ''),
@@ -1027,14 +1029,14 @@ export function restoreFromCloudSnapshot(
           String(srv.updatedAt || nowIso)
         );
       }
-    })();
+    });
     sections.push('mcpServers');
   }
 
   // 6. Restore / Merge Users, Subscriptions & Payments from adminVault/accounts + /users discovery
   const userIdRemap = new Map<string, string>();
   const emailToUserId = new Map<string, string>();
-  for (const row of db.prepare('SELECT id, LOWER(email) as email FROM users').all() as Array<{
+  for (const row of (await db.prepare('SELECT id, LOWER(email) as email FROM users').all()) as Array<{
     id: string;
     email: string;
   }>) {
@@ -1043,7 +1045,7 @@ export function restoreFromCloudSnapshot(
 
   if (payload.accounts && typeof payload.accounts === 'object') {
     const validPlanIds = new Set(
-      (db.prepare('SELECT id FROM subscription_plans').all() as Array<{ id: string }>).map((r) => r.id)
+      (await db.prepare('SELECT id FROM subscription_plans').all() as Array<{ id: string }>).map((r) => r.id)
     );
     const fallbackPlanId = validPlanIds.has('plan-free')
       ? 'plan-free'
@@ -1051,16 +1053,16 @@ export function restoreFromCloudSnapshot(
 
     if (Array.isArray(payload.accounts.deletedUserEmails) && payload.accounts.deletedUserEmails.length > 0) {
       const mergedDeleted = Array.from(
-        new Set([...getDeletedUserEmails(), ...payload.accounts.deletedUserEmails.map((e) => String(e || '').trim().toLowerCase())])
+        new Set([...await getDeletedUserEmails(), ...payload.accounts.deletedUserEmails.map((e) => String(e || '').trim().toLowerCase())])
       ).filter(Boolean);
-      saveDeletedUserEmails(mergedDeleted);
+      await saveDeletedUserEmails(mergedDeleted);
     }
-    const deletedSet = new Set(getDeletedUserEmails());
+    const deletedSet = new Set(await getDeletedUserEmails());
     let accountsChanged = false;
 
-    db.transaction(() => {
+    await db.transaction(async () => {
       if (Array.isArray(payload.accounts?.users)) {
-        const findUserByEmail = db.prepare(
+        const findUserByEmail = await db.prepare(
           'SELECT id, role, status, credits_balance, plan_id, updated_at FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1'
         );
         const findUserById = db.prepare(
@@ -1102,10 +1104,10 @@ export function restoreFromCloudSnapshot(
           const status = u.status === 'suspended' ? 'suspended' : 'active';
           const credits = Math.max(0, Math.round(Number(u.creditsBalance ?? 0)));
 
-          const existingById = findUserById.get(String(u.id)) as
+          const existingById = (await findUserById.get(String(u.id))) as
             | { id: string; role: string; status: string; credits_balance: number; plan_id: string; updated_at: string }
             | undefined;
-          const existingByEmail = findUserByEmail.get(cleanEmail) as
+          const existingByEmail = (await findUserByEmail.get(cleanEmail)) as
             | { id: string; role: string; status: string; credits_balance: number; plan_id: string; updated_at: string }
             | undefined;
           const targetLocal = existingById || existingByEmail;
@@ -1118,12 +1120,12 @@ export function restoreFromCloudSnapshot(
             }
             const cloudUserMs = u.updatedAt ? Date.parse(String(u.updatedAt)) : Number.NaN;
             const localUserMs = targetLocal.updated_at ? Date.parse(String(targetLocal.updated_at)) : Number.NaN;
-            const localUsageCount = (countUserUsage.get(targetLocal.id) as { c: number } | undefined)?.c ?? 0;
+            const localUsageCount = ((await countUserUsage.get(targetLocal.id)) as { c: number } | undefined)?.c ?? 0;
             const isFreshAutoShell = targetLocal.id !== String(u.id) && localUsageCount === 0;
             const cloudIsNewer =
               Number.isFinite(cloudUserMs) && (!Number.isFinite(localUserMs) || cloudUserMs > localUserMs);
             if (payload.force || (!skipConfigOverwrite && (cloudIsNewer || isFreshAutoShell))) {
-              updateUserStmt.run(
+              await updateUserStmt.run(
                 String(u.name || cleanEmail.split('@')[0]),
                 role,
                 status,
@@ -1144,7 +1146,7 @@ export function restoreFromCloudSnapshot(
             // Restored users without local password hash use locked random placeholder hash;
             // Google Sign-In works immediately and password reset/OTP can re-set local password.
             const lockedPlaceholder = `locked:${crypto.randomBytes(24).toString('hex')}`;
-            insertUserStmt.run(
+            await insertUserStmt.run(
               String(u.id),
               cleanEmail,
               String(u.name || cleanEmail.split('@')[0]),
@@ -1194,7 +1196,7 @@ export function restoreFromCloudSnapshot(
           if (!hasUser) continue;
           const pid = validPlanIds.has(String(sub.planId)) ? String(sub.planId) : fallbackPlanId;
           const subStmt = !skipConfigOverwrite || payload.force ? upsertSub : insertIgnoreSub;
-          const info = subStmt.run(
+          const info = await subStmt.run(
             String(sub.id),
             uid,
             pid,
@@ -1214,7 +1216,7 @@ export function restoreFromCloudSnapshot(
       }
 
       if (Array.isArray(payload.accounts?.payments)) {
-        const upsertPay = db.prepare(`
+        const upsertPay = await db.prepare(`
           INSERT INTO payments (
             id, user_id, plan_id, billing_cycle, amount_usd, currency, gateway,
             gateway_session_id, status, metadata_json, created_at, updated_at
@@ -1237,7 +1239,7 @@ export function restoreFromCloudSnapshot(
           if (!hasUser) continue;
           const pid = validPlanIds.has(String(p.planId)) ? String(p.planId) : fallbackPlanId;
           const payStmt = !skipConfigOverwrite || payload.force ? upsertPay : insertIgnorePay;
-          const info = payStmt.run(
+          const info = await payStmt.run(
             String(p.id),
             uid,
             pid,
@@ -1258,7 +1260,7 @@ export function restoreFromCloudSnapshot(
           if (info.changes > 0) accountsChanged = true;
         }
       }
-    })();
+    });
     if (accountsChanged || payload.force) {
       sections.push('accounts');
     }
@@ -1268,7 +1270,7 @@ export function restoreFromCloudSnapshot(
   if (payload.usage && typeof payload.usage === 'object') {
     let usageChanged = false;
     const existingUserIds = new Set(
-      (db.prepare('SELECT id FROM users').all() as Array<{ id: string }>).map((r) => r.id)
+      (await db.prepare('SELECT id FROM users').all() as Array<{ id: string }>).map((r) => r.id)
     );
     const resolveTargetUserId = (rawUserId: string, rawEmail?: string): string | null => {
       const remapped = userIdRemap.get(rawUserId);
@@ -1281,7 +1283,7 @@ export function restoreFromCloudSnapshot(
       return null;
     };
 
-    db.transaction(() => {
+    await db.transaction(async () => {
       if (Array.isArray(payload.usage?.usageLogs)) {
         const insertUsageLog = db.prepare(`
           INSERT OR IGNORE INTO usage_logs (
@@ -1299,7 +1301,7 @@ export function restoreFromCloudSnapshot(
           const status = ['success', 'error', 'aborted'].includes(String(item.status))
             ? String(item.status)
             : 'success';
-          const info = insertUsageLog.run(
+          const info = await insertUsageLog.run(
             String(item.id).slice(0, 128),
             uid,
             item.conversationId ? String(item.conversationId).slice(0, 128) : null,
@@ -1341,7 +1343,7 @@ export function restoreFromCloudSnapshot(
           ].includes(String(ct.type))
             ? String(ct.type)
             : 'usage';
-          const info = insertCreditTx.run(
+          const info = await insertCreditTx.run(
             String(ct.id).slice(0, 128),
             uid,
             Math.round(Number(ct.amount) || 0),
@@ -1371,7 +1373,7 @@ export function restoreFromCloudSnapshot(
         `);
         for (const r of payload.usage!.usageRollups!) {
           if (!r || !r.day || !r.modelId) continue;
-          const info = upsertRollup.run(
+          const info = await upsertRollup.run(
             String(r.day).slice(0, 10),
             String(r.modelId).slice(0, 120),
             String(r.providerSlug || 'openrouter').slice(0, 80),
@@ -1386,20 +1388,19 @@ export function restoreFromCloudSnapshot(
           if (info.changes > 0) usageChanged = true;
         }
       }
-    })();
-
+    });
     if (usageChanged) {
       sections.push('usage');
     }
   }
 
   if (sections.length > 0) {
-    upsertSetting.run('cloudHydratedAt', nowIso, nowIso);
+    await upsertSetting.run('cloudHydratedAt', nowIso, nowIso);
     if (options?.markAsLocalModified) {
-      markLocalAdminModified();
+      await markLocalAdminModified();
     } else {
       try {
-        db.pragma('wal_checkpoint(PASSIVE)');
+
       } catch {
         // Ignore checkpoint errors
       }
@@ -1412,7 +1413,7 @@ export function restoreFromCloudSnapshot(
   if (options?.markAsLocalModified) {
     return runRestore();
   }
-  return withSuppressedAdminModifiedTracking(runRestore);
+  return await withSuppressedAdminModifiedTracking(runRestore);
 }
 
 function readFirebaseProjectConfig(): { projectId: string; databaseId: string } | null {
@@ -1538,7 +1539,7 @@ export async function hydrateAppStateFromFirestore(): Promise<boolean> {
     };
   }
 
-  const result = restoreFromCloudSnapshot(restorePayload, {
+  const result = await restoreFromCloudSnapshot(restorePayload, {
     onlyIfLocalUnmodified: true,
     markAsLocalModified: false,
   });
@@ -1832,7 +1833,7 @@ async function executeFirestoreAdminCommitRest(params: {
     return { ok: false, errorMessage: 'Firebase project config missing.' };
   }
 
-  const snapshot = exportAdminCloudSnapshot();
+  const snapshot = await exportAdminCloudSnapshot();
   const writes = buildFirestoreAdminCommitWrites({
     projectId: cfg.projectId,
     databaseId: cfg.databaseId,
@@ -1884,6 +1885,9 @@ export async function syncAdminSnapshotToFirestoreRest(params: {
   updatedBy?: string;
   timeoutMs?: number;
 }): Promise<{ ok: boolean; errorMessage?: string }> {
+  if (process.env.ENABLE_FIRESTORE_SYNC !== 'true') {
+    return { ok: true, skipped: true, reason: 'Firestore sync disabled (Supabase PostgreSQL active)' } as never;
+  }
   if (!params.firebaseIdToken || !params.firebaseIdToken.trim()) {
     return { ok: false, errorMessage: 'Missing Firebase ID token.' };
   }
@@ -1906,7 +1910,6 @@ export async function syncAdminSnapshotToFirestoreRest(params: {
     }
     return lastRes;
   })();
-
   inflightServerCommit = run;
   try {
     return await run;

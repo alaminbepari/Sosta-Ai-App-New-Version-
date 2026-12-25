@@ -1305,10 +1305,10 @@ export interface ProviderSyncDatabaseLike {
  * configured in `.env` / `process.env`, and seeds starter models if none exist yet.
  * Unconfigured providers are left untouched so the Admin Dashboard stays clean.
  */
-export function syncConfiguredEnvProviders(
+export async function syncConfiguredEnvProviders(
   dbInstance: ProviderSyncDatabaseLike,
   env: Record<string, string | undefined> = process.env
-): { syncedSlugs: string[]; addedModelsCount: number } {
+): Promise<{ syncedSlugs: string[]; addedModelsCount: number }> {
   const nowIso = new Date().toISOString();
   const syncedSlugs: string[] = [];
   let addedModelsCount = 0;
@@ -1341,9 +1341,9 @@ export function syncConfiguredEnvProviders(
 
     if (!isConfigured) continue;
 
-    const existing = selectProviderStmt.get(preset.id) as { id: string; is_active: number } | undefined;
+    const existing = (await selectProviderStmt.get(preset.id)) as { id: string; is_active: number } | undefined;
     if (!existing || !existing.is_active) {
-      upsertProviderStmt.run(
+      await upsertProviderStmt.run(
         preset.id,
         preset.slug,
         preset.name,
@@ -1356,7 +1356,7 @@ export function syncConfiguredEnvProviders(
       syncedSlugs.push(preset.slug);
     }
 
-    const modelCountRow = countModelsStmt.get(preset.id) as { c: number } | undefined;
+    const modelCountRow = (await countModelsStmt.get(preset.id)) as { c: number } | undefined;
     if ((modelCountRow?.c ?? 0) === 0) {
       const curated = getCuratedCatalogForProvider({
         id: preset.id,
@@ -1373,7 +1373,7 @@ export function syncConfiguredEnvProviders(
           .replace(/^-+|-+$/g, '')
           .slice(0, 48);
         const modelId = `mdl-${preset.slug}-${cleanKeySlug}`;
-        insertModelStmt.run(
+        await insertModelStmt.run(
           modelId,
           preset.id,
           m.modelKey,

@@ -96,7 +96,7 @@ test('isPlanAllowedForFileStudio handles open, restricted, admin override, and s
   assert.equal(isPlanAllowedForFileStudio('free', ['pro', 'business'], false), false);
 });
 
-test('sanitizeFileStudioFileName strips traversal and normalizes extension', () => {
+test('sanitizeFileStudioFileName strips traversal and normalizes extension', async () => {
   const name = sanitizeFileStudioFileName('../../secret<script>report', '.pdf');
   assert.ok(!name.includes('..'));
   assert.ok(!name.includes('/'));
@@ -290,8 +290,8 @@ test('selectImageCandidateForPreferredModel matches the user selected GPT, Gemin
   assert.equal(exactImg?.id, 'mdl-gemini-image');
 });
 
-test('resolveFileStudioModel returns a valid configured model and respects auto fallback', () => {
-  const autoResolved = resolveFileStudioModel();
+test('resolveFileStudioModel returns a valid configured model and respects auto fallback', async () => {
+  const autoResolved = await resolveFileStudioModel();
   assert.ok(autoResolved.modelKey.length > 0);
   assert.ok(autoResolved.displayName.length > 0);
 });

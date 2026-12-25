@@ -28,8 +28,8 @@ const execFileAsync = promisify(execFile);
 // 1. Cross-Chat Long-Term Memory & Custom Instructions
 // ============================================================================
 
-export function getUserCustomInstructions(userId: string): UserCustomInstructions {
-  const row = db
+export async function getUserCustomInstructions(userId: string): Promise<UserCustomInstructions> {
+  const row = await db
     .prepare(
       `SELECT user_id, about_user, response_style, auto_memory_enabled, auto_compaction_enabled, prompt_caching_enabled, updated_at
        FROM user_custom_instructions WHERE user_id = ?`
@@ -69,11 +69,11 @@ export function getUserCustomInstructions(userId: string): UserCustomInstruction
   };
 }
 
-export function saveUserCustomInstructions(
+export async function saveUserCustomInstructions(
   userId: string,
   input: Partial<Omit<UserCustomInstructions, 'userId' | 'updatedAt'>>
-): UserCustomInstructions {
-  const current = getUserCustomInstructions(userId);
+): Promise<UserCustomInstructions> {
+  const current = await getUserCustomInstructions(userId);
   const now = new Date().toISOString();
   const next: UserCustomInstructions = {
     userId,
@@ -98,7 +98,7 @@ export function saveUserCustomInstructions(
     updatedAt: now,
   };
 
-  db.prepare(
+  await db.prepare(
     `INSERT INTO user_custom_instructions (
       user_id, about_user, response_style, auto_memory_enabled, auto_compaction_enabled, prompt_caching_enabled, updated_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -122,8 +122,8 @@ export function saveUserCustomInstructions(
   return next;
 }
 
-export function listUserMemories(userId: string, limit = 60): UserMemoryRecord[] {
-  const rows = db
+export async function listUserMemories(userId: string, limit = 60): Promise<UserMemoryRecord[]> {
+  const rows = await db
     .prepare(
       `SELECT id, user_id, content, category, source_conversation_id, is_pinned, created_at, updated_at
        FROM user_memories
@@ -154,32 +154,32 @@ export function listUserMemories(userId: string, limit = 60): UserMemoryRecord[]
   }));
 }
 
-export function addUserMemory(params: {
+export async function addUserMemory(params: {
   userId: string;
   content: string;
   category?: string;
   sourceConversationId?: string | null;
   isPinned?: boolean;
-}): UserMemoryRecord {
+}): Promise<UserMemoryRecord> {
   const clean = params.content.trim().slice(0, 600);
   if (!clean) {
     throw new Error('Memory content cannot be empty.');
   }
   const now = new Date().toISOString();
   const normalized = clean.toLowerCase();
-  const existing = db
+  const existing = await db
     .prepare(`SELECT id FROM user_memories WHERE user_id = ? AND lower(content) = ? LIMIT 1`)
     .get(params.userId, normalized) as { id: string } | undefined;
 
   if (existing) {
-    db.prepare(`UPDATE user_memories SET updated_at = ? WHERE id = ?`).run(now, existing.id);
-    const updated = listUserMemories(params.userId, 200).find((m) => m.id === existing.id);
+    await db.prepare(`UPDATE user_memories SET updated_at = ? WHERE id = ?`).run(now, existing.id);
+    const updated = (await listUserMemories(params.userId, 200)).find((m) => m.id === existing.id);
     if (updated) return updated;
   }
 
   const id = `mem-${crypto.randomUUID()}`;
   const category = (params.category || 'general').trim().slice(0, 40) || 'general';
-  db.prepare(
+  await db.prepare(
     `INSERT INTO user_memories (id, user_id, content, category, source_conversation_id, is_pinned, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
@@ -205,21 +205,21 @@ export function addUserMemory(params: {
   };
 }
 
-export function togglePinUserMemory(userId: string, memoryId: string, isPinned: boolean): boolean {
-  const res = db
+export async function togglePinUserMemory(userId: string, memoryId: string, isPinned: boolean): Promise<boolean> {
+  const res = await db
     .prepare(`UPDATE user_memories SET is_pinned = ?, updated_at = ? WHERE id = ? AND user_id = ?`)
     .run(isPinned ? 1 : 0, new Date().toISOString(), memoryId, userId);
   return res.changes > 0;
 }
 
-export function deleteUserMemory(userId: string, memoryId: string): boolean {
-  const res = db.prepare(`DELETE FROM user_memories WHERE id = ? AND user_id = ?`).run(memoryId, userId);
+export async function deleteUserMemory(userId: string, memoryId: string): Promise<boolean> {
+  const res = await db.prepare(`DELETE FROM user_memories WHERE id = ? AND user_id = ?`).run(memoryId, userId);
   return res.changes > 0;
 }
 
-export function buildMemoryAndInstructionsPrompt(userId: string): string {
-  const prefs = getUserCustomInstructions(userId);
-  const memories = listUserMemories(userId, 25);
+export async function buildMemoryAndInstructionsPrompt(userId: string): Promise<string> {
+  const prefs = await getUserCustomInstructions(userId);
+  const memories = await listUserMemories(userId, 25);
   const blocks: string[] = [];
 
   if (prefs.aboutUser) {
@@ -239,12 +239,12 @@ export function buildMemoryAndInstructionsPrompt(userId: string): string {
  * Lightweight heuristic extractor that captures explicit user preferences/facts
  * ("remember that...", "my name is...", "I prefer...", "amar nam...") without an extra LLM call.
  */
-export function extractAndSaveMemoriesFromTurn(
+export async function extractAndSaveMemoriesFromTurn(
   userId: string,
   userMessage: string,
   conversationId?: string | null
-): UserMemoryRecord[] {
-  const prefs = getUserCustomInstructions(userId);
+): Promise<UserMemoryRecord[]> {
+  const prefs = await getUserCustomInstructions(userId);
   if (!prefs.autoMemoryEnabled) return [];
 
   const text = (userMessage || '').trim();
@@ -263,7 +263,7 @@ export function extractAndSaveMemoriesFromTurn(
       const snippet = match[0].split(/[\n.!?]/)[0]?.trim();
       if (snippet && snippet.length >= 10) {
         saved.push(
-          addUserMemory({
+          await addUserMemory({
             userId,
             content: snippet,
             category,
@@ -322,8 +322,8 @@ function splitIntoOverlappingChunks(text: string, chunkSize = 950, overlap = 160
   return chunks;
 }
 
-export function listProjectKnowledgeDocs(userId: string, projectId: string): ProjectKnowledgeDoc[] {
-  const rows = db
+export async function listProjectKnowledgeDocs(userId: string, projectId: string): Promise<ProjectKnowledgeDoc[]> {
+  const rows = await db
     .prepare(
       `SELECT id, project_id, user_id, file_name, mime_type, size_bytes, chunk_count, summary, created_at, updated_at
        FROM project_knowledge_docs
@@ -357,14 +357,14 @@ export function listProjectKnowledgeDocs(userId: string, projectId: string): Pro
   }));
 }
 
-export function ingestProjectKnowledgeDoc(params: {
+export async function ingestProjectKnowledgeDoc(params: {
   userId: string;
   projectId: string;
   fileName: string;
   mimeType?: string;
   content: string;
-}): ProjectKnowledgeDoc {
-  const project = db
+}): Promise<ProjectKnowledgeDoc> {
+  const project = await db
     .prepare(`SELECT id FROM projects WHERE id = ? AND user_id = ?`)
     .get(params.projectId, params.userId);
   if (!project) {
@@ -383,20 +383,21 @@ export function ingestProjectKnowledgeDoc(params: {
   const sizeBytes = Buffer.byteLength(cleanText, 'utf8');
   const mimeType = params.mimeType || 'text/plain';
 
-  const tx = db.transaction(() => {
-    db.prepare(
+  await db.transaction(async (tx) => {
+    await tx.prepare(
       `INSERT INTO project_knowledge_docs (
         id, project_id, user_id, file_name, mime_type, size_bytes, chunk_count, summary, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(docId, params.projectId, params.userId, params.fileName.slice(0, 180), mimeType, sizeBytes, chunks.length, summary, now, now);
 
-    const insertChunk = db.prepare(
+    const insertChunk = tx.prepare(
       `INSERT INTO project_knowledge_chunks (
         id, doc_id, project_id, user_id, chunk_index, content, token_estimate, keywords_json, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
-    chunks.forEach((chunk, index) => {
-      insertChunk.run(
+    for (let index = 0; index < chunks.length; index++) {
+      const chunk = chunks[index];
+      await insertChunk.run(
         `kchk-${crypto.randomUUID()}`,
         docId,
         params.projectId,
@@ -407,9 +408,8 @@ export function ingestProjectKnowledgeDoc(params: {
         JSON.stringify(extractKeywords(chunk)),
         now
       );
-    });
+    }
   });
-  tx();
 
   return {
     id: docId,
@@ -425,20 +425,20 @@ export function ingestProjectKnowledgeDoc(params: {
   };
 }
 
-export function deleteProjectKnowledgeDoc(userId: string, projectId: string, docId: string): boolean {
-  const res = db
+export async function deleteProjectKnowledgeDoc(userId: string, projectId: string, docId: string): Promise<boolean> {
+  const res = await db
     .prepare(`DELETE FROM project_knowledge_docs WHERE id = ? AND project_id = ? AND user_id = ?`)
     .run(docId, projectId, userId);
   return res.changes > 0;
 }
 
-export function searchProjectKnowledgeChunks(params: {
+export async function searchProjectKnowledgeChunks(params: {
   userId: string;
   projectId: string;
   query: string;
   topK?: number;
-}): Array<{ docId: string; fileName: string; chunkIndex: number; content: string; score: number }> {
-  const rows = db
+}): Promise<Array<{ docId: string; fileName: string; chunkIndex: number; content: string; score: number }>> {
+  const rows = await db
     .prepare(
       `SELECT c.doc_id, d.file_name, c.chunk_index, c.content, c.keywords_json
        FROM project_knowledge_chunks c
@@ -521,13 +521,13 @@ export function cosineSimilarity(a: number[], b: number[]): number {
 }
 
 export async function embedProjectKnowledgeDocAsync(docId: string): Promise<void> {
-  const chunks = db
+  const chunks = await db
     .prepare(`SELECT id, content FROM project_knowledge_chunks WHERE doc_id = ? LIMIT 40`)
     .all(docId) as Array<{ id: string; content: string }>;
   for (const ch of chunks) {
     const vec = await generateTextEmbedding(ch.content);
     if (vec) {
-      db.prepare(`UPDATE project_knowledge_chunks SET embedding_json = ? WHERE id = ?`).run(
+      await db.prepare(`UPDATE project_knowledge_chunks SET embedding_json = ? WHERE id = ?`).run(
         JSON.stringify(vec),
         ch.id
       );
@@ -541,7 +541,7 @@ export async function searchProjectKnowledgeChunksHybrid(params: {
   query: string;
   topK?: number;
 }): Promise<Array<{ docId: string; fileName: string; chunkIndex: number; content: string; score: number }>> {
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT c.doc_id, d.file_name, c.chunk_index, c.content, c.keywords_json, c.embedding_json
        FROM project_knowledge_chunks c
@@ -607,17 +607,17 @@ export async function searchProjectKnowledgeChunksHybrid(params: {
 // 2b. Public Shareable Conversation Links
 // ============================================================================
 
-export function createSharedConversation(params: {
+export async function createSharedConversation(params: {
   userId: string;
   conversationId: string;
-}): { token: string; title: string; createdAt: string } {
-  const conv = db
+}): Promise<{ token: string; title: string; createdAt: string }> {
+  const conv = await db
     .prepare(`SELECT id, title FROM conversations WHERE id = ? AND user_id = ?`)
     .get(params.conversationId, params.userId) as { id: string; title: string } | undefined;
   if (!conv) {
     throw new Error('Conversation not found.');
   }
-  const msgs = db
+  const msgs = await db
     .prepare(
       `SELECT id, role, content, created_at FROM messages WHERE conversation_id = ? ORDER BY created_at ASC`
     )
@@ -630,7 +630,7 @@ export function createSharedConversation(params: {
 
   const token = crypto.randomBytes(12).toString('base64url');
   const now = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     `INSERT INTO shared_conversations (token, conversation_id, user_id, title, messages_json, created_at)
      VALUES (?, ?, ?, ?, ?, ?)`
   ).run(token, conv.id, params.userId, conv.title || 'Shared Chat', JSON.stringify(msgs), now);
@@ -638,13 +638,13 @@ export function createSharedConversation(params: {
   return { token, title: conv.title || 'Shared Chat', createdAt: now };
 }
 
-export function getSharedConversationByToken(token: string): {
+export async function getSharedConversationByToken(token: string): Promise<{
   token: string;
   title: string;
   messages: Array<{ id: string; role: string; content: string; created_at: string }>;
   createdAt: string;
-} | null {
-  const row = db
+} | null> {
+  const row = await db
     .prepare(`SELECT token, title, messages_json, created_at FROM shared_conversations WHERE token = ?`)
     .get(token) as
     | { token: string; title: string; messages_json: string; created_at: string }
@@ -745,7 +745,7 @@ export async function executeSandboxedCode(params: {
 
     const durationMs = Date.now() - start;
     if (params.userId && params.userId !== 'sandbox-agent') {
-      db.prepare(
+      await db.prepare(
         `INSERT INTO code_execution_logs (
           id, user_id, conversation_id, language, code, stdout, stderr, exit_code, duration_ms, artifacts_json, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -904,7 +904,7 @@ export async function runDeepResearch(params: {
   });
 
   const finishedAt = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     `INSERT INTO deep_research_runs (
       id, user_id, conversation_id, query, status, plan_json, sources_json, report_markdown, model_id, created_at, updated_at
     ) VALUES (?, ?, ?, ?, 'completed', ?, ?, ?, ?, ?, ?)`

@@ -26,13 +26,13 @@ import {
   uploadDataUrlToObjectStorage,
 } from './objectStorage';
 
-export function selectStudioModelForChat(params: {
+export async function selectStudioModelForChat(params: {
   kind: 'image' | 'video';
   plan: SubscriptionPlanRecord;
   preferredModel?: Pick<AIModelRecord, 'id' | 'modelKey' | 'providerSlug' | 'displayName' | 'capabilities'>;
   mapModel: (row: Record<string, unknown>, plan?: SubscriptionPlanRecord) => AIModelRecord;
-}): { row: Record<string, unknown>; model: AIModelRecord } | null {
-  const rows = db
+}): Promise<{ row: Record<string, unknown>; model: AIModelRecord } | null> {
+  const rows = await db
     .prepare(
       `SELECT m.*, p.slug as provider_slug, p.name as provider_name, p.base_url, p.env_key_name, p.is_active as provider_active
        FROM ai_models m
@@ -120,7 +120,7 @@ export async function executeUnifiedChatMediaGeneration(params: {
     params.onAgentStep(step);
   };
 
-  const selected = selectStudioModelForChat({
+  const selected = await selectStudioModelForChat({
     kind: params.kind,
     plan: params.plan,
     preferredModel: params.preferredModel,
@@ -139,7 +139,7 @@ export async function executeUnifiedChatMediaGeneration(params: {
       ? getImageQuotaWeight({ modelId: model.id, modelKey: model.modelKey })
       : 1;
 
-  const mediaQuotaCheck = checkUserQuotaBeforeAction({
+  const mediaQuotaCheck = await checkUserQuotaBeforeAction({
     userId: params.userId,
     action: params.kind,
     imageWeight,
@@ -240,7 +240,7 @@ export async function executeUnifiedChatMediaGeneration(params: {
         })) || generated.imageDataUrl;
 
       const nowIso = new Date().toISOString();
-      db.prepare(`
+      await db.prepare(`
         INSERT INTO media_gallery (
           id, user_id, kind, prompt, revised_prompt, model_id, model_name,
           aspect_ratio, resolution, duration, interaction_id, mime_type,
@@ -260,7 +260,7 @@ export async function executeUnifiedChatMediaGeneration(params: {
         nowIso
       );
 
-      const evicted = db
+      const evicted = await db
         .prepare(
           `SELECT media_data_url FROM media_gallery
            WHERE user_id = ? AND kind = 'image' AND id NOT IN (
@@ -268,7 +268,7 @@ export async function executeUnifiedChatMediaGeneration(params: {
            )`
         )
         .all(params.userId, params.userId) as Array<{ media_data_url: string }>;
-      db.prepare(`
+      await db.prepare(`
         DELETE FROM media_gallery
         WHERE user_id = ? AND kind = 'image' AND id NOT IN (
           SELECT id FROM media_gallery WHERE user_id = ? AND kind = 'image' ORDER BY created_at DESC LIMIT 40
@@ -289,7 +289,7 @@ export async function executeUnifiedChatMediaGeneration(params: {
         durationMs: latencyMs,
       });
 
-      const userRowAfter = db
+      const userRowAfter = await db
         .prepare('SELECT credits_balance FROM users WHERE id = ?')
         .get(params.userId) as { credits_balance: number } | undefined;
 
@@ -358,7 +358,7 @@ export async function executeUnifiedChatMediaGeneration(params: {
         })) || generated.videoDataUrl;
 
       const nowIso = new Date().toISOString();
-      db.prepare(`
+      await db.prepare(`
         INSERT INTO media_gallery (
           id, user_id, kind, prompt, revised_prompt, model_id, model_name,
           aspect_ratio, resolution, duration, interaction_id, mime_type,
@@ -380,7 +380,7 @@ export async function executeUnifiedChatMediaGeneration(params: {
         nowIso
       );
 
-      const evicted = db
+      const evicted = await db
         .prepare(
           `SELECT media_data_url FROM media_gallery
            WHERE user_id = ? AND kind = 'video' AND id NOT IN (
@@ -388,7 +388,7 @@ export async function executeUnifiedChatMediaGeneration(params: {
            )`
         )
         .all(params.userId, params.userId) as Array<{ media_data_url: string }>;
-      db.prepare(`
+      await db.prepare(`
         DELETE FROM media_gallery
         WHERE user_id = ? AND kind = 'video' AND id NOT IN (
           SELECT id FROM media_gallery WHERE user_id = ? AND kind = 'video' ORDER BY created_at DESC LIMIT 20
@@ -409,7 +409,7 @@ export async function executeUnifiedChatMediaGeneration(params: {
         durationMs: latencyMs,
       });
 
-      const userRowAfter = db
+      const userRowAfter = await db
         .prepare('SELECT credits_balance FROM users WHERE id = ?')
         .get(params.userId) as { credits_balance: number } | undefined;
 

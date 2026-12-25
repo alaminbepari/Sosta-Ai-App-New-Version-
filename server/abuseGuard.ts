@@ -76,12 +76,12 @@ export interface FreeCreditEligibilityResult {
   reason?: string;
 }
 
-export function checkFreeCreditEligibility(params: {
+export async function checkFreeCreditEligibility(params: {
   email: string;
   deviceId: string;
   ip: string;
   isOwnerAdmin?: boolean;
-}): FreeCreditEligibilityResult {
+}): Promise<FreeCreditEligibilityResult> {
   const canonicalEmail = canonicalizeEmailForAbuse(params.email);
 
   if (params.isOwnerAdmin) {
@@ -96,7 +96,7 @@ export function checkFreeCreditEligibility(params: {
     };
   }
 
-  const existingCanonical = db
+  const existingCanonical = await db
     .prepare(
       `SELECT id FROM users
        WHERE canonical_email = ? AND free_credits_granted = 1
@@ -114,7 +114,7 @@ export function checkFreeCreditEligibility(params: {
 
   const cleanDeviceId = (params.deviceId || '').trim();
   if (cleanDeviceId.length >= 8) {
-    const existingDevice = db
+    const existingDevice = await db
       .prepare(
         `SELECT id FROM users
          WHERE device_id = ? AND free_credits_granted = 1
@@ -135,7 +135,7 @@ export function checkFreeCreditEligibility(params: {
   const isLocalIp =
     !cleanIp || cleanIp === '127.0.0.1' || cleanIp === '::1' || cleanIp === '::ffff:127.0.0.1';
   if (!isLocalIp) {
-    const ipRow = db
+    const ipRow = await db
       .prepare(
         `SELECT COUNT(*) as c FROM users
          WHERE signup_ip = ? AND free_credits_granted = 1`
@@ -161,18 +161,18 @@ export const REFERRAL_REWARD_REFERRED = 15_000;
  * Awards referral top-up credits only when the new signup is eligible for free credits
  * and does not share a device_id or IP with the referrer (blocks self-referral farming).
  */
-export function applyReferralRewardOnSignup(params: {
+export async function applyReferralRewardOnSignup(params: {
   newUserId: string;
   referralCode?: string;
   deviceId: string;
   ip: string;
   eligibleForFreeCredits: boolean;
-}): void {
+}): Promise<void> {
   if (!params.eligibleForFreeCredits) return;
   const code = (params.referralCode || '').trim().toUpperCase();
   if (!code) return;
 
-  const referrer = db
+  const referrer = await db
     .prepare(
       `SELECT id, device_id, signup_ip, topup_credits
        FROM users
@@ -197,17 +197,17 @@ export function applyReferralRewardOnSignup(params: {
   }
 
   const nowIso = new Date().toISOString();
-  const tx = db.transaction(() => {
-    db.prepare('UPDATE users SET referred_by_user_id = ?, topup_credits = topup_credits + ? WHERE id = ?').run(
+  await db.transaction(async () => {
+    await db.prepare('UPDATE users SET referred_by_user_id = ?, topup_credits = topup_credits + ? WHERE id = ?').run(
       referrer.id,
       REFERRAL_REWARD_REFERRED,
       params.newUserId
     );
-    db.prepare('UPDATE users SET topup_credits = topup_credits + ? WHERE id = ?').run(
+    await db.prepare('UPDATE users SET topup_credits = topup_credits + ? WHERE id = ?').run(
       REFERRAL_REWARD_REFERRER,
       referrer.id
     );
-    db.prepare(
+    await db.prepare(
       `INSERT OR IGNORE INTO referral_rewards (
         id, referrer_user_id, referred_user_id, referrer_credits, referred_credits, status, created_at
       ) VALUES (?, ?, ?, ?, ?, 'awarded', ?)`
@@ -220,5 +220,5 @@ export function applyReferralRewardOnSignup(params: {
       nowIso
     );
   });
-  tx();
+
 }

@@ -20,8 +20,8 @@ import {
 } from '../shared/motionVideo';
 import { buildMotionPlayerSrcDoc } from '../src/lib/motionVideoRuntime';
 
-describe('AI Motion Video Service & Runtime', () => {
-  it('extracts JSON storyboards from fenced Claude outputs and balances durations exactly', () => {
+describe('AI Motion Video Service & Runtime', async () => {
+  it('extracts JSON storyboards from fenced Claude outputs and balances durations exactly', async () => {
     const raw = `Here is your storyboard:
 \`\`\`json
 {
@@ -90,7 +90,7 @@ describe('AI Motion Video Service & Runtime', () => {
     assert.equal(totalSec, 15);
   });
 
-  it('normalizes GPT voiceover script JSON and balances scene durations to target', () => {
+  it('normalizes GPT voiceover script JSON and balances scene durations to target', async () => {
     const script = normalizeVoiceoverScriptPayload({
       raw: {
         videoTitle: 'Smart Studio Promo',
@@ -126,7 +126,7 @@ describe('AI Motion Video Service & Runtime', () => {
     assert.equal(total, 30);
   });
 
-  it('wraps raw 24kHz PCM into RIFF/WAVE and measures exact WAV duration accurately', () => {
+  it('wraps raw 24kHz PCM into RIFF/WAVE and measures exact WAV duration accurately', async () => {
     const rawPcm = Buffer.alloc(120000, 0);
     const wrapped = ensureWavBufferAndDuration(rawPcm.toString('base64'));
     assert.equal(wrapped.durationSec, 2.5);
@@ -140,7 +140,7 @@ describe('AI Motion Video Service & Runtime', () => {
     assert.equal(Buffer.from(rechecked.wavBase64, 'base64').length, 120044);
   });
 
-  it('validates Reference Image data URLs strictly (allows PNG/JPEG/WebP, rejects SVG/HTML)', () => {
+  it('validates Reference Image data URLs strictly (allows PNG/JPEG/WebP, rejects SVG/HTML)', async () => {
     const validPng = `data:image/png;base64,${Buffer.from('fake-png-bytes-1234567890').toString('base64')}`;
     const invalidSvg = `data:image/svg+xml;base64,${Buffer.from('<svg onload=alert(1)/>').toString('base64')}`;
     assert.equal(isValidMotionReferenceImageDataUrl(validPng), true);
@@ -148,7 +148,7 @@ describe('AI Motion Video Service & Runtime', () => {
     assert.equal(isValidMotionReferenceImageDataUrl('javascript:alert(1)'), false);
   });
 
-  it('extracts safe renderFrame code and rejects unsafe network or DOM access patterns', () => {
+  it('extracts safe renderFrame code and rejects unsafe network or DOM access patterns', async () => {
     const safeCode = extractMotionRenderCode(
       '```javascript\nfunction renderFrame(ctx, state) { ctx.fillRect(0, 0, state.width, state.height); }\n```'
     );
@@ -160,7 +160,7 @@ describe('AI Motion Video Service & Runtime', () => {
     assert.equal(unsafeCode, '');
   });
 
-  it('builds CSP-locked player HTML escaping script breakouts and filtering invalid reference images', () => {
+  it('builds CSP-locked player HTML escaping script breakouts and filtering invalid reference images', async () => {
     const storyboard = normalizeStoryboardPayload({
       raw: null,
       topic: '</script><script>alert(1)</script> Launch',
@@ -184,7 +184,7 @@ describe('AI Motion Video Service & Runtime', () => {
     assert.ok(!htmlWithMultiImg.includes('image/svg+xml'));
   });
 
-  it('normalizes 3-AI Admin Motion Video config with 120s defaults and blocks Free & Starter by default', () => {
+  it('normalizes 3-AI Admin Motion Video config with 120s defaults and blocks Free & Starter by default', async () => {
     const fallback = normalizeMotionVideoConfig('not-json');
     assert.equal(fallback.enabled, true);
     assert.equal(fallback.scriptModelId, 'auto');
@@ -231,7 +231,7 @@ describe('AI Motion Video Service & Runtime', () => {
     assert.deepEqual(custom.enabledModelIds, ['mdl-or-gpt6-luna', 'mdl-or-claude-haiku']);
   });
 
-  it('supports video footage overlay player runtime and validates footage frames strictly', () => {
+  it('supports video footage overlay player runtime and validates footage frames strictly', async () => {
     const validJpg = `data:image/jpeg;base64,${Buffer.from('fake-jpg-frame-1234567890').toString('base64')}`;
     const validFrames = filterValidMotionFootageFrames([
       validJpg,
@@ -276,10 +276,10 @@ describe('AI Motion Video Service & Runtime', () => {
       GEMINI_API_KEY: process.env.GEMINI_API_KEY,
     };
 
-    const prevMotionCfg = getMotionVideoConfig();
+    const prevMotionCfg = await getMotionVideoConfig();
 
     try {
-      saveMotionVideoConfig({
+      await saveMotionVideoConfig({
         ...prevMotionCfg,
         scriptModelId: 'auto',
         storyboardModelId: 'auto',
@@ -291,9 +291,9 @@ describe('AI Motion Video Service & Runtime', () => {
       delete process.env.GEMINI_API_KEY;
       process.env.FREEMODEL_API_KEY = 'fm_test_motion_video_key_12345';
 
-      assert.throws(() => resolveMotionModelForStage('script'), /OPENROUTER_API_KEY/i);
+      await assert.rejects(async () => await resolveMotionModelForStage('script'), /OPENROUTER_API_KEY/i);
     } finally {
-      saveMotionVideoConfig(prevMotionCfg);
+      await saveMotionVideoConfig(prevMotionCfg);
       for (const [k, v] of Object.entries(savedEnv)) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
@@ -365,7 +365,7 @@ describe('AI Motion Video Service & Runtime', () => {
       process.env.ANTHROPIC_API_KEY = 'sk-ant-test-12345';
       process.env.GEMINI_API_KEY = 'AIza-gemini-test-12345';
 
-      const candidates = resolveMotionModelCandidatesForStage('storyboard');
+      const candidates = await resolveMotionModelCandidatesForStage('storyboard');
       const providers = Array.from(new Set(candidates.map((c) => c.envKeyName)));
       assert.ok(providers.includes('OPENROUTER_API_KEY'));
       assert.ok(
@@ -432,7 +432,7 @@ describe('AI Motion Video Service & Runtime', () => {
     }
   });
 
-  it('normalizes 2D & 2.5D Remotion storyboard metadata, charts, camera motion, and transitions cleanly', () => {
+  it('normalizes 2D & 2.5D Remotion storyboard metadata, charts, camera motion, and transitions cleanly', async () => {
     const storyboard25d = normalizeStoryboardPayload({
       raw: {
         videoTitle: 'Magic Motion Launch',
@@ -554,8 +554,8 @@ describe('AI Motion Video Service & Runtime', () => {
       delete process.env[k];
     });
     const prevFetch = globalThis.fetch;
-    const prevMotionCfg = getMotionVideoConfig();
-    saveMotionVideoConfig({ ...prevMotionCfg, voiceProvider: 'auto', voiceoverEnabled: true });
+    const prevMotionCfg = await getMotionVideoConfig();
+    await saveMotionVideoConfig({ ...prevMotionCfg, voiceProvider: 'auto', voiceoverEnabled: true });
 
     try {
       clearRejectedTtsKeyCache();
@@ -606,7 +606,7 @@ describe('AI Motion Video Service & Runtime', () => {
     } finally {
       clearRejectedTtsKeyCache();
       globalThis.fetch = prevFetch;
-      saveMotionVideoConfig(prevMotionCfg);
+      await saveMotionVideoConfig(prevMotionCfg);
       for (const [k, v] of Object.entries(saved)) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
@@ -643,7 +643,7 @@ describe('AI Motion Video Service & Runtime', () => {
         openai: false,
       });
 
-      const claudeCandidates = resolveClaudeMotionCandidates('auto');
+      const claudeCandidates = await resolveClaudeMotionCandidates('auto');
       assert.equal(
         claudeCandidates.some((c) => c.providerSlug === 'freemodel'),
         false
@@ -672,8 +672,8 @@ describe('AI Motion Video Service & Runtime', () => {
     const prevKey = process.env.CARTESIA_API_KEY;
     const prevVoiceId = process.env.CARTESIA_VOICE_ID;
     const prevFetch = globalThis.fetch;
-    const prevMotionCfg = getMotionVideoConfig();
-    saveMotionVideoConfig({
+    const prevMotionCfg = await getMotionVideoConfig();
+    await saveMotionVideoConfig({
       ...prevMotionCfg,
       voiceProvider: 'cartesia',
       voiceoverEnabled: true,
@@ -751,7 +751,7 @@ describe('AI Motion Video Service & Runtime', () => {
     } finally {
       clearRejectedTtsKeyCache();
       globalThis.fetch = prevFetch;
-      saveMotionVideoConfig(prevMotionCfg);
+      await saveMotionVideoConfig(prevMotionCfg);
       if (prevKey === undefined) delete process.env.CARTESIA_API_KEY;
       else process.env.CARTESIA_API_KEY = prevKey;
       if (prevVoiceId === undefined) delete process.env.CARTESIA_VOICE_ID;
@@ -769,14 +769,14 @@ describe('AI Motion Video Service & Runtime', () => {
     const prevKey = process.env.CARTESIA_API_KEY;
     const prevVoiceId = process.env.CARTESIA_VOICE_ID;
     const prevFetch = globalThis.fetch;
-    const prevMotionCfg = getMotionVideoConfig();
+    const prevMotionCfg = await getMotionVideoConfig();
     const customVoiceId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 
     try {
       clearRejectedTtsKeyCache();
       process.env.CARTESIA_API_KEY = 'sk_car_list_test_123456';
       process.env.CARTESIA_VOICE_ID = '99999999-9999-9999-9999-999999999999';
-      saveMotionVideoConfig({
+      await saveMotionVideoConfig({
         ...prevMotionCfg,
         voiceProvider: 'cartesia',
         cartesiaVoiceId: customVoiceId,
@@ -835,7 +835,7 @@ describe('AI Motion Video Service & Runtime', () => {
     } finally {
       clearRejectedTtsKeyCache();
       globalThis.fetch = prevFetch;
-      saveMotionVideoConfig(prevMotionCfg);
+      await saveMotionVideoConfig(prevMotionCfg);
       if (prevKey === undefined) delete process.env.CARTESIA_API_KEY;
       else process.env.CARTESIA_API_KEY = prevKey;
       if (prevVoiceId === undefined) delete process.env.CARTESIA_VOICE_ID;

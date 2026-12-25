@@ -70,7 +70,7 @@ function markFailureForFastFailover(
   }
 }
 
-function queryActiveModelsByPattern(pattern: RegExp, preferredModelId?: string): ResolvedMotionClaudeModel[] {
+async function queryActiveModelsByPattern(pattern: RegExp, preferredModelId?: string): Promise<ResolvedMotionClaudeModel[]> {
   const candidates: ResolvedMotionClaudeModel[] = [];
   const seen = new Set<string>();
 
@@ -98,7 +98,7 @@ function queryActiveModelsByPattern(pattern: RegExp, preferredModelId?: string):
   };
 
   try {
-    const rows = db
+    const rows = await db
       .prepare(
         `SELECT m.id, m.display_name, m.model_key, m.max_output_tokens,
                 p.slug AS provider_slug, p.base_url, p.env_key_name
@@ -147,8 +147,8 @@ function queryActiveModelsByPattern(pattern: RegExp, preferredModelId?: string):
   return candidates;
 }
 
-export function resolveGptMotionCandidates(preferredModelId?: string): ResolvedMotionClaudeModel[] {
-  const adminCfg = getMotionVideoConfig();
+export async function resolveGptMotionCandidates(preferredModelId?: string): Promise<ResolvedMotionClaudeModel[]> {
+  const adminCfg = await getMotionVideoConfig();
   const effectivePreferred =
     preferredModelId && preferredModelId !== 'auto'
       ? preferredModelId
@@ -156,11 +156,11 @@ export function resolveGptMotionCandidates(preferredModelId?: string): ResolvedM
       ? adminCfg.scriptModelId
       : undefined;
 
-  const gpt = queryActiveModelsByPattern(/\b(gpt|openai|o1|o3|o4)\b/i, effectivePreferred);
+  const gpt = await queryActiveModelsByPattern(/\b(gpt|openai|o1|o3|o4)\b/i, effectivePreferred);
 
 
   try {
-    for (const fb of resolveMotionModelCandidatesForStage('script')) {
+    for (const fb of await resolveMotionModelCandidatesForStage('script')) {
       if (!isSkipped(skippedProviderUntil, fb.providerSlug) && !gpt.some((c) => c.id === fb.id)) {
         gpt.push(fb);
       }
@@ -171,8 +171,8 @@ export function resolveGptMotionCandidates(preferredModelId?: string): ResolvedM
   return gpt.slice(0, 4);
 }
 
-export function resolveClaudeMotionCandidates(preferredModelId?: string): ResolvedMotionClaudeModel[] {
-  const adminCfg = getMotionVideoConfig();
+export async function resolveClaudeMotionCandidates(preferredModelId?: string): Promise<ResolvedMotionClaudeModel[]> {
+  const adminCfg = await getMotionVideoConfig();
   const effectivePreferred =
     preferredModelId && preferredModelId !== 'auto'
       ? preferredModelId
@@ -182,11 +182,11 @@ export function resolveClaudeMotionCandidates(preferredModelId?: string): Resolv
       ? adminCfg.storyboardModelId
       : undefined;
 
-  const claude = queryActiveModelsByPattern(/\b(claude|anthropic)\b/i, effectivePreferred);
+  const claude = await queryActiveModelsByPattern(/\b(claude|anthropic)\b/i, effectivePreferred);
 
 
   try {
-    for (const fb of resolveMotionModelCandidatesForStage('renderCode')) {
+    for (const fb of await resolveMotionModelCandidatesForStage('renderCode')) {
       if (!isSkipped(skippedProviderUntil, fb.providerSlug) && !claude.some((c) => c.id === fb.id)) {
         claude.push(fb);
       }
@@ -454,7 +454,7 @@ export async function directScriptAndPlanWithGPT(params: {
   const refContext = await fetchReferenceVideoContext(params.referenceUrl).catch(() => '');
   const brainContext = getStudioBrainContext();
   const isExplicitModel = Boolean(params.modelId && params.modelId !== 'auto');
-  const candidates = resolveGptMotionCandidates(params.modelId).slice(0, isExplicitModel ? 1 : 3);
+  const candidates = (await resolveGptMotionCandidates(params.modelId)).slice(0, isExplicitModel ? 1 : 3);
 
   for (const model of candidates) {
     if (params.signal?.aborted) {
@@ -1309,7 +1309,7 @@ export async function generateClaudeMotionArtifact(params: {
   });
 
   const isExplicitModel = Boolean(params.modelId && params.modelId !== 'auto');
-  const candidates = resolveClaudeMotionCandidates(params.modelId).slice(0, isExplicitModel ? 1 : 2);
+  const candidates = (await resolveClaudeMotionCandidates(params.modelId)).slice(0, isExplicitModel ? 1 : 2);
 
   for (const model of candidates) {
     if (params.signal?.aborted) {
@@ -1603,7 +1603,7 @@ export async function editClaudeMotionArtifact(params: {
   usedFallback: boolean;
 }> {
   recordBrainLearning({ userPreferenceNote: params.editInstruction });
-  const candidates = resolveClaudeMotionCandidates(params.modelId);
+  const candidates = await resolveClaudeMotionCandidates(params.modelId);
   const { currentArtifact } = params;
   const nextScript =
     typeof params.updatedScript === 'string' && params.updatedScript.trim()
@@ -1906,7 +1906,7 @@ export async function planRawFootageFaceTalkWithDuoAI(params: {
   let refinedCaptions = fallback.captions;
   let storySucceeded = false;
 
-  const gptCandidates = resolveGptMotionCandidates(params.storyModelId);
+  const gptCandidates = await resolveGptMotionCandidates(params.storyModelId);
   for (const model of gptCandidates) {
     if (params.signal?.aborted) {
       throw new Error('Head talk generation was canceled.');
@@ -2018,7 +2018,7 @@ Captions MUST span seamlessly from 0 to ${totalSec.toFixed(1)}s with no gaps.`,
   let refinedCallouts = fallback.callouts;
   let animationSucceeded = false;
 
-  const claudeCandidates = resolveClaudeMotionCandidates(params.animationModelId);
+  const claudeCandidates = await resolveClaudeMotionCandidates(params.animationModelId);
   for (const model of claudeCandidates) {
     if (params.signal?.aborted) {
       throw new Error('Head talk generation was canceled.');

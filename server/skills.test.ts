@@ -8,12 +8,12 @@ import {
   loadOwnedActiveSkillsByIds,
 } from './db';
 
-initDatabase();
+await initDatabase();
 
-function createTempUser(label: string): string {
+async function createTempUser(label: string): Promise<string> {
   const id = `usr-skilltest-${label}-${crypto.randomUUID().slice(0, 8)}`;
   const now = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     `INSERT INTO users (
       id, email, name, password_hash, role, status, credits_balance, plan_id,
       billing_cycle, cycle_renews_at, default_model_id, created_at, updated_at
@@ -22,16 +22,16 @@ function createTempUser(label: string): string {
   return id;
 }
 
-test('loadOwnedActiveSkillsByIds strictly enforces per-user ownership and enabled flag', () => {
-  const ownerId = createTempUser('owner');
-  const otherId = createTempUser('other');
+test('loadOwnedActiveSkillsByIds strictly enforces per-user ownership and enabled flag', async () => {
+  const ownerId = await createTempUser('owner');
+  const otherId = await createTempUser('other');
   const now = new Date().toISOString();
   const ownedActiveId = `skl-${crypto.randomUUID().slice(0, 8)}`;
   const ownedDisabledId = `skl-${crypto.randomUUID().slice(0, 8)}`;
   const foreignSkillId = `skl-${crypto.randomUUID().slice(0, 8)}`;
 
   try {
-    const insert = db.prepare(
+    const insert = await db.prepare(
       `INSERT INTO user_skills (
         id, user_id, name, description, instructions, source_type, is_enabled, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -70,7 +70,7 @@ test('loadOwnedActiveSkillsByIds strictly enforces per-user ownership and enable
       now
     );
 
-    const loaded = loadOwnedActiveSkillsByIds(ownerId, [
+    const loaded = await loadOwnedActiveSkillsByIds(ownerId, [
       ownedActiveId,
       ownedDisabledId,
       foreignSkillId,

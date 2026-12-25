@@ -23,17 +23,18 @@ import {
   startLocalPreviewRuntimeServer,
 } from './server/previewRuntime';
 
-initDatabase();
-resumeInterruptedMotionJobs();
-
 async function startServer() {
-  await hydrateAppStateFromFirestore().catch((err) => {
-    console.warn(
-      '[CloudPersistence] Startup hydration skipped:',
-      err instanceof Error ? err.message : err
-    );
-  });
-  const envSync = syncConfiguredEnvProviders(db);
+  await initDatabase();
+  resumeInterruptedMotionJobs();
+  if (process.env.ENABLE_FIRESTORE_SYNC === 'true') {
+    await hydrateAppStateFromFirestore().catch((err) => {
+      console.warn(
+        '[CloudPersistence] Startup hydration skipped:',
+        err instanceof Error ? err.message : err
+      );
+    });
+  }
+  const envSync = await syncConfiguredEnvProviders(db);
   if (envSync.syncedSlugs.length > 0) {
     console.log(
       `[ProviderSync] Auto-synced configured providers from .env: [${envSync.syncedSlugs.join(', ')}] (+${envSync.addedModelsCount} starter models).`

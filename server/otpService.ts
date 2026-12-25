@@ -184,7 +184,7 @@ export async function createAndSendOtpChallenge(params: {
 }): Promise<{ challengeId: string; expiresInSeconds: number }> {
   const windowCutoff = new Date(Date.now() - OTP_RATE_WINDOW_MS).toISOString();
   const recentCount = (
-    db
+    await db
       .prepare(
         `SELECT COUNT(*) as c FROM otp_challenges
          WHERE channel = ? AND target = ? AND created_at > ?`
@@ -208,12 +208,12 @@ export async function createAndSendOtpChallenge(params: {
   const expiresAt = new Date(Date.now() + OTP_TTL_MS).toISOString();
 
   // Invalidate older unconsumed challenges for the same target
-  db.prepare(
+  await db.prepare(
     `UPDATE otp_challenges SET consumed_at = ?
      WHERE channel = ? AND target = ? AND consumed_at IS NULL`
   ).run(nowIso, params.channel, params.target);
 
-  db.prepare(
+  await db.prepare(
     `INSERT INTO otp_challenges (
       id, channel, target, code_hash, attempts, max_attempts, expires_at, consumed_at, created_at
     ) VALUES (?, ?, ?, ?, 0, ?, ?, NULL, ?)`
@@ -230,13 +230,13 @@ export async function createAndSendOtpChallenge(params: {
   return { challengeId, expiresInSeconds: Math.floor(OTP_TTL_MS / 1000) };
 }
 
-export function verifyOtpChallenge(params: {
+export async function verifyOtpChallenge(params: {
   challengeId: string;
   channel: OtpChannel;
   target: string;
   code: string;
-}): { ok: true } | { ok: false; error: string; status: number } {
-  const row = db
+}): Promise<{ ok: true } | { ok: false; error: string; status: number }> {
+  const row = await db
     .prepare(
       `SELECT id, channel, target, code_hash, attempts, max_attempts, expires_at, consumed_at
        FROM otp_challenges
@@ -270,11 +270,11 @@ export function verifyOtpChallenge(params: {
 
   const normalizedCode = params.code.replace(/\s+/g, '');
   if (!/^\d{6}$/.test(normalizedCode) || !verifyOtpHash(normalizedCode, row.code_hash)) {
-    db.prepare('UPDATE otp_challenges SET attempts = attempts + 1 WHERE id = ?').run(row.id);
+    await db.prepare('UPDATE otp_challenges SET attempts = attempts + 1 WHERE id = ?').run(row.id);
     return { ok: false, error: 'Incorrect 6-digit verification code. Please try again.', status: 401 };
   }
 
-  db.prepare('UPDATE otp_challenges SET consumed_at = ? WHERE id = ?').run(
+  await db.prepare('UPDATE otp_challenges SET consumed_at = ? WHERE id = ?').run(
     new Date().toISOString(),
     row.id
   );
