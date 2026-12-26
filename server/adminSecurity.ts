@@ -254,27 +254,33 @@ export async function recordAdminLoginFailure(ip: string, identifier?: string): 
 
 export async function clearAdminLoginFailures(ip: string, identifier?: string): Promise<void> {
   const specs = makeLockKeySpecs(ip, identifier);
-  const stmt = await db.prepare('DELETE FROM admin_login_attempts WHERE attempt_key = ?');
-  for (const { key } of specs) stmt.run(key);
+  const stmt = db.prepare('DELETE FROM admin_login_attempts WHERE attempt_key = ?');
+  for (const { key } of specs) await stmt.run(key);
 }
 
-export function logAdminSecurityEvent(params: {
+export async function logAdminSecurityEvent(params: {
   eventType: string;
   email?: string;
   ip?: string;
   success: boolean;
   details?: string;
-}): void {
-  db.prepare(`
-    INSERT INTO admin_security_events (id, event_type, email_masked, ip_address, success, details, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    'asec-' + crypto.randomUUID(),
-    params.eventType,
-    params.email ? maskEmailForLog(params.email) : '—',
-    (params.ip || 'unknown').slice(0, 80),
-    params.success ? 1 : 0,
-    (params.details || '').slice(0, 240),
-    new Date().toISOString()
-  );
+}): Promise<void> {
+  try {
+    await db
+      .prepare(`
+        INSERT INTO admin_security_events (id, event_type, email_masked, ip_address, success, details, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        'asec-' + crypto.randomUUID(),
+        params.eventType,
+        params.email ? maskEmailForLog(params.email) : '—',
+        (params.ip || 'unknown').slice(0, 80),
+        params.success ? 1 : 0,
+        (params.details || '').slice(0, 240),
+        new Date().toISOString()
+      );
+  } catch (err) {
+    console.error('[adminSecurity] logAdminSecurityEvent failed:', err);
+  }
 }

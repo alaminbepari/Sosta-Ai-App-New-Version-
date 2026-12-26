@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { signInWithPopup } from 'firebase/auth';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowLeft, Eye, EyeOff, Loader2, Moon, Phone, Sun, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Eye, EyeOff, Loader2, Moon, Phone, Sun, X } from 'lucide-react';
 import type { UserProfile } from '../../shared/types';
 import { api, beginGoogleSignInFlow, endGoogleSignInFlow, setAuthToken } from '../lib/api';
 import { auth, googleAuthProvider } from '../lib/firebase';
@@ -24,6 +24,7 @@ interface AuthViewProps {
   initialMode?: 'login' | 'register';
   reasonMessage?: string | null;
   onOpenLegal?: (doc: LegalDocType) => void;
+  onOpenAdminPortal?: (portalPath: string) => void;
   onClose?: () => void;
 }
 
@@ -85,6 +86,7 @@ export function AuthView({
   initialMode = 'login',
   reasonMessage = null,
   onOpenLegal,
+  onOpenAdminPortal,
   onClose,
 }: AuthViewProps) {
   const [step, setStep] = useState<AuthStep>('landing');
@@ -107,6 +109,7 @@ export function AuthView({
 
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [portalPathRedirect, setPortalPathRedirect] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [showEmailFormMobile, setShowEmailFormMobile] = useState(false);
 
@@ -116,6 +119,7 @@ export function AuthView({
     setStep('landing');
     setError(null);
     setNotice(null);
+    setPortalPathRedirect(null);
     setShowPassword(false);
     setShowEmailFormMobile(false);
   }, [initialMode]);
@@ -153,6 +157,7 @@ export function AuthView({
   const handleGoogleClick = async () => {
     setError(null);
     setNotice(null);
+    setPortalPathRedirect(null);
     setLoading(true);
     beginGoogleSignInFlow();
     try {
@@ -168,6 +173,10 @@ export function AuthView({
         onAuthenticated(res.user);
       }
     } catch (err) {
+      const payload = (err as Error & { payload?: { requiresPortal?: boolean; portalPath?: string } }).payload;
+      if (payload?.requiresPortal) {
+        setPortalPathRedirect(payload.portalPath || '/zelora-admin');
+      }
       const code = (err as { code?: string })?.code;
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setNotice('Google sign-in popup was closed. Click again whenever you are ready.');
@@ -290,6 +299,7 @@ export function AuthView({
     e.preventDefault();
     setError(null);
     setNotice(null);
+    setPortalPathRedirect(null);
     setLoading(true);
     const channel: 'email' | 'phone' = step === 'email-otp' ? 'email' : 'phone';
     const target = channel === 'email' ? email : phone;
@@ -304,6 +314,10 @@ export function AuthView({
       setAuthToken(res.token);
       onAuthenticated(res.user);
     } catch (err) {
+      const payload = (err as Error & { payload?: { requiresPortal?: boolean; portalPath?: string } }).payload;
+      if (payload?.requiresPortal) {
+        setPortalPathRedirect(payload.portalPath || '/zelora-admin');
+      }
       setError(err instanceof Error ? err.message : 'Invalid verification code.');
     } finally {
       setLoading(false);
@@ -332,6 +346,7 @@ export function AuthView({
     e.preventDefault();
     setError(null);
     setNotice(null);
+    setPortalPathRedirect(null);
     setLoading(true);
     try {
       let res: { token: string; user: UserProfile };
@@ -355,6 +370,10 @@ export function AuthView({
       setAuthToken(res.token);
       onAuthenticated(res.user);
     } catch (err) {
+      const payload = (err as Error & { payload?: { requiresPortal?: boolean; portalPath?: string } }).payload;
+      if (payload?.requiresPortal) {
+        setPortalPathRedirect(payload.portalPath || '/zelora-admin');
+      }
       setError(err instanceof Error ? err.message : 'Authentication failed.');
     } finally {
       setLoading(false);
@@ -422,6 +441,7 @@ export function AuthView({
     setStep('landing');
     setError(null);
     setNotice(null);
+    setPortalPathRedirect(null);
     setPassword('');
     setResetNewPassword('');
     setOtpCode('');
@@ -515,9 +535,19 @@ export function AuthView({
           {error && (
             <div
               role="alert"
-              className="mb-4 rounded-2xl border border-red-300 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-4 py-2.5 text-xs text-red-700 dark:text-red-300 text-center leading-relaxed"
+              className="mb-4 rounded-2xl border border-red-300 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-4 py-2.5 text-xs text-red-700 dark:text-red-300 text-center leading-relaxed space-y-2"
             >
-              {error}
+              <p>{error}</p>
+              {portalPathRedirect && onOpenAdminPortal && (
+                <button
+                  type="button"
+                  onClick={() => onOpenAdminPortal(portalPathRedirect)}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold text-white bg-[#0D0D0D] dark:bg-white dark:text-[#0D0D0D] hover:opacity-90 transition-opacity cursor-pointer"
+                >
+                  <span>Open Admin Portal</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           )}
 
@@ -663,9 +693,19 @@ export function AuthView({
           {error && (
             <div
               role="alert"
-              className="mb-4 rounded-2xl border border-red-300 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-4 py-2.5 text-xs text-red-700 dark:text-red-300 text-center"
+              className="mb-4 rounded-2xl border border-red-300 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-4 py-2.5 text-xs text-red-700 dark:text-red-300 text-center space-y-2"
             >
-              {error}
+              <p>{error}</p>
+              {portalPathRedirect && onOpenAdminPortal && (
+                <button
+                  type="button"
+                  onClick={() => onOpenAdminPortal(portalPathRedirect)}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold text-white bg-[#0D0D0D] dark:bg-white dark:text-[#0D0D0D] hover:opacity-90 transition-opacity cursor-pointer"
+                >
+                  <span>Open Admin Portal</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           )}
 
@@ -792,9 +832,19 @@ export function AuthView({
           {error && (
             <div
               role="alert"
-              className="mb-4 rounded-2xl border border-red-300 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-4 py-2.5 text-xs text-red-700 dark:text-red-300 text-center"
+              className="mb-4 rounded-2xl border border-red-300 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-4 py-2.5 text-xs text-red-700 dark:text-red-300 text-center space-y-2"
             >
-              {error}
+              <p>{error}</p>
+              {portalPathRedirect && onOpenAdminPortal && (
+                <button
+                  type="button"
+                  onClick={() => onOpenAdminPortal(portalPathRedirect)}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold text-white bg-[#0D0D0D] dark:bg-white dark:text-[#0D0D0D] hover:opacity-90 transition-opacity cursor-pointer"
+                >
+                  <span>Open Admin Portal</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           )}
 
@@ -952,9 +1002,19 @@ export function AuthView({
           {error && (
             <div
               role="alert"
-              className="mb-4 rounded-2xl border border-red-300 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-4 py-2.5 text-xs text-red-700 dark:text-red-300 text-center"
+              className="mb-4 rounded-2xl border border-red-300 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-4 py-2.5 text-xs text-red-700 dark:text-red-300 text-center space-y-2"
             >
-              {error}
+              <p>{error}</p>
+              {portalPathRedirect && onOpenAdminPortal && (
+                <button
+                  type="button"
+                  onClick={() => onOpenAdminPortal(portalPathRedirect)}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold text-white bg-[#0D0D0D] dark:bg-white dark:text-[#0D0D0D] hover:opacity-90 transition-opacity cursor-pointer"
+                >
+                  <span>Open Admin Portal</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           )}
 

@@ -364,6 +364,7 @@ export const api = {
       ownerAdminExists?: boolean;
       requiresEnvPasscode: boolean;
       requiresAccessPin?: boolean;
+      adminGoogleOnly?: boolean;
     }>('/api/auth/bootstrap-status'),
 
   claimAdmin: (payload: {

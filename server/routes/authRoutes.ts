@@ -217,7 +217,7 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
     }
     if (isAdminAccessPinRequired() && !verifyAdminAccessPin(parsed.data.accessPin)) {
       await recordAdminLoginFailure(clientIp);
-      logAdminSecurityEvent({
+      await logAdminSecurityEvent({
         eventType: 'admin_google_pin_failed',
         ip: clientIp,
         success: false,
@@ -300,7 +300,7 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
       }
       if (!verifyTotpCode(existingUser.totp_secret, parsed.data.totpCode)) {
         const fail = await recordAdminLoginFailure(clientIp, normalizedEmail);
-        logAdminSecurityEvent({
+        await logAdminSecurityEvent({
           eventType: 'admin_2fa_failed',
           email: normalizedEmail,
           ip: clientIp,
@@ -337,14 +337,19 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
       accessPinRequired: isAdminAccessPinRequired(),
     });
     if (!policy.allowed) {
-      logAdminSecurityEvent({
+      await logAdminSecurityEvent({
         eventType: 'admin_standard_login_blocked',
         email: normalizedEmail,
         ip: clientIp,
         success: false,
         details: 'Admin Google sign-in outside Admin Portal blocked due to active 2FA/PIN',
       });
-      res.status(policy.status ?? 403).json({ error: policy.error });
+      res.status(policy.status ?? 403).json({
+        error: policy.error,
+        ...(policy.requiresPortal
+          ? { requiresPortal: true, portalPath: await getActiveAdminPortalPath() }
+          : {}),
+      });
       return;
     }
   }
@@ -363,8 +368,8 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
       effectiveRole = 'admin';
     }
     if (isAdminPortalRequest) {
-      clearAdminLoginFailures(clientIp, normalizedEmail);
-      logAdminSecurityEvent({
+      await clearAdminLoginFailures(clientIp, normalizedEmail);
+      await logAdminSecurityEvent({
         eventType: 'admin_google_login',
         email: normalizedEmail,
         ip: clientIp,
@@ -475,6 +480,17 @@ authRouter.post('/firebase', authRateLimit, async (req, res) => {
   });
 
   await removeDeletedUserEmail(normalizedEmail);
+
+  if (isAdminPortalRequest && isOwnerAdmin) {
+    await clearAdminLoginFailures(clientIp, normalizedEmail);
+    await logAdminSecurityEvent({
+      eventType: 'admin_google_login',
+      email: normalizedEmail,
+      ip: clientIp,
+      success: true,
+      details: 'Owner Google admin account initialized and signed in (4h session)',
+    });
+  }
 
   const session = await createSession(userId, {
     role: isOwnerAdmin ? 'admin' : 'user',
@@ -638,14 +654,19 @@ authRouter.post('/otp/verify', authRateLimit, async (req, res) => {
         accessPinRequired: isAdminAccessPinRequired(),
       });
       if (!policy.allowed) {
-        logAdminSecurityEvent({
+        await logAdminSecurityEvent({
           eventType: 'admin_otp_login_blocked',
           email: existing.email,
           ip: clientIp,
           success: false,
           details: policy.error || 'Admin OTP sign-in blocked by security policy',
         });
-        res.status(policy.status ?? 403).json({ error: policy.error });
+        res.status(policy.status ?? 403).json({
+          error: policy.error,
+          ...(policy.requiresPortal
+            ? { requiresPortal: true, portalPath: await getActiveAdminPortalPath() }
+            : {}),
+        });
         return;
       }
     }
@@ -913,7 +934,7 @@ authRouter.post('/claim-admin', adminAuthRateLimit, async (req, res) => {
 
   if ('error' in result) {
     await recordAdminLoginFailure(clientIp, normalizedEmail);
-    logAdminSecurityEvent({
+    await logAdminSecurityEvent({
       eventType: 'admin_claim_failed',
       email: normalizedEmail,
       ip: clientIp,
@@ -924,8 +945,8 @@ authRouter.post('/claim-admin', adminAuthRateLimit, async (req, res) => {
     return;
   }
 
-  clearAdminLoginFailures(clientIp, normalizedEmail);
-  logAdminSecurityEvent({
+  await clearAdminLoginFailures(clientIp, normalizedEmail);
+  await logAdminSecurityEvent({
     eventType: 'admin_claim_success',
     email: normalizedEmail,
     ip: clientIp,
@@ -1074,7 +1095,7 @@ authRouter.post('/login', authRateLimit, async (req, res) => {
   if (!row || !verifyPassword(parsed.data.password, row.password_hash)) {
     if (row?.role === 'admin') {
       await recordAdminLoginFailure(clientIp, normalizedEmail);
-      logAdminSecurityEvent({
+      await logAdminSecurityEvent({
         eventType: 'admin_login_failed',
         email: normalizedEmail,
         ip: clientIp,
@@ -1101,17 +1122,22 @@ authRouter.post('/login', authRateLimit, async (req, res) => {
       accessPinRequired: isAdminAccessPinRequired(),
     });
     if (!policy.allowed) {
-      logAdminSecurityEvent({
+      await logAdminSecurityEvent({
         eventType: 'admin_standard_login_blocked',
         email: normalizedEmail,
         ip: clientIp,
         success: false,
         details: policy.error || 'Admin password login blocked on standard route',
       });
-      res.status(policy.status ?? 403).json({ error: policy.error });
+      res.status(policy.status ?? 403).json({
+        error: policy.error,
+        ...(policy.requiresPortal
+          ? { requiresPortal: true, portalPath: await getActiveAdminPortalPath() }
+          : {}),
+      });
       return;
     }
-    clearAdminLoginFailures(clientIp, normalizedEmail);
+    await clearAdminLoginFailures(clientIp, normalizedEmail);
   }
 
   const session = await createSession(row.id, { role: row.role });
@@ -1221,7 +1247,7 @@ authRouter.post('/admin-login', adminAuthRateLimit, async (req, res) => {
     }
     if (!verifyTotpCode(row.totp_secret, parsed.data.totpCode)) {
       const fail = await recordAdminLoginFailure(clientIp, normalizedEmail);
-      logAdminSecurityEvent({
+      await logAdminSecurityEvent({
         eventType: 'admin_2fa_failed',
         email: normalizedEmail,
         ip: clientIp,
@@ -1237,8 +1263,8 @@ authRouter.post('/admin-login', adminAuthRateLimit, async (req, res) => {
     }
   }
 
-  clearAdminLoginFailures(clientIp, normalizedEmail);
-  logAdminSecurityEvent({
+  await clearAdminLoginFailures(clientIp, normalizedEmail);
+  await logAdminSecurityEvent({
     eventType: 'admin_password_login',
     email: normalizedEmail,
     ip: clientIp,
@@ -1402,17 +1428,22 @@ authRouter.post('/phone-login', authRateLimit, async (req, res) => {
       accessPinRequired: isAdminAccessPinRequired(),
     });
     if (!policy.allowed) {
-      logAdminSecurityEvent({
+      await logAdminSecurityEvent({
         eventType: 'admin_phone_login_blocked',
         email: row.email,
         ip: clientIp,
         success: false,
         details: policy.error || 'Admin phone login blocked by security policy',
       });
-      res.status(policy.status ?? 403).json({ error: policy.error });
+      res.status(policy.status ?? 403).json({
+        error: policy.error,
+        ...(policy.requiresPortal
+          ? { requiresPortal: true, portalPath: await getActiveAdminPortalPath() }
+          : {}),
+      });
       return;
     }
-    clearAdminLoginFailures(clientIp, row.email);
+    await clearAdminLoginFailures(clientIp, row.email);
   }
 
   const session = await createSession(row.id, { role: row.role });
@@ -1567,7 +1598,7 @@ authRouter.post('/set-admin-password', requireAuth, async (req, res) => {
   );
   // Revoke all other active sessions for this administrator
   const revoked = await revokeUserSessions(req.authUser!.id, req.sessionTokenHash);
-  logAdminSecurityEvent({
+  await logAdminSecurityEvent({
     eventType: 'admin_password_updated',
     email: req.authUser!.email,
     ip: req.ip || req.socket.remoteAddress || 'unknown',
@@ -1746,6 +1777,7 @@ authRouter.post('/password-reset/confirm', authRateLimit, async (req, res) => {
     res.json({
       passwordResetOnly: true,
       requiresAdminPortal: true,
+      portalPath: await getActiveAdminPortalPath(),
       message:
         'Administrator password updated. All previous sessions were revoked — please sign in through your Admin Portal.',
     });

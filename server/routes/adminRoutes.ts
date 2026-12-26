@@ -2373,68 +2373,68 @@ adminRouter.patch('/settings', async (req, res) => {
   }
 
   const nowIso = new Date().toISOString();
-  const upsert = await db.prepare(
+  const upsert = db.prepare(
     'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
   );
   const d = parsed.data;
   await db.transaction(async () => {
-    upsert.run('siteName', d.siteName.trim(), nowIso);
-    upsert.run('tagline', d.tagline.trim(), nowIso);
-    upsert.run('supportEmail', d.supportEmail.trim(), nowIso);
-    upsert.run('allowRegistration', String(d.allowRegistration), nowIso);
-    upsert.run('defaultFreeCredits', String(d.defaultFreeCredits), nowIso);
-    upsert.run('maintenanceMode', String(d.maintenanceMode), nowIso);
+    await upsert.run('siteName', d.siteName.trim(), nowIso);
+    await upsert.run('tagline', d.tagline.trim(), nowIso);
+    await upsert.run('supportEmail', d.supportEmail.trim(), nowIso);
+    await upsert.run('allowRegistration', String(d.allowRegistration), nowIso);
+    await upsert.run('defaultFreeCredits', String(d.defaultFreeCredits), nowIso);
+    await upsert.run('maintenanceMode', String(d.maintenanceMode), nowIso);
     if (d.maintenanceMessage !== undefined) {
-      upsert.run('maintenanceMessage', d.maintenanceMessage.trim(), nowIso);
+      await upsert.run('maintenanceMessage', d.maintenanceMessage.trim(), nowIso);
     }
     if (typeof d.announcementEnabled === 'boolean') {
-      upsert.run('announcementEnabled', String(d.announcementEnabled), nowIso);
+      await upsert.run('announcementEnabled', String(d.announcementEnabled), nowIso);
     }
     if (d.announcementText !== undefined) {
-      upsert.run('announcementText', d.announcementText.trim(), nowIso);
+      await upsert.run('announcementText', d.announcementText.trim(), nowIso);
     }
     if (typeof d.guestChatEnabled === 'boolean') {
-      upsert.run('guestChatEnabled', String(d.guestChatEnabled), nowIso);
+      await upsert.run('guestChatEnabled', String(d.guestChatEnabled), nowIso);
     }
     if (typeof d.guestChatLimit === 'number') {
-      upsert.run('guestChatLimit', String(d.guestChatLimit), nowIso);
+      await upsert.run('guestChatLimit', String(d.guestChatLimit), nowIso);
     }
     if (typeof d.voiceChatEnabled === 'boolean') {
-      upsert.run('voiceChatEnabled', String(d.voiceChatEnabled), nowIso);
+      await upsert.run('voiceChatEnabled', String(d.voiceChatEnabled), nowIso);
     }
     if (typeof d.imageStudioEnabled === 'boolean') {
-      upsert.run('imageStudioEnabled', String(d.imageStudioEnabled), nowIso);
+      await upsert.run('imageStudioEnabled', String(d.imageStudioEnabled), nowIso);
     }
     if (typeof d.videoStudioEnabled === 'boolean') {
-      upsert.run('videoStudioEnabled', String(d.videoStudioEnabled), nowIso);
+      await upsert.run('videoStudioEnabled', String(d.videoStudioEnabled), nowIso);
     }
     if (typeof d.fileUploadEnabled === 'boolean') {
-      upsert.run('fileUploadEnabled', String(d.fileUploadEnabled), nowIso);
+      await upsert.run('fileUploadEnabled', String(d.fileUploadEnabled), nowIso);
     }
     if (d.defaultNewUserModelId !== undefined) {
-      upsert.run('defaultNewUserModelId', d.defaultNewUserModelId.trim(), nowIso);
+      await upsert.run('defaultNewUserModelId', d.defaultNewUserModelId.trim(), nowIso);
     }
     if (d.backgroundModelId !== undefined) {
-      upsert.run('backgroundModelId', d.backgroundModelId.trim() || 'auto', nowIso);
+      await upsert.run('backgroundModelId', d.backgroundModelId.trim() || 'auto', nowIso);
     }
     if (d.appColorTheme !== undefined) {
-      upsert.run('appColorTheme', d.appColorTheme, nowIso);
+      await upsert.run('appColorTheme', d.appColorTheme, nowIso);
     }
     if (typeof d.openrouterProfitMarginPercent === 'number') {
-      upsert.run(
+      await upsert.run(
         'openrouterProfitMarginPercent',
         String(Math.max(0, Math.min(85, Math.round(d.openrouterProfitMarginPercent * 10) / 10))),
         nowIso
       );
     }
     if (d.globalSystemPrompt !== undefined) {
-      upsert.run('globalSystemPrompt', d.globalSystemPrompt.trim(), nowIso);
+      await upsert.run('globalSystemPrompt', d.globalSystemPrompt.trim(), nowIso);
     }
     if (typeof d.adminGoogleOnly === 'boolean') {
-      upsert.run('adminGoogleOnly', String(d.adminGoogleOnly), nowIso);
+      await upsert.run('adminGoogleOnly', String(d.adminGoogleOnly), nowIso);
     }
     if (validatedPortalPath) {
-      upsert.run('adminPortalPath', validatedPortalPath, nowIso);
+      await upsert.run('adminPortalPath', validatedPortalPath, nowIso);
     }
   });
 
@@ -2453,7 +2453,7 @@ adminRouter.post('/security/totp/setup', async (req, res) => {
   const secret = generateTotpSecret();
   const settings = await getSystemSettings();
   const issuer = settings.siteName || 'SostaAI';
-  db.prepare('UPDATE users SET totp_secret = ?, totp_enabled = 0, updated_at = ? WHERE id = ?').run(
+  await db.prepare('UPDATE users SET totp_secret = ?, totp_enabled = 0, updated_at = ? WHERE id = ?').run(
     secret,
     new Date().toISOString(),
     req.authUser!.id
@@ -2483,7 +2483,7 @@ adminRouter.post('/security/totp/enable', async (req, res) => {
     new Date().toISOString(),
     req.authUser!.id
   );
-  logAdminSecurityEvent({
+  await logAdminSecurityEvent({
     eventType: 'admin_2fa_enabled',
     email: req.authUser!.email,
     ip: req.ip || req.socket.remoteAddress || 'unknown',
@@ -2506,7 +2506,7 @@ adminRouter.post('/security/totp/disable', async (req, res) => {
     new Date().toISOString(),
     req.authUser!.id
   );
-  logAdminSecurityEvent({
+  await logAdminSecurityEvent({
     eventType: 'admin_2fa_disabled',
     email: req.authUser!.email,
     ip: req.ip || req.socket.remoteAddress || 'unknown',
@@ -2518,7 +2518,7 @@ adminRouter.post('/security/totp/disable', async (req, res) => {
 
 adminRouter.post('/security/revoke-sessions', async (req, res) => {
   const revokedCount = await revokeUserSessions(req.authUser!.id, req.sessionTokenHash);
-  logAdminSecurityEvent({
+  await logAdminSecurityEvent({
     eventType: 'admin_sessions_revoked',
     email: req.authUser!.email,
     ip: req.ip || req.socket.remoteAddress || 'unknown',

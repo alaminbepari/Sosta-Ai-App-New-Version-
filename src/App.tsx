@@ -813,6 +813,10 @@ export default function App() {
               reasonMessage={authModal.reason}
               onAuthenticated={handleAuthenticated}
               onOpenLegal={openLegalDoc}
+              onOpenAdminPortal={(portalPath) => {
+                setAuthModal((prev) => ({ ...prev, open: false }));
+                navigatePath(portalPath);
+              }}
               onClose={() => setAuthModal((prev) => ({ ...prev, open: false }))}
             />
           )}

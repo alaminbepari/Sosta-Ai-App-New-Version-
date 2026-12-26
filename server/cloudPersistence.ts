@@ -747,7 +747,7 @@ export async function restoreFromCloudSnapshot(
           const deleteStmt = await db.prepare('DELETE FROM ai_models WHERE id = ?');
           for (const row of existingModels) {
             if (!restoredModelIds.has(row.id)) {
-              deleteStmt.run(row.id);
+              await deleteStmt.run(row.id);
             }
           }
         }
