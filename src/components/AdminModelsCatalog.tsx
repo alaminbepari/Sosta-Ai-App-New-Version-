@@ -1,7 +1,10 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  ChevronDown,
   Clapperboard,
   Image as ImageIcon,
+  LayoutGrid,
+  List,
   Palette,
   Pencil,
   PlugZap,
@@ -76,6 +79,9 @@ export function AdminModelsCatalog({
 }: AdminModelsCatalogProps) {
   const [selectedGroup, setSelectedGroup] = useState<'all' | AdminModelGroupId>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [tierFilter, setTierFilter] = useState<'all' | '0' | '1' | '2+'>('all');
+  const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
   const [editingBrandFamilyId, setEditingBrandFamilyId] = useState<AIProviderFamilyId | null>(null);
   const [brandDraft, setBrandDraft] = useState<{
     label: string;
@@ -179,30 +185,67 @@ export function AdminModelsCatalog({
         ? allSections
         : allSections.filter((section) => section.id === selectedGroup);
 
-    if (!normalizedQuery) return groupFiltered;
+    if (!normalizedQuery && tierFilter === 'all') return groupFiltered;
 
     return groupFiltered
       .map((section) => {
         const sectionMatches =
-          section.label.toLowerCase().includes(normalizedQuery) ||
-          section.subtitle.toLowerCase().includes(normalizedQuery);
-        const matched = sectionMatches
-          ? section.models
-          : section.models.filter(
-              (m) =>
-                m.displayName.toLowerCase().includes(normalizedQuery) ||
-                m.description.toLowerCase().includes(normalizedQuery) ||
-                m.modelKey.toLowerCase().includes(normalizedQuery) ||
-                m.providerName.toLowerCase().includes(normalizedQuery) ||
-                m.capabilities.some((c) => c.toLowerCase().includes(normalizedQuery))
-            );
+          Boolean(normalizedQuery) &&
+          (section.label.toLowerCase().includes(normalizedQuery) ||
+            section.subtitle.toLowerCase().includes(normalizedQuery));
+        const matched = section.models.filter((m) => {
+          if (tierFilter === '0' && m.minPlanTier !== 0) return false;
+          if (tierFilter === '1' && m.minPlanTier !== 1) return false;
+          if (tierFilter === '2+' && m.minPlanTier < 2) return false;
+          if (!normalizedQuery || sectionMatches) return true;
+          return (
+            m.displayName.toLowerCase().includes(normalizedQuery) ||
+            m.description.toLowerCase().includes(normalizedQuery) ||
+            m.modelKey.toLowerCase().includes(normalizedQuery) ||
+            m.providerName.toLowerCase().includes(normalizedQuery) ||
+            m.capabilities.some((c) => c.toLowerCase().includes(normalizedQuery))
+          );
+        });
         return {
           ...section,
           models: matched,
         };
       })
       .filter((section) => section.models.length > 0);
-  }, [allSections, selectedGroup, normalizedQuery]);
+  }, [allSections, selectedGroup, normalizedQuery, tierFilter]);
+
+  const kpiStats = useMemo(() => {
+    const seen = new Set<string>();
+    const list: AIModelRecord[] = [];
+    for (const s of visibleSections) {
+      for (const m of s.models) {
+        if (!seen.has(m.id)) {
+          seen.add(m.id);
+          list.push(m);
+        }
+      }
+    }
+    const freeCount = list.filter((m) => m.minPlanTier === 0).length;
+    const liveCount = list.filter((m) => {
+      const fam = classifyModelProviderFamily(m);
+      const famEnabled = fam ? providerFamilyVisibility[fam] !== false : true;
+      return famEnabled && m.isActive && m.providerActive;
+    }).length;
+    const avgIn = list.length
+      ? list.reduce((sum, m) => sum + Math.max(0, m.providerInputCostPer1m), 0) / list.length
+      : 0;
+    const avgOut = list.length
+      ? list.reduce((sum, m) => sum + Math.max(0, m.providerOutputCostPer1m), 0) / list.length
+      : 0;
+    return {
+      total: list.length,
+      live: liveCount,
+      free: freeCount,
+      paid: list.length - freeCount,
+      avgIn,
+      avgOut,
+    };
+  }, [visibleSections, providerFamilyVisibility]);
 
   const totalVisibleModelsForUsers = useMemo(() => {
     const liveIds = new Set<string>();
@@ -250,6 +293,47 @@ export function AdminModelsCatalog({
             />
           </div>
 
+          <select
+            value={tierFilter}
+            onChange={(e) => setTierFilter(e.target.value as 'all' | '0' | '1' | '2+')}
+            aria-label="Filter by plan tier"
+            className="h-9 px-2.5 rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#10131C] text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#4F6BFF]/30 cursor-pointer"
+          >
+            <option value="all">All Tiers</option>
+            <option value="0">Free (Tier 0)</option>
+            <option value="1">Tier 1</option>
+            <option value="2+">Tier 2+</option>
+          </select>
+
+          <div className="hidden sm:inline-flex items-center rounded-lg border border-slate-300 dark:border-[#242B3E] bg-white dark:bg-[#10131C] p-0.5">
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              aria-label="Table view"
+              className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                viewMode === 'table'
+                  ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+              <span>Table</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('grid')}
+              aria-label="Cards view"
+              className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                viewMode === 'grid'
+                  ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              <span>Cards</span>
+            </button>
+          </div>
+
           {onOpenModelHub && (
             <button
               type="button"
@@ -269,6 +353,50 @@ export function AdminModelsCatalog({
             <Plus className="w-4 h-4 shrink-0" />
             <span>Add AI Model</span>
           </button>
+        </div>
+      </div>
+
+      {/* Unified Compact Stats Bar */}
+      <div className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 sm:divide-x divide-slate-200/80 dark:divide-[#1E2436]">
+        <div className="px-4 py-2.5 flex items-center justify-between gap-2">
+          <div>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">Live Models</span>
+            <p className="text-sm font-semibold font-mono tabular-nums text-slate-950 dark:text-white">
+              {kpiStats.live} / {kpiStats.total}
+            </p>
+          </div>
+          <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+        </div>
+        <div className="px-4 py-2.5 flex items-center justify-between gap-2">
+          <div>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">Free Starter</span>
+            <p className="text-sm font-semibold font-mono tabular-nums text-slate-950 dark:text-white">
+              {kpiStats.free}
+            </p>
+          </div>
+          <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-medium">
+            Tier 0
+          </span>
+        </div>
+        <div className="px-4 py-2.5 flex items-center justify-between gap-2">
+          <div>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">Paid Plans</span>
+            <p className="text-sm font-semibold font-mono tabular-nums text-slate-950 dark:text-white">
+              {kpiStats.paid}
+            </p>
+          </div>
+          <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#4F6BFF]/10 text-[#4F6BFF] dark:text-[#8BA1FF] font-medium">
+            Tier 1+
+          </span>
+        </div>
+        <div className="px-4 py-2.5 flex items-center justify-between gap-2">
+          <div>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">Avg API Cost</span>
+            <p className="text-sm font-semibold font-mono tabular-nums text-slate-950 dark:text-white">
+              ${kpiStats.avgIn.toFixed(2)} / ${kpiStats.avgOut.toFixed(2)}
+            </p>
+          </div>
+          <span className="text-[11px] font-mono text-slate-400">/ 1M</span>
         </div>
       </div>
 
@@ -347,6 +475,7 @@ export function AdminModelsCatalog({
             onClick={() => {
               setSearchQuery('');
               setSelectedGroup('all');
+              setTierFilter('all');
             }}
             className="mt-4 px-3.5 py-2 rounded-lg text-xs font-medium border border-slate-300 dark:border-[#242B3E] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#171C2C]"
           >
@@ -354,8 +483,8 @@ export function AdminModelsCatalog({
           </button>
         </div>
       ) : (
-        /* Separate Provider-Grouped Sections */
-        <div className="space-y-4">
+        /* Unified Catalog Container (no boxy nested scroll cards) */
+        <div className="rounded-2xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] divide-y divide-slate-200 dark:divide-[#1E2436] overflow-hidden">
           {visibleSections.map((section) => {
             const isFamily = section.isChatProviderFamily;
             const familyId = isFamily ? (section.id as AIProviderFamilyId) : null;
@@ -363,7 +492,9 @@ export function AdminModelsCatalog({
             const isBusyFamily = togglingFamilyId === section.id;
             const isEditingBrand = Boolean(familyId && editingBrandFamilyId === familyId);
             const defaultMeta = familyId ? getDefaultProviderFamilyMeta(familyId) : null;
-            const hasMoreThanThree = section.models.length > 3;
+            const isSingleProviderView = selectedGroup !== 'all';
+            const isCollapsed = !isSingleProviderView && Boolean(collapsedSections[section.id]);
+            const shouldClampHeight = false;
 
             const liveForUsersCount = providerEnabled
               ? section.models.filter((m) => m.isActive && m.providerActive).length
@@ -373,11 +504,30 @@ export function AdminModelsCatalog({
               <section
                 key={section.id}
                 data-testid={`admin-provider-group-${section.id}`}
-                className="rounded-xl border border-slate-200 dark:border-[#1E2436] bg-white dark:bg-[#10131C] overflow-hidden"
+                className="bg-white dark:bg-[#10131C]"
               >
                 {/* Provider Group Header */}
-                <div className="px-4 sm:px-5 py-3 sm:py-3.5 border-b border-slate-200 dark:border-[#1B2030] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-slate-50/60 dark:bg-[#0D111A]">
+                <div className="px-4 sm:px-5 py-3 border-b border-slate-200/80 dark:border-[#1B2030] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-slate-50/70 dark:bg-[#0D111A]">
                   <div className="flex items-center gap-3 min-w-0">
+                    {!isSingleProviderView && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCollapsedSections((prev) => ({
+                            ...prev,
+                            [section.id]: !prev[section.id],
+                          }))
+                        }
+                        aria-label={isCollapsed ? `Expand ${section.label}` : `Collapse ${section.label}`}
+                        className="w-6 h-6 rounded-md flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-[#1A2133] transition-colors cursor-pointer shrink-0"
+                      >
+                        <ChevronDown
+                          className={`w-4 h-4 transition-transform duration-150 ${
+                            isCollapsed ? '-rotate-90' : ''
+                          }`}
+                        />
+                      </button>
+                    )}
                     <span className="w-9 h-9 rounded-xl bg-white dark:bg-[#161C2C] border border-slate-200 dark:border-[#242B3E] flex items-center justify-center shrink-0 overflow-hidden">
                       {familyId ? (
                         <ProviderBrandLogo
@@ -749,18 +899,252 @@ export function AdminModelsCatalog({
                   </div>
                 )}
 
-                {/* Compact Models Table for This Provider (3 visible, rest smoothly scrollable) */}
-                {section.models.length === 0 ? (
+                {/* Models Table for This Provider */}
+                {isCollapsed ? null : section.models.length === 0 ? (
                   <div className="px-5 py-5 text-xs text-slate-500 dark:text-slate-400">
                     No models configured under {section.label} yet. Click &ldquo;Add AI Model&rdquo;
                     above to register one.
                   </div>
                 ) : (
                   <>
+                    {/* Mobile Card Layout (< 640px) */}
+                    <div
+                      className={`sm:hidden divide-y divide-slate-200/70 dark:divide-[#1B2030] ${
+                        shouldClampHeight ? 'max-h-[320px] overflow-y-auto overscroll-contain' : ''
+                      }`}
+                    >
+                      {section.models.map((m) => {
+                        const isBusyModel = togglingModelId === m.id;
+                        const effectivelyLive = providerEnabled && m.isActive && m.providerActive;
+                        const isImageOnly =
+                          m.capabilities.includes('image') && !m.capabilities.includes('chat');
+                        const isVideoOnly =
+                          m.capabilities.includes('video') && !m.capabilities.includes('chat');
+                        const rowFamily =
+                          familyId || classifyModelProviderFamily(m) || 'chatgpt';
+
+                        return (
+                          <div
+                            key={`mobile-${m.id}`}
+                            className={`p-3.5 space-y-2.5 ${
+                              !providerEnabled || !m.isActive ? 'opacity-65' : ''
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2.5">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <span className="w-7 h-7 rounded-lg bg-slate-100 dark:bg-[#161C2C] border border-slate-200 dark:border-[#242B3E] flex items-center justify-center shrink-0 overflow-hidden">
+                                  <ProviderBrandLogo
+                                    family={rowFamily}
+                                    logoUrl={m.logoUrl}
+                                    brandingOverride={providerFamilyBranding[rowFamily]}
+                                    size="sm"
+                                  />
+                                </span>
+                                <div className="min-w-0">
+                                  <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                                    {m.displayName}
+                                  </p>
+                                  <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                                    {m.modelKey}
+                                  </p>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={m.isActive}
+                                aria-label={`Enable or disable ${m.displayName}`}
+                                disabled={isBusyModel}
+                                onClick={() => onToggleModel(m)}
+                                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200 cursor-pointer disabled:opacity-50 ${
+                                  m.isActive
+                                    ? 'bg-emerald-600 dark:bg-emerald-500'
+                                    : 'bg-slate-300 dark:bg-[#2A3248]'
+                                }`}
+                              >
+                                <span
+                                  className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform duration-200 ${
+                                    m.isActive ? 'translate-x-4.5' : 'translate-x-1'
+                                  }`}
+                                />
+                              </button>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-[#161C2C]">
+                                  {formatApiProviderLabel(m.providerSlug, m.providerName)}
+                                </span>
+                                <span className="font-mono tabular-nums">
+                                  {isImageOnly || isVideoOnly
+                                    ? `$${m.providerOutputCostPer1m.toFixed(2)}/${isVideoOnly ? 'clip' : 'img'}`
+                                    : `$${m.providerInputCostPer1m} / $${m.providerOutputCostPer1m}`}
+                                </span>
+                                <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-[#161C2C] font-mono">
+                                  {m.minPlanTier === 0 ? 'Free' : `Tier ${m.minPlanTier}`}
+                                </span>
+                                <span
+                                  className={
+                                    effectivelyLive
+                                      ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                                      : 'text-slate-400'
+                                  }
+                                >
+                                  {effectivelyLive ? 'Live' : 'Off'}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => onEditModel(m)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-300 dark:border-[#242B3E] text-[11px] font-medium text-slate-700 dark:text-slate-200"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                  <span>Edit</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteModel(m)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-red-200 dark:border-red-500/30 text-[11px] font-medium text-red-600 dark:text-red-400"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  <span>{confirmDeleteModelId === m.id ? 'Confirm' : 'Delete'}</span>
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Desktop/Tablet Card Grid View (>= 640px when viewMode === 'grid') */}
+                    {viewMode === 'grid' ? (
+                      <div
+                        className={`hidden sm:grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 p-4 ${
+                          shouldClampHeight ? 'max-h-[420px] overflow-y-auto overscroll-contain' : ''
+                        }`}
+                      >
+                        {section.models.map((m) => {
+                          const isBusyModel = togglingModelId === m.id;
+                          const effectivelyLive = providerEnabled && m.isActive && m.providerActive;
+                          const isImageOnly =
+                            m.capabilities.includes('image') && !m.capabilities.includes('chat');
+                          const isVideoOnly =
+                            m.capabilities.includes('video') && !m.capabilities.includes('chat');
+                          const rowFamily =
+                            familyId || classifyModelProviderFamily(m) || 'chatgpt';
+                          const tierBadgeClass =
+                            m.minPlanTier === 0
+                              ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25'
+                              : m.minPlanTier === 1
+                                ? 'bg-[#4F6BFF]/10 text-[#3B5BFF] dark:text-[#8BA1FF] border-[#4F6BFF]/25'
+                                : 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/25';
+
+                          return (
+                            <div
+                              key={`grid-${m.id}`}
+                              className={`rounded-xl border border-slate-200 dark:border-[#1E2436] bg-slate-50/50 dark:bg-[#0D111A]/80 p-3.5 flex flex-col justify-between gap-3 transition-colors hover:border-[#4F6BFF]/40 ${
+                                !providerEnabled || !m.isActive ? 'opacity-65' : ''
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2.5">
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <span className="w-8 h-8 rounded-lg bg-white dark:bg-[#161C2C] border border-slate-200 dark:border-[#242B3E] flex items-center justify-center shrink-0 overflow-hidden">
+                                    <ProviderBrandLogo
+                                      family={rowFamily}
+                                      logoUrl={m.logoUrl}
+                                      brandingOverride={providerFamilyBranding[rowFamily]}
+                                      size="sm"
+                                    />
+                                  </span>
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                                      {m.displayName}
+                                    </p>
+                                    <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                                      {m.modelKey}
+                                    </p>
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={m.isActive}
+                                  aria-label={`Enable or disable ${m.displayName}`}
+                                  disabled={isBusyModel}
+                                  onClick={() => onToggleModel(m)}
+                                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200 cursor-pointer disabled:opacity-50 ${
+                                    m.isActive
+                                      ? 'bg-emerald-600 dark:bg-emerald-500'
+                                      : 'bg-slate-300 dark:bg-[#2A3248]'
+                                  }`}
+                                >
+                                  <span
+                                    className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform duration-200 ${
+                                      m.isActive ? 'translate-x-4.5' : 'translate-x-1'
+                                    }`}
+                                  />
+                                </button>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="px-2 py-0.5 rounded-md bg-white dark:bg-[#141926] border border-slate-200 dark:border-[#242B3E] text-[11px] text-slate-600 dark:text-slate-300">
+                                  {formatApiProviderLabel(m.providerSlug, m.providerName)}
+                                </span>
+                                <span className={`px-2 py-0.5 rounded-md border text-[11px] font-mono ${tierBadgeClass}`}>
+                                  {m.minPlanTier === 0 ? 'Free' : `Tier ${m.minPlanTier}`}
+                                </span>
+                                {m.capabilities.slice(0, 2).map((cap) => (
+                                  <span
+                                    key={cap}
+                                    className="px-1.5 py-0.5 rounded-md bg-white dark:bg-[#141926] border border-slate-200/80 dark:border-[#1E2436] text-[10px] uppercase tracking-wide text-slate-500 dark:text-slate-400"
+                                  >
+                                    {cap}
+                                  </span>
+                                ))}
+                              </div>
+
+                              <div className="flex items-center justify-between pt-2.5 border-t border-slate-200/70 dark:border-[#1B2030]">
+                                <div className="text-xs font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                                  {isImageOnly || isVideoOnly
+                                    ? `$${m.providerOutputCostPer1m.toFixed(2)} / ${isVideoOnly ? 'clip' : 'img'}`
+                                    : `$${m.providerInputCostPer1m} / $${m.providerOutputCostPer1m}`}
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    className={`text-[11px] font-medium mr-1 ${
+                                      effectivelyLive ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'
+                                    }`}
+                                  >
+                                    {effectivelyLive ? 'Live' : 'Off'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => onEditModel(m)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-300 dark:border-[#242B3E] text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-[#171C2C] cursor-pointer"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                    <span>Edit</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onDeleteModel(m)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-red-200 dark:border-red-500/30 text-[11px] font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    <span>{confirmDeleteModelId === m.id ? 'Confirm' : 'Delete'}</span>
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                    /* Desktop/Tablet Full-Width Responsive Table (>= 640px) */
                     <div
                       data-testid={`provider-models-scroll-${section.id}`}
-                      className={`overflow-x-auto overscroll-contain ${
-                        hasMoreThanThree ? 'max-h-[234px] overflow-y-auto' : ''
+                      className={`hidden sm:block w-full overflow-x-auto overscroll-contain ${
+                        shouldClampHeight ? 'max-h-[234px] overflow-y-auto' : ''
                       }`}
                     >
                       <table className="w-full text-left text-xs sm:text-sm">
@@ -909,7 +1293,8 @@ export function AdminModelsCatalog({
                         </tbody>
                       </table>
                     </div>
-                    {hasMoreThanThree && (
+                    )}
+                    {shouldClampHeight && (
                       <div className="px-4 sm:px-5 py-1.5 border-t border-slate-200/70 dark:border-[#1B2030] bg-slate-50/70 dark:bg-[#0D111A]/80 flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                         <span>
                           3 visible · Scroll list to see all {section.models.length} models

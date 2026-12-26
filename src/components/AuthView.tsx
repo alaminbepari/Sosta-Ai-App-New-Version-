@@ -231,6 +231,7 @@ export function AuthView({
     if (!trimmed) return;
     setError(null);
     setNotice(null);
+    setPortalPathRedirect(null);
     setLoading(true);
     try {
       if (providerStatus.emailOtpConfigured) {
@@ -255,6 +256,10 @@ export function AuthView({
       }
       await openEmailPasswordFlow(trimmed);
     } catch (err) {
+      const payload = (err as Error & { payload?: { requiresPortal?: boolean; portalPath?: string } }).payload;
+      if (payload?.requiresPortal) {
+        setPortalPathRedirect(payload.portalPath || '/zelora-admin');
+      }
       setError(err instanceof Error ? err.message : 'Please enter a valid email address.');
     } finally {
       setLoading(false);
@@ -268,6 +273,7 @@ export function AuthView({
     if (!trimmed) return;
     setError(null);
     setNotice(null);
+    setPortalPathRedirect(null);
     setLoading(true);
     try {
       if (providerStatus.phoneOtpConfigured) {
@@ -289,6 +295,10 @@ export function AuthView({
       }
       await openPhonePasswordFlow(trimmed);
     } catch (err) {
+      const payload = (err as Error & { payload?: { requiresPortal?: boolean; portalPath?: string } }).payload;
+      if (payload?.requiresPortal) {
+        setPortalPathRedirect(payload.portalPath || '/zelora-admin');
+      }
       setError(err instanceof Error ? err.message : 'Please enter a valid phone number.');
     } finally {
       setLoading(false);
