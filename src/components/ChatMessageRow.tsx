@@ -22,7 +22,9 @@ import { formatPostOutputUsageLabel, isSafeHttpUrl } from '../../shared/billingL
 import type { ChatMessage } from '../../shared/types';
 import { messageItemVariants } from '../lib/motionConfig';
 import { stripCodeBlocksForCodingChat } from '../lib/artifactParser';
+import { parseClarifyResponse } from '../../shared/clarifyProtocol';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { ClarifyOptionsCard } from './ClarifyOptionsCard';
 import { ChatFileArtifactCard } from './ChatFileArtifactCard';
 import { ProviderBrandLogo } from './ProviderBrandLogo';
 import type { AIProviderFamilyId } from '../lib/providerFamilyUtils';
@@ -50,6 +52,7 @@ interface ChatMessageRowProps {
   onReadAloud?: (msg: ChatMessage) => void;
   isSpeaking?: boolean;
   providerFamily?: AIProviderFamilyId;
+  onClarifyReply?: (replyText: string) => void;
 }
 
 export const ChatMessageRow = memo(function ChatMessageRow({
@@ -75,9 +78,14 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   onReadAloud,
   isSpeaking = false,
   providerFamily = 'chatgpt',
+  onClarifyReply,
 }: ChatMessageRowProps) {
   const [reasoningExpanded, setReasoningExpanded] = useState(false);
   const isUser = msg.role === 'user';
+  const renderedAssistantText = hideCodeBlocks
+    ? stripCodeBlocksForCodingChat(msg.content) || codingFallbackSummary
+    : msg.content;
+  const clarifyData = !isUser ? parseClarifyResponse(msg.content, false).clarify : null;
   const normalizedFamily = (providerFamily || 'chatgpt').toLowerCase();
   const isClaudeStyle = normalizedFamily === 'claude';
   const isGeminiStyle = normalizedFamily === 'gemini';
@@ -90,14 +98,6 @@ export const ChatMessageRow = memo(function ChatMessageRow({
       : isGrokStyle
         ? 'bg-[#F2F2F4] dark:bg-[#242428] border border-black/10 dark:border-white/15'
         : 'bg-[#F4F4F4] dark:bg-[#2F2F2F]';
-
-  const assistantContainerStyleClass = isClaudeStyle
-    ? 'font-serif pl-3 border-l-2 border-[#D97757]/45'
-    : isGeminiStyle
-      ? 'pl-3 border-l-2 border-blue-500/40'
-      : isGrokStyle
-        ? 'pl-3 border-l-2 border-zinc-400/40 dark:border-zinc-500/40'
-        : '';
 
   const providerBadgeLabel = isClaudeStyle
     ? 'Claude'
@@ -185,7 +185,10 @@ export const ChatMessageRow = memo(function ChatMessageRow({
             </div>
           ) : (
             <>
-              <div className={`max-w-[88%] sm:max-w-[80%] min-w-0 rounded-3xl ${userBubbleStyleClass} px-4 sm:px-4.5 py-2.5 text-[16px] leading-[1.65] text-[#0D0D0D] dark:text-[#ECECEC] whitespace-pre-wrap break-words [overflow-wrap:anywhere]`}>
+              <div
+                data-testid="user-message-bubble"
+                className={`max-w-[85%] sm:max-w-[76%] min-w-0 rounded-2xl rounded-br-md ${userBubbleStyleClass} px-4 py-2.5 font-['Hind_Siliguri','Noto_Sans_Bengali','Inter',sans-serif] text-[16px] leading-[1.65] text-[#0D0D0D] dark:text-[#ECECEC] whitespace-pre-wrap break-words [overflow-wrap:anywhere]`}
+              >
                 {msg.content}
               </div>
               <div className="mt-1 flex items-center gap-1 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
@@ -269,22 +272,22 @@ export const ChatMessageRow = memo(function ChatMessageRow({
           </div>
 
           <div
-            style={
-              isClaudeStyle
-                ? { fontFamily: '"Noto Serif Bengali", Georgia, "Times New Roman", serif' }
-                : undefined
-            }
-            className={`w-full min-w-0 max-w-full text-[16px] leading-[1.7] text-[#0D0D0D] dark:text-[#ECECEC] ${assistantContainerStyleClass}`}
+            data-testid="assistant-message-body"
+            className="w-full min-w-0 max-w-full font-['Hind_Siliguri','Noto_Sans_Bengali','Inter',sans-serif] text-[16px] leading-[1.7] text-[#0D0D0D] dark:text-[#ECECEC]"
           >
             <MarkdownRenderer
-              content={
-                hideCodeBlocks
-                  ? stripCodeBlocksForCodingChat(msg.content) || codingFallbackSummary
-                  : msg.content
-              }
+              content={renderedAssistantText}
               collapseCodeBlocks={collapseCodeBlocks}
             />
           </div>
+
+          {isLastAssistant && !isStreaming && clarifyData && onClarifyReply && (
+            <ClarifyOptionsCard
+              clarify={clarifyData}
+              disabled={isStreaming}
+              onSubmit={onClarifyReply}
+            />
+          )}
 
           {safeGroundingSources.length > 0 && (
             <div className="mt-3 pt-2.5 border-t border-[#EFEFEF] dark:border-[#2E2E2E]">
@@ -318,19 +321,39 @@ export const ChatMessageRow = memo(function ChatMessageRow({
             </div>
           )}
 
-          <div className="mt-2 flex flex-wrap items-center gap-1 text-[#737373] dark:text-[#9A9A9A]">
+          <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[#6B7280] dark:text-[#9CA3AF]">
             <button
               type="button"
+              data-testid="msg-copy-btn"
               onClick={() => onCopy(msg)}
               aria-label="Copy response"
-              className="p-1.5 rounded-lg hover:text-[#0D0D0D] dark:hover:text-white hover:bg-[#F2F2F2] dark:hover:bg-[#2F2F2F] active:scale-95 transition-all duration-150"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-transparent hover:border-[#E5E7EB] dark:hover:border-[#343434] hover:text-[#0D0D0D] dark:hover:text-white hover:bg-[#F3F4F6] dark:hover:bg-[#2B2B2F] active:scale-95 transition-all duration-150 whitespace-nowrap shrink-0"
             >
               {isCopied ? (
-                <Check className="w-4 h-4 text-emerald-600" />
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span className="text-emerald-600 dark:text-emerald-400">Copied</span>
+                </>
               ) : (
-                <Copy className="w-4 h-4" />
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Copy</span>
+                </>
               )}
             </button>
+
+            {isLastAssistant && !isStreaming && (
+              <button
+                type="button"
+                data-testid="msg-regenerate-btn"
+                onClick={onRegenerate}
+                aria-label="Regenerate response"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-transparent hover:border-[#E5E7EB] dark:hover:border-[#343434] hover:text-[#0D0D0D] dark:hover:text-white hover:bg-[#F3F4F6] dark:hover:bg-[#2B2B2F] active:scale-95 transition-all duration-150 whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Regenerate</span>
+              </button>
+            )}
 
             {!isStreaming && onFeedback && (
               <>
@@ -363,17 +386,6 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                   <ThumbsDown className="w-4 h-4" />
                 </button>
               </>
-            )}
-
-            {isLastAssistant && !isStreaming && (
-              <button
-                type="button"
-                onClick={onRegenerate}
-                aria-label="Regenerate response"
-                className="p-1.5 rounded-lg hover:text-[#0D0D0D] dark:hover:text-white hover:bg-[#F2F2F2] dark:hover:bg-[#2F2F2F] active:scale-95 transition-all duration-150"
-              >
-                <RefreshCw className="w-4 h-4" />
-              </button>
             )}
 
             {!isStreaming && onShare && (

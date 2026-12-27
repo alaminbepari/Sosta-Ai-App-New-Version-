@@ -97,6 +97,7 @@ import {
   extractCodingProgressFiles,
   stripCodeBlocksForCodingChat,
 } from '../lib/artifactParser';
+import { parseClarifyResponse } from '../../shared/clarifyProtocol';
 import { CodingProgressCard } from './CodingProgressCard';
 import { AgentTimelineCard } from './AgentTimelineCard';
 import {
@@ -2326,12 +2327,33 @@ export function ChatInterface({
   };
 
   const handleCopyMessage = useCallback(async (msg: ChatMessage) => {
+    let copiedOk = false;
     try {
-      await navigator.clipboard.writeText(msg.content);
-      setCopiedId(msg.id);
-      setTimeout(() => setCopiedId(null), 1600);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(msg.content);
+        copiedOk = true;
+      }
     } catch {
-      // ignore
+      // Fallback below
+    }
+    if (!copiedOk) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = msg.content;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        copiedOk = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        // ignore
+      }
+    }
+    if (copiedOk) {
+      setCopiedId(msg.id);
+      setTimeout(() => setCopiedId(null), 1800);
     }
   }, []);
 
@@ -2390,6 +2412,11 @@ export function ChatInterface({
     saveEditRef.current(msg);
   }, []);
 
+  const clarifyReplyRef = useRef<(replyText: string) => void>(() => {});
+  const stableClarifyReply = useCallback((replyText: string) => {
+    clarifyReplyRef.current(replyText);
+  }, []);
+
   const modeMeta = MODE_HEADINGS[mode];
   const hasDraft = Boolean(input.trim() || attachments.length > 0);
   const isEmpty = messages.length === 0 && !isStreaming;
@@ -2412,8 +2439,8 @@ export function ChatInterface({
         })
       );
     }
-    return list;
-  }, [supportsUnifiedCanvas, messages, isStreaming, streamingText]);
+    return mode === 'coding' ? list : list.filter((art) => art.isPreviewable);
+  }, [supportsUnifiedCanvas, mode, messages, isStreaming, streamingText]);
 
   const lastArtifactIdRef = useRef<string | null>(null);
   const lastArtifactConvIdRef = useRef<string | null>(null);
@@ -2492,6 +2519,7 @@ export function ChatInterface({
       void executeAuthenticatedStream({ content: actionPrompt });
     }
   };
+  clarifyReplyRef.current = handleCanvasQuickAction;
 
   const composerElement = (
     <div className="w-full max-w-3xl mx-auto">
@@ -2937,6 +2965,7 @@ export function ChatInterface({
                   {isStreaming ? (
                     <motion.button
                       key="action-stop"
+                      data-testid="composer-stop-btn"
                       variants={composerActionVariants}
                       initial="initial"
                       animate="animate"
@@ -2944,9 +2973,10 @@ export function ChatInterface({
                       type="button"
                       onClick={handleStop}
                       aria-label="Stop generating"
-                      className="w-9 h-9 rounded-full shrink-0 inline-flex items-center justify-center bg-amber-500 hover:bg-amber-400 text-neutral-950 active:scale-95 transition-colors duration-150"
+                      className="h-9 px-3 rounded-full shrink-0 inline-flex items-center gap-1.5 bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-semibold active:scale-95 transition-colors duration-150"
                     >
-                      <Square className="w-3.5 h-3.5 fill-current" />
+                      <Square className="w-3 h-3 fill-current" />
+                      <span>Stop</span>
                     </motion.button>
                   ) : hasDraft ? (
                     <motion.button
@@ -3381,17 +3411,29 @@ export function ChatInterface({
               {messages.map((msg, idx) => {
                 const isLastAssistant = msg.role !== 'user' && idx === messages.length - 1;
                 const isEditingThis = editingMessageId === msg.id;
-                const msgArtifacts =
+                const rawMsgArtifacts =
                   supportsUnifiedCanvas && msg.role === 'assistant'
                     ? extractArtifactsFromMessage({ messageId: msg.id, content: msg.content })
                     : [];
+                const msgArtifacts =
+                  mode === 'coding'
+                    ? rawMsgArtifacts
+                    : rawMsgArtifacts.filter((art) => art.isPreviewable);
                 const primaryArtifact = msgArtifacts[0] || null;
+                const hasCodingAgentActivity = Boolean(
+                  msg.role === 'assistant' &&
+                    msg.agentSteps?.some((s) =>
+                      ['write_file', 'edit_file', 'verify_preview', 'read_file'].includes(
+                        s.toolName || ''
+                      )
+                    )
+                );
+                const isCodingMessage =
+                  mode === 'coding' || msgArtifacts.length > 0 || hasCodingAgentActivity;
                 const msgProgressFiles =
-                  supportsUnifiedCanvas && msg.role === 'assistant'
+                  isCodingMessage && supportsUnifiedCanvas && msg.role === 'assistant'
                     ? extractCodingProgressFiles(msg.content, false)
                     : [];
-                const isCodingMessage =
-                  mode === 'coding' || msgArtifacts.length > 0 || msgProgressFiles.length > 0;
                 const codingFallbackSummary = primaryArtifact
                   ? `Built **${primaryArtifact.title}** (${
                       primaryArtifact.framework === 'nextjs'
@@ -3457,9 +3499,11 @@ export function ChatInterface({
                       onReadAloud={handleReadAloud}
                       isSpeaking={speakingMsgId === msg.id}
                       providerFamily={selectedProviderFamily}
+                      onClarifyReply={stableClarifyReply}
                     />
                     {isLastAssistant &&
                       !isStreaming &&
+                      !parseClarifyResponse(msg.content, false).clarify &&
                       (msg.content.trim().length >= 220 ||
                         /\n[-*#]|\n\d+\.|```/.test(msg.content)) && (
                       <div className="flex flex-wrap items-center gap-1.5 pl-1 pt-0.5">
@@ -3679,7 +3723,11 @@ export function ChatInterface({
 
                   {mode === 'coding' ||
                   (mode === 'chat' &&
-                    (extractCodingProgressFiles(streamingText, true).length > 0 ||
+                    (extractArtifactsFromMessage({
+                      messageId: 'streaming-artifact',
+                      content: streamingText,
+                      isStreaming: true,
+                    }).some((art) => art.isPreviewable) ||
                       agentSteps.some((s) =>
                         ['write_file', 'edit_file', 'verify_preview', 'read_file'].includes(s.toolName || '')
                       ) ||
@@ -3700,9 +3748,9 @@ export function ChatInterface({
                             initial={{ opacity: 0, y: 4 }}
                             animate={{ opacity: 1, y: 0 }}
                             transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                            className="w-full min-w-0 max-w-full text-[16px] leading-[1.7] text-[#0D0D0D] dark:text-[#ECECEC]"
+                            className="w-full min-w-0 max-w-full font-['Hind_Siliguri','Noto_Sans_Bengali','Inter',sans-serif] text-[16px] leading-[1.7] text-[#0D0D0D] dark:text-[#ECECEC]"
                           >
-                            <MarkdownRenderer content={liveProse} />
+                            <MarkdownRenderer content={liveProse} isStreaming />
                           </motion.div>
                         ) : null;
                       })()}
@@ -3712,6 +3760,7 @@ export function ChatInterface({
                         hasAttachments={thinkingContext.hasAttachments}
                         isRegenerating={thinkingContext.isRegenerating}
                         isStreamingTokens={Boolean(streamingText)}
+                        onStop={handleStop}
                       />
                     </>
                   ) : (
@@ -3758,10 +3807,11 @@ export function ChatInterface({
                           transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
                           className="w-full min-w-0 max-w-full"
                         >
-                          <div className="w-full min-w-0 max-w-full text-[16px] leading-[1.7] text-[#0D0D0D] dark:text-[#ECECEC]">
+                          <div className="w-full min-w-0 max-w-full font-['Hind_Siliguri','Noto_Sans_Bengali','Inter',sans-serif] text-[16px] leading-[1.7] text-[#0D0D0D] dark:text-[#ECECEC]">
                             <MarkdownRenderer
                               content={streamingText}
                               collapseCodeBlocks={showArtifactCanvas}
+                              isStreaming
                             />
                           </div>
                           {streamingGrounding.filter((s) => s?.url && isSafeHttpUrl(s.url)).length > 0 && (
@@ -3794,6 +3844,7 @@ export function ChatInterface({
                             hasAttachments={thinkingContext.hasAttachments}
                             isRegenerating={thinkingContext.isRegenerating}
                             isStreamingTokens
+                            onStop={handleStop}
                           />
                         </motion.div>
                       ) : (() => {
@@ -3816,6 +3867,7 @@ export function ChatInterface({
                             prompt={thinkingContext.prompt}
                             hasAttachments={thinkingContext.hasAttachments}
                             isRegenerating={thinkingContext.isRegenerating}
+                            onStop={handleStop}
                           />
                         );
                       })()}

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -6,6 +7,7 @@ import assert from 'node:assert/strict';
 import {
   buildPreviewSession,
   resolveSafeSandboxFilePath,
+  serveSandboxDistRequestAsync,
 } from './previewRuntime';
 
 test('resolveSafeSandboxFilePath blocks path traversal and internal directories', () => {
@@ -252,6 +254,65 @@ export default function About() {
   assert.ok(entrySource.includes('if (notifyParent && window.parent)'));
   assert.ok(entrySource.includes('window.__sostaCurrentRoute = route;'));
   assert.ok(entrySource.includes('}, []);'));
+});
+
+test('serveSandboxDistRequestAsync auto-rebuilds deleted tmp sandbox from persistent DB storage', async () => {
+  const sessionId = 'unit-test-persistent-rebuild';
+  const result = await buildPreviewSession({
+    sessionId,
+    title: 'Amar To-Do List Persistent',
+    kind: 'react',
+    framework: 'nextjs',
+    files: [
+      {
+        path: 'app/page.tsx',
+        language: 'tsx',
+        content: `
+'use client';
+export default function TodoApp() {
+  return <main><h1>Persistent Todo Rebuild Works</h1></main>;
+}
+`,
+      },
+    ],
+  });
+  assert.equal(result.compileError, undefined);
+
+  const sandboxDir = path.join(os.tmpdir(), 'sostaai-preview-sandboxes', sessionId);
+  assert.ok(fs.existsSync(path.join(sandboxDir, '.dist', 'index.html')));
+
+  // Simulate tmp expiry / server restart wipe
+  fs.rmSync(sandboxDir, { recursive: true, force: true });
+  assert.equal(fs.existsSync(sandboxDir), false);
+
+  const srv = http.createServer((req, res) => {
+    void serveSandboxDistRequestAsync(req.url || '/', res, { enforceSameOriginSandbox: true }).then((handled) => {
+      if (!handled && !res.writableEnded) {
+        res.writeHead(404);
+        res.end('Not found');
+      }
+    });
+  });
+
+  await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+  try {
+    const addr = srv.address();
+    assert.ok(addr && typeof addr === 'object');
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    const htmlRes = await fetch(`${base}/p/${sessionId}/`);
+    assert.equal(htmlRes.status, 200);
+    const htmlBody = await htmlRes.text();
+    assert.ok(htmlBody.includes('Amar To-Do List Persistent'));
+    assert.ok(htmlBody.includes('./bundle.js'));
+
+    const jsRes = await fetch(`${base}/p/${sessionId}/bundle.js`);
+    assert.equal(jsRes.status, 200);
+    const jsBody = await jsRes.text();
+    assert.ok(jsBody.includes('Persistent Todo Rebuild Works'));
+  } finally {
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
 });
 
 

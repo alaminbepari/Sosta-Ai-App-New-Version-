@@ -1,5 +1,9 @@
 import crypto from 'node:crypto';
-import type { ClaudeMotionArtifact, ClaudeMotionAspectRatio } from '../shared/claudeMotionArtifact';
+import type {
+  ClaudeMotionArtifact,
+  ClaudeMotionAspectRatio,
+  ClaudeMotionDirectorPlan,
+} from '../shared/claudeMotionArtifact';
 import { db, getMotionVideoConfig } from './db';
 import {
   buildFallbackClaudeMotionHtml,
@@ -253,7 +257,8 @@ async function executeMotionVideoJob(jobId: string): Promise<void> {
 
   const controller = new AbortController();
   jobAbortControllers.set(jobId, controller);
-  const checkCanceled = () => controller.signal.aborted || isJobCanceledInDb(jobId);
+  const checkCanceled = async (): Promise<boolean> =>
+    controller.signal.aborted || (await isJobCanceledInDb(jobId));
 
   const startedAt = Date.now();
   try {
@@ -270,44 +275,78 @@ async function executeMotionVideoJob(jobId: string): Promise<void> {
     const referenceUrl = refMatch?.[1]?.trim() || undefined;
     const styleMatch = rawContinuity.match(/\[Style:\s*([^\]]+)\]/i);
     const resolvedStyle = (styleMatch?.[1]?.trim() || 'auto') as import('../shared/claudeMotionArtifact').ClaudeMotionStyle;
+    const planB64Match = rawContinuity.match(/\[APPROVED_PLAN_B64:([A-Za-z0-9+/=]+)\]/);
+    let preApprovedPlan: ClaudeMotionDirectorPlan | undefined;
+    if (planB64Match?.[1]) {
+      try {
+        const parsedPlan = JSON.parse(
+          Buffer.from(planB64Match[1], 'base64').toString('utf8')
+        ) as ClaudeMotionDirectorPlan;
+        if (parsedPlan && typeof parsedPlan.voiceoverScript === 'string' && parsedPlan.voiceoverScript.trim()) {
+          preApprovedPlan = parsedPlan;
+        }
+      } catch {
+        preApprovedPlan = undefined;
+      }
+    }
     const cleanContinuity = rawContinuity
       .replace(/\[REF_URL:[^\]]+\]/g, '')
       .replace(/\[Style:\s*[^\]]+\]/gi, '')
+      .replace(/\[APPROVED_PLAN_B64:[A-Za-z0-9+/=]+\]/g, '')
       .trim();
     const effectivePrompt = cleanContinuity
       ? `${row.prompt}\n${cleanContinuity}`
       : row.prompt;
 
-    // ─── Stage 1: Autonomous Story & Scene Direction (GPT / Story AI) ───
-    updateJobProgress(
-      jobId,
-      'planning',
-      15,
-      'Step 1/4 · Autonomous Agent is writing your story script & scene plan...'
-    );
+    // ─── Stage 1: Story & Scene Direction (skipped when user already approved Story & Script) ───
+    let directorPlan: ClaudeMotionDirectorPlan;
+    let gptModelUsed = 'User Approved Script';
+    let gptInputTokens = 0;
+    let gptOutputTokens = 0;
 
-    const gptOut = await directScriptAndPlanWithGPT({
-      prompt: effectivePrompt,
-      aspectRatio,
-      style: resolvedStyle,
-      referenceUrl,
-      modelId: row.story_model_id || 'auto',
-      signal: controller.signal,
-    });
+    if (preApprovedPlan) {
+      directorPlan = preApprovedPlan;
+      await updateJobProgress(
+        jobId,
+        'voicing',
+        35,
+        'Step 1/3 · Approved script locked — preparing studio voiceover...'
+      );
+    } else {
+      await updateJobProgress(
+        jobId,
+        'planning',
+        15,
+        'Step 1/4 · Autonomous Agent is writing your story script & scene plan...'
+      );
 
-    if (checkCanceled()) return;
+      const gptOut = await directScriptAndPlanWithGPT({
+        prompt: effectivePrompt,
+        aspectRatio,
+        style: resolvedStyle,
+        referenceUrl,
+        modelId: row.story_model_id || 'auto',
+        signal: controller.signal,
+      });
 
-    const directorPlan = gptOut.plan;
+      if (await checkCanceled()) return;
+
+      directorPlan = gptOut.plan;
+      gptModelUsed = gptOut.gptModelUsed;
+      gptInputTokens = gptOut.inputTokens || 0;
+      gptOutputTokens = gptOut.outputTokens || 0;
+
+      void logAutonomousUsage({
+        userId: row.user_id,
+        modelId: row.story_model_id || 'gpt-director',
+        providerSlug: 'openrouter',
+        inputTokens: gptInputTokens,
+        outputTokens: gptOutputTokens,
+        latencyMs: Date.now() - startedAt,
+      });
+    }
+
     const finalScript = directorPlan.voiceoverScript;
-
-    logAutonomousUsage({
-      userId: row.user_id,
-      modelId: row.story_model_id || 'gpt-director',
-      providerSlug: 'openrouter',
-      inputTokens: gptOut.inputTokens,
-      outputTokens: gptOut.outputTokens,
-      latencyMs: Date.now() - startedAt,
-    });
 
     // ─── Stage 2: Autonomous Studio Voiceover (Admin-Controlled Voice Engine) ───
     let audioUrl: string | undefined;
@@ -316,36 +355,45 @@ async function executeMotionVideoJob(jobId: string): Promise<void> {
 
     const adminCfg = await getMotionVideoConfig();
     if (adminCfg.voiceoverEnabled) {
-      if (checkCanceled()) return;
-      updateJobProgress(
+      if (await checkCanceled()) return;
+      await updateJobProgress(
         jobId,
         'voicing',
         45,
         'Step 2/4 · Recording synchronized studio voiceover...'
       );
+      const runVoiceTtsWithGuard = async (text: string) => {
+        const ttsAbort = new AbortController();
+        const onParentAbort = () => ttsAbort.abort();
+        controller.signal.addEventListener('abort', onParentAbort, { once: true });
+        const timer = setTimeout(() => ttsAbort.abort(), 45_000);
+        try {
+          return await synthesizeMotionTtsClip({
+            text,
+            voiceName: adminCfg.defaultVoiceName,
+            emotion: 'auto',
+            signal: ttsAbort.signal,
+          });
+        } finally {
+          clearTimeout(timer);
+          controller.signal.removeEventListener('abort', onParentAbort);
+        }
+      };
       try {
-        const ttsRes = await synthesizeMotionTtsClip({
-          text: finalScript,
-          voiceName: adminCfg.defaultVoiceName,
-          emotion: 'auto',
-        });
+        const ttsRes = await runVoiceTtsWithGuard(finalScript);
         audioUrl = ttsRes.audioDataUrl;
         durationInSeconds = Math.max(6, Number(ttsRes.audioDurationSec) || durationInSeconds);
       } catch (voiceErr) {
-        if (checkCanceled()) return;
+        if (await checkCanceled()) return;
         // Automatic self-healing retry with trimmed script
         try {
-          updateJobProgress(
+          await updateJobProgress(
             jobId,
             'voicing',
             56,
             'Step 2/4 · Retrying voiceover with smart voice failover...'
           );
-          const retryRes = await synthesizeMotionTtsClip({
-            text: finalScript.slice(0, 900),
-            voiceName: adminCfg.defaultVoiceName,
-            emotion: 'auto',
-          });
+          const retryRes = await runVoiceTtsWithGuard(finalScript.slice(0, 900));
           audioUrl = retryRes.audioDataUrl;
           durationInSeconds = Math.max(6, Number(retryRes.audioDurationSec) || durationInSeconds);
         } catch {
@@ -354,10 +402,10 @@ async function executeMotionVideoJob(jobId: string): Promise<void> {
       }
     }
 
-    if (checkCanceled()) return;
+    if (await checkCanceled()) return;
 
     // ─── Stage 3: Autonomous Motion Animation Rendering (Claude / Animation AI) ───
-    updateJobProgress(
+    await updateJobProgress(
       jobId,
       'animating',
       72,
@@ -376,9 +424,9 @@ async function executeMotionVideoJob(jobId: string): Promise<void> {
       signal: controller.signal,
     });
 
-    if (checkCanceled()) return;
+    if (await checkCanceled()) return;
 
-    logAutonomousUsage({
+    void logAutonomousUsage({
       userId: row.user_id,
       modelId: row.animation_model_id || 'claude-artifact',
       providerSlug: 'openrouter',
@@ -388,18 +436,18 @@ async function executeMotionVideoJob(jobId: string): Promise<void> {
     });
 
     // ─── Stage 4: Autonomous Quality Verification & Self-Repair ───
-    updateJobProgress(
+    await updateJobProgress(
       jobId,
       'verifying',
       94,
       'Step 4/4 · Verifying frames, subtitles & MP4 export readiness...'
     );
 
-    const totalInputTokens = (gptOut.inputTokens || 0) + (claudeOut.inputTokens || 0);
-    const totalOutputTokens = (gptOut.outputTokens || 0) + (claudeOut.outputTokens || 0);
+    const totalInputTokens = gptInputTokens + (claudeOut.inputTokens || 0);
+    const totalOutputTokens = gptOutputTokens + (claudeOut.outputTokens || 0);
     let artifact: ClaudeMotionArtifact = {
       ...claudeOut.artifact,
-      gptModelUsed: gptOut.gptModelUsed,
+      gptModelUsed,
       claudeModelUsed: claudeOut.claudeModelUsed,
       inputTokens: totalInputTokens,
       outputTokens: totalOutputTokens,
@@ -428,22 +476,22 @@ async function executeMotionVideoJob(jobId: string): Promise<void> {
       };
     }
 
-    if (checkCanceled()) return;
+    if (await checkCanceled()) return;
 
-    completeJob(jobId, {
+    await completeJob(jobId, {
       artifact,
       audioUrl,
       script: finalScript,
       durationInSeconds,
       voiceWarning,
-      gptModelUsed: gptOut.gptModelUsed,
+      gptModelUsed,
       claudeModelUsed: claudeOut.claudeModelUsed,
     });
 
-    pruneOldUserJobs(row.user_id);
+    await pruneOldUserJobs(row.user_id);
   } catch (err) {
-    if (!checkCanceled()) {
-      failJob(jobId, sanitizeJobError(err));
+    if (!(await checkCanceled())) {
+      await failJob(jobId, sanitizeJobError(err));
     }
   } finally {
     runningJobs.delete(jobId);
@@ -459,6 +507,7 @@ export async function enqueueMotionVideoJob(params: {
   storyModelId: string;
   animationModelId: string;
   continuityContext?: string;
+  approvedPlan?: ClaudeMotionDirectorPlan;
 }): Promise<MotionVideoJobSummary> {
   const activeCountRow = await db
     .prepare(
@@ -475,6 +524,11 @@ export async function enqueueMotionVideoJob(params: {
 
   const id = `mvjob-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
   const now = new Date().toISOString();
+  const planTag = params.approvedPlan
+    ? `[APPROVED_PLAN_B64:${Buffer.from(JSON.stringify(params.approvedPlan), 'utf8').toString('base64')}]`
+    : '';
+  const storedContinuity =
+    [params.continuityContext?.trim(), planTag].filter(Boolean).join('\n') || null;
 
   await db.prepare(
     `INSERT INTO motion_video_jobs (
@@ -490,8 +544,10 @@ export async function enqueueMotionVideoJob(params: {
     params.aspectRatio,
     params.storyModelId || 'auto',
     params.animationModelId || 'auto',
-    params.continuityContext || null,
-    'Queued for autonomous Duo AI Agent...',
+    storedContinuity,
+    params.approvedPlan
+      ? 'Approved script locked — starting Voiceover & Motion Video...'
+      : 'Queued for autonomous Duo AI Agent...',
     now,
     now
   );

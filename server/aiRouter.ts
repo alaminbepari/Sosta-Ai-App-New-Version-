@@ -279,7 +279,7 @@ export function mapModelKeyToFreeModel(modelKey: string): string {
 }
 
 export function normalizeOpenRouterModelKey(modelKey: string): string {
-  const trimmed = (modelKey || '').trim();
+  const trimmed = (modelKey || '').trim().replace(/^~+/, '');
   const lower = trimmed.toLowerCase();
   if (
     lower === 'anthropic/claude-3.7-sonnet' ||
@@ -374,7 +374,8 @@ function cleanApiKeyValue(raw: string | undefined): string | undefined {
     !cleaned ||
     cleaned.length <= 6 ||
     cleaned.startsWith('MY_') ||
-    cleaned.startsWith('__AIST')
+    /^__AIST(?:UDIO_PLACEHOLDER|_SYNTHETIC)/i.test(cleaned) ||
+    /(?:PLACEHOLDER|SYNTHETIC_IGNORED|DO_NOT_USE)/i.test(cleaned)
   ) {
     return undefined;
   }
@@ -745,7 +746,31 @@ export function buildModeSystemInstruction(
     ? ''
     : ' RESPONSE QUALITY & STRUCTURE: (1) Direct Answer First: Give the core answer or solution in the first 1-2 sentences without robotic filler ("Certainly!", "অবশ্যই! নিচে..."). (2) Clean Scannability: For multi-part or how-to answers, organize with short ### headings, bold key terms, concise bullet points, numbered steps, or Markdown tables for comparisons; keep simple questions brief. (3) Honesty Guard: Never invent facts, prices, dates, citations, or capabilities—if something is uncertain or unverified, say so plainly. (4) Smart Follow-up: If the request is genuinely ambiguous, ask 1-2 crisp clarifying questions; otherwise, optionally end with one helpful next step. Format code in fenced Markdown blocks with language identifiers.';
 
-  const base = `You are SostaAI, a warm, sharp, human-aware AI assistant. ${multilingualRule}${voiceRule}${chatGptStructureRule}`.trim();
+  const workflowDiscoveryRule = isVoiceMode
+    ? ''
+    : ` INTENT, CLARIFICATION & PLANNING WORKFLOW (CRITICAL):
+1. Small or clear requests (simple questions, explanations, quick fixes, short snippets, or already-detailed specs): answer or solve directly right away without asking extra questions.
+2. Big or underspecified tasks (website, app, landing page, UI/brand design, full content campaign, business/project plan) where key requirements are missing: DO NOT start building or outputting the full deliverable/code yet—first ask short clarifying questions.
+3. Max 4 simple questions at once, with short clickable options. NEVER re-ask anything the user already stated in this chat history.
+4. For landing pages, cover any missing essentials (within the 4-question limit): what the business/product is, target audience, primary visitor action (buy, message/WhatsApp, or fill a form), color/style preference, and whether logo, real photos, or pricing exist.
+5. After receiving user answers (and before building a large deliverable/website/app), summarize the concrete build plan in 3-4 crisp lines and ask for confirmation to start building (offer options like "হ্যাঁ, বানানো শুরু করো" / "প্ল্যানে কিছু পরিবর্তন করব" or language-matched equivalents). Start full generation ONLY after the user approves!
+6. If the user says "tomar moto banao", "Skip kore banao", "skip", "make it your way", or "use your judgment": stop asking questions immediately, make smart practical assumptions, clearly list what you assumed in 2-3 short lines, and build/deliver right away.
+7. NEVER fabricate fake phone numbers, prices, customer reviews/testimonials, emails, addresses, or real metrics—always insert explicit placeholders (e.g. "[আপনার ফোন নম্বর]", "[দাম লিখুন]", "[ক্রেতার রিভিউ]" or "[Your Phone Number]", "[Price Placeholder]") matching the user's language.
+8. After delivering the finished work, briefly ask what they would like changed, and on follow-up edit requests ONLY modify the requested part while preserving everything else.
+INTERACTIVE OPTIONS FORMAT: Whenever you ask clarifying questions (Step 2-4) or plan confirmation (Step 5), end your message with ONE fenced JSON block tagged \`\`\`clarify so the UI renders clickable buttons:
+\`\`\`clarify
+{
+  "kind": "questions",
+  "questions": [
+    { "id": "q1", "question": "Short question?", "options": ["Option A", "Option B", "Option C"] }
+  ],
+  "allowCustom": true,
+  "allowSkip": true
+}
+\`\`\`
+Use "kind": "plan_confirm" when presenting your 3-4 line plan for approval (set "allowSkip": false). Keep every option concise (under 8 words) in the user's language.`;
+
+  const base = `You are SostaAI, a warm, sharp, human-aware AI assistant. ${multilingualRule}${voiceRule}${chatGptStructureRule}${workflowDiscoveryRule}`.trim();
 
   if (mode === 'writing') {
     const customHints =
@@ -761,7 +786,7 @@ export function buildModeSystemInstruction(
       language || task
         ? `Primary stack: ${language || 'Next.js App Router (TypeScript + Tailwind CSS)'}. Focus: ${task || 'Build & Architect'}.`
         : 'Default stack: Next.js App Router + React + TypeScript + Tailwind CSS (unless the user explicitly requests plain HTML, Python, SQL, or another stack).';
-    return `${base} You are operating in AI Coding & Live Artifact Canvas mode. ${scopeLine} NEXT.JS CANVAS LIVE PREVIEW & FULL PROJECT DOWNLOAD: The user's Artifact Canvas compiles multi-file Next.js App Router projects live in the browser AND auto-packages the full runnable project (package.json, next.config.mjs, tsconfig.json, postcss.config.mjs, app/layout.tsx, app/globals.css, app/page.tsx, components/*) for 1-click ZIP download, while the chat pane shows ONLY your explanation (code fences are automatically routed to the Canvas—NEVER tell the user to inspect code in chat). Structure EVERY coding response cleanly as: (1) One brief sentence confirming what you are building, (2) Complete, untruncated fenced code blocks tagged with exact relative paths like \`\`\`tsx:components/Navbar.tsx\`, \`\`\`css:app/globals.css\`, and \`\`\`tsx:app/page.tsx\` ('use client'; on interactive components, Tailwind CSS, lucide-react, framer-motion, recharts, next/link, next/image, matching '@/components/...' imports), and (3) After the code blocks, a clear, concise summary ("What Was Built") with short bullet points describing the implemented features and layout in the user's detected language.`;
+    return `${base} You are operating in AI Coding & Live Artifact Canvas mode. ${scopeLine} If the user has NOT yet clarified key details or approved a 3-4 line plan for a new multi-part website/app/landing page (unless they said "tomar moto banao" / "Skip kore banao" or gave full specifications), ask your clarifying questions or present the 3-4 line plan FIRST without writing code files yet. Once ready to build or edit: NEXT.JS CANVAS LIVE PREVIEW & FULL PROJECT DOWNLOAD: The user's Artifact Canvas compiles multi-file Next.js App Router projects live in the browser AND auto-packages the full runnable project (package.json, next.config.mjs, tsconfig.json, postcss.config.mjs, app/layout.tsx, app/globals.css, app/page.tsx, components/*) for 1-click ZIP download, while the chat pane shows ONLY your explanation (code fences are automatically routed to the Canvas—NEVER tell the user to inspect code in chat). Structure building responses cleanly as: (1) One brief sentence confirming what you are building (plus assumed defaults if skipped, or targeted changes if editing), (2) Complete, untruncated fenced code blocks tagged with exact relative paths like \`\`\`tsx:components/Navbar.tsx\`, \`\`\`css:app/globals.css\`, and \`\`\`tsx:app/page.tsx\` ('use client'; on interactive components, Tailwind CSS, lucide-react, framer-motion, recharts, next/link, next/image, matching '@/components/...' imports), using explicit placeholders instead of invented phone numbers/prices/reviews, and (3) After the code blocks, a clear, concise summary ("What Was Built") + a brief question asking what the user would like to change next.`;
   }
   if (mode === 'file') {
     return `${base} You are operating in File Assistant mode. Analyze attached documents, source code, CSV/JSON datasets, and images with high factual precision, citing specific lines, fields, or observations from the uploaded content.`;
@@ -788,6 +813,30 @@ function getGeminiClient(apiVersion?: 'v1' | 'v1beta'): GoogleGenAI {
       },
     },
   });
+}
+
+let cachedAudioAiKey: string | undefined;
+let cachedAudioAiClient: GoogleGenAI | null = null;
+
+function getAudioAiClient(): GoogleGenAI {
+  const apiKey = resolveProviderApiKey('GEMINI_API_KEY');
+  if (!apiKey) {
+    console.error('[AI Router] GEMINI_API_KEY is not configured on the server.');
+    throw new Error(parseFriendlyProviderError('GEMINI_API_KEY is not configured on the server.', 'chat'));
+  }
+  if (!cachedAudioAiClient || cachedAudioAiKey !== apiKey) {
+    cachedAudioAiKey = apiKey;
+    cachedAudioAiClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return cachedAudioAiClient;
 }
 
 const GEMINI_TEXT_FALLBACK_ORDER = [
@@ -3572,13 +3621,6 @@ export async function transcribeAudioWithGemini(params: {
   audioBase64: string;
   mimeType: string;
 }): Promise<{ transcript: string }> {
-  const audioPart = {
-    inlineData: {
-      mimeType: params.mimeType,
-      data: params.audioBase64,
-    },
-  };
-
   const transcribePrompt =
     'Automatically detect the spoken language(s) and transcribe this audio verbatim in its exact original language without translating or adding commentary. Output only the spoken transcript. If there is only silence or background noise with no speech, output an empty string.';
 
@@ -3593,39 +3635,56 @@ export async function transcribeAudioWithGemini(params: {
     });
   }
 
-  const attempts: Array<{ model: string; apiVersion: 'v1beta' | 'v1' }> = [
-    { model: 'gemini-3.5-transcribe', apiVersion: 'v1beta' },
-    { model: 'gemini-4-hydrogen', apiVersion: 'v1beta' },
-    { model: 'gemini-4-hydrogen', apiVersion: 'v1' },
-  ];
-
   let lastError: unknown = null;
 
-  for (const attempt of attempts) {
-    try {
-      const ai = getGeminiClient(attempt.apiVersion);
-      const response = await ai.models.generateContent({
-        model: attempt.model,
-        contents: {
-          parts: [audioPart, { text: transcribePrompt }],
+  const cleanTranscript = (raw: string): string =>
+    /^(?:\[?(?:silence|no speech|inaudible|blank_audio|background noise)\]?|\.{2,})$/i.test(raw)
+      ? ''
+      : raw;
+
+  try {
+    const audioAi = getAudioAiClient();
+    const interaction = await audioAi.interactions.create({
+      model: 'gemini-3.5-transcribe',
+      input: [
+        {
+          type: 'audio',
+          data: params.audioBase64,
+          mime_type: params.mimeType || 'audio/webm',
         },
-      });
-
-      const raw = (response.text ?? '').trim();
-      // Guard against models echoing silence placeholders
-      const cleaned = /^(?:\[?(?:silence|no speech|inaudible|blank_audio|background noise)\]?|\.{2,})$/i.test(
-        raw
-      )
-        ? ''
-        : raw;
-
-      return { transcript: cleaned };
-    } catch (err) {
-      lastError = err;
-      const msg = formatProviderError(err).toLowerCase();
-      // Stop immediately on invalid API key; retry next candidate on 404/unsupported/model errors
-      if (msg.includes('api key not valid') || msg.includes('api_key_invalid')) {
-        break;
+        {
+          type: 'text',
+          text: transcribePrompt,
+        },
+      ],
+      store: false,
+    });
+    const raw = (interaction.output_text ?? '').trim();
+    return { transcript: cleanTranscript(raw) };
+  } catch (err) {
+    lastError = err;
+    const msg = formatProviderError(err).toLowerCase();
+    if (!msg.includes('api key not valid') && !msg.includes('api_key_invalid')) {
+      try {
+        const ai = getGeminiClient('v1beta');
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: params.mimeType,
+                  data: params.audioBase64,
+                },
+              },
+              { text: transcribePrompt },
+            ],
+          },
+        });
+        const raw = (response.text ?? '').trim();
+        return { transcript: cleanTranscript(raw) };
+      } catch (fallbackErr) {
+        lastError = fallbackErr;
       }
     }
   }
@@ -3750,23 +3809,40 @@ export async function transcribeAudioAuto(params: {
   fileName?: string;
   preferredProvider?: 'google' | 'openai' | 'openrouter' | 'groq';
 }): Promise<{ transcript: string; provider: 'google' | 'openai' | 'openrouter' | 'groq' }> {
+  const hasGemini = Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
   const hasOpenRouter = Boolean(resolveProviderApiKey('OPENROUTER_API_KEY'));
-  const order: Array<'openrouter'> = ['openrouter'];
+  const order: Array<'google' | 'openrouter'> =
+    params.preferredProvider === 'openrouter'
+      ? ['openrouter', 'google']
+      : ['google', 'openrouter'];
 
   const transcribePrompt =
     'Automatically detect the spoken language(s) and transcribe this audio verbatim in its exact original language without translating or adding commentary. Output only the spoken transcript. If there is only silence or background noise with no speech, output an empty string.';
 
   let lastErr: unknown = new Error(
-    hasOpenRouter
-      ? 'OpenRouter audio transcription failed.'
-      : 'OPENROUTER_API_KEY is not configured on the server.'
+    hasGemini || hasOpenRouter
+      ? 'Audio transcription failed.'
+      : 'GEMINI_API_KEY or OPENROUTER_API_KEY is not configured on the server.'
   );
 
-  if (!hasOpenRouter) {
-    throw lastErr instanceof Error ? lastErr : new Error('OPENROUTER_API_KEY is not configured on the server.');
+  if (!hasGemini && !hasOpenRouter) {
+    throw lastErr instanceof Error
+      ? lastErr
+      : new Error('GEMINI_API_KEY or OPENROUTER_API_KEY is not configured on the server.');
   }
 
   for (const prov of order) {
+    if (prov === 'google' && hasGemini) {
+      try {
+        const res = await transcribeAudioWithGemini({
+          audioBase64: params.audioBase64,
+          mimeType: params.mimeType,
+        });
+        return { transcript: res.transcript, provider: 'google' };
+      } catch (err) {
+        lastErr = err;
+      }
+    }
     if (prov === 'openrouter' && hasOpenRouter) {
       try {
         const res = await transcribeAudioViaOpenRouter({
@@ -3784,54 +3860,68 @@ export async function transcribeAudioAuto(params: {
   throw lastErr instanceof Error ? lastErr : new Error(formatProviderError(lastErr));
 }
 
+function resolveGeminiSpeechStyleHint(emotion?: string, customStyle?: string): string | undefined {
+  if (customStyle && customStyle.trim()) return customStyle.trim();
+  switch ((emotion || '').trim().toLowerCase()) {
+    case 'cheerful':
+    case 'energetic':
+    case 'excited':
+      return 'Warm, bright, enthusiastic and engaging tone';
+    case 'storytelling':
+      return 'Expressive, natural, captivating storyteller pace';
+    case 'serious':
+    case 'authoritative':
+      return 'Clear, crisp, authoritative news-anchor clarity';
+    case 'calm':
+      return 'Gentle, soothing, calm and relaxed delivery';
+    default:
+      return undefined;
+  }
+}
+
 export async function synthesizeSpeechWithGemini(params: {
   text: string;
   voiceName?: GeminiVoiceName;
+  emotion?: string;
+  style?: string;
 }): Promise<{ audioBase64: string; mimeType: 'audio/wav' }> {
-  const ai = getGeminiClient('v1beta');
+  const audioAi = getAudioAiClient();
   const voiceName: GeminiVoiceName = params.voiceName || 'Kore';
-
-  const runTts = async (includeSpeechConfig: boolean) => {
-    const config: Record<string, unknown> = {
-      responseModalities: ['AUDIO'],
-    };
-    if (includeSpeechConfig) {
-      config.speechConfig = {
-        voiceConfig: {
-          prebuiltVoiceConfig: { voiceName },
-        },
-      };
-    }
-    return ai.models.generateContent({
-      model: 'gemini-3.8-flash-lite-tts',
-      contents: [
-        {
-          role: 'user',
-          parts: [{ text: params.text }],
-        },
-      ],
-      config: config as Parameters<typeof ai.models.generateContent>[0]['config'],
-    });
-  };
+  const styleHint = resolveGeminiSpeechStyleHint(params.emotion, params.style);
 
   try {
-    let response;
-    try {
-      response = await runTts(true);
-    } catch (firstErr) {
-      const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
-      if (msg.includes('speechConfig') || msg.includes('Cannot find field')) {
-        response = await runTts(false);
-      } else {
-        throw firstErr;
-      }
-    }
+    const interaction = await audioAi.interactions.create({
+      model: 'gemini-3.8-flash-lite-tts',
+      input: [
+        {
+          type: 'text',
+          text: params.text,
+          ...(styleHint
+            ? {
+                annotations: [
+                  {
+                    type: 'speech_metadata' as const,
+                    style: styleHint,
+                  },
+                ],
+              }
+            : {}),
+        },
+      ],
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: [
+          {
+            voice: voiceName,
+          },
+        ],
+      },
+      store: false,
+    });
 
-    const base64Audio =
-      response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-
+    const base64Audio = interaction.output_audio?.data;
     if (!base64Audio) {
-      throw new Error('Speech synthesis did not return audio data.');
+      throw new Error('Google AI Studio TTS did not return audio data.');
     }
 
     return {

@@ -626,6 +626,13 @@ function ensureMotionBridgeInHtml(
 ): string {
   const subtitleGuardStyle = `
 <style id="sosta-subtitle-guard">
+html, body {
+  width: 100% !important;
+  height: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+}
 @keyframes sostaSubFade {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
@@ -1349,7 +1356,7 @@ DO NOT use a generic repetitive template — design a unique, agency-grade visua
   - Use spring-like easing (overshoot + settle) and never repeat the same layout on two consecutive scenes.
 
 MANDATORY RULES:
-1. Fill 100vw x 100vh responsively (${width}x${height}, ${params.aspectRatio}) with zero external CDN dependencies (use 'Noto Serif Bengali', 'Inter', system-ui).
+1. Fill 100% x 100% of the viewport (${width}x${height}, ${params.aspectRatio}) edge-to-edge (html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; } and root #stage/SVG/canvas set to width: 100%; height: 100%, NEVER fixed 360px/400px narrow cards) with zero external CDN dependencies (use 'Noto Serif Bengali', 'Inter', system-ui).
 2. Define \`window.__motionRender = function(timeSec) { ... }\` to deterministically animate EVERY scene, SVG element, transform, opacity, and chart for any \`timeSec\` (0 to ${duration}).
 3. Listen for \`window.addEventListener('message', (e) => { if (e.data?.type === 'motion-seek') { currentT = Number(e.data.timeSec)||0; playing = Boolean(e.data.playing); window.__motionRender(currentT); } })\` and run a \`requestAnimationFrame\` loop only when \`playing === true\`.
 4. SUBTITLE & CLEAN FRAME RULE (CRITICAL): NEVER place a giant opaque/white box or huge text over the center of the screen! Keep the center 75% completely clear for the animated SVG/illustration. Subtitles/captions MUST be compact (10px font-size, transparent background with crisp text-shadow, max 2 lines at a time at bottom: 4%, animating smoothly in 2-line chunks). NEVER draw "Scene 1/6" badges, artificial timecodes/timers (e.g. "00:00", "00 : 00"), or fake studio header/footer bars (e.g. "MODEL / STUDIO", "SOSTA / MOTION SERIES") inside the video frame. Keep the canvas 100% pure visual storytelling.

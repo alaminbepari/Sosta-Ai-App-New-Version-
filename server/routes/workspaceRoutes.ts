@@ -33,6 +33,7 @@ import type {
   SubscriptionPlanRecord,
 } from '../../shared/types';
 import { detectUnifiedChatIntent } from '../../shared/unifiedChatIntent';
+import { needsPreBuildClarification } from '../../shared/clarifyProtocol';
 import { detectAutoWebResearch } from '../../shared/autoWebIntent';
 import { detectPowerAutoIntent } from '../../shared/powerAutoIntent';
 import { normalizeBanglishPrompt } from '../../shared/banglishNormalizer';
@@ -284,7 +285,7 @@ function mapModelRow(
   const providerSlug = String(r.provider_slug) as AIModelRecord['providerSlug'];
   const envKeyName = String(r.env_key_name);
   const capabilities = JSON.parse(String(r.capabilities_json || '["chat"]')) as string[];
-  const modelKey = String(r.model_key);
+  const modelKey = String(r.model_key).trim().replace(/^~+/, '');
   const model: AIModelRecord = {
     id: String(r.id),
     providerId: String(r.provider_id),
@@ -343,7 +344,7 @@ workspaceRouter.get('/public/catalog', async (_req, res) => {
     .filter(
       (m) =>
         isModelVisibleForFamilySettings(m, publicRuntimeConfig.providerFamilyVisibility) &&
-        (!isChatCapableModel(m) || m.providerSlug === 'openrouter')
+        m.providerSlug === 'openrouter'
     );
 
   res.json({
@@ -357,9 +358,11 @@ workspaceRouter.get('/public/catalog', async (_req, res) => {
     runtimeConfig: {
       ...publicRuntimeConfig,
       voiceServerAvailable:
+        isProviderEnvConfigured('GEMINI_API_KEY') ||
         isProviderEnvConfigured('CARTESIA_API_KEY') ||
         isProviderEnvConfigured('ELEVENLABS_API_KEY') ||
         isProviderEnvConfigured('OPENROUTER_API_KEY'),
+      voiceCloningAvailable: isProviderEnvConfigured('ELEVENLABS_API_KEY'),
     },
     bdtRate: (await getManualPaymentConfig()).bdtRate,
   });
@@ -810,8 +813,17 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
     capabilityOverride: parsed.data.capability,
     hasExistingCodingArtifacts: guestHasExistingCoding,
   });
-  const effectiveGuestMode: 'chat' | 'writing' | 'coding' =
-    guestIntent.kind === 'coding' ? 'coding' : parsed.data.mode;
+  const holdGuestForClarification = needsPreBuildClarification({
+    prompt: parsed.data.content,
+    mode: parsed.data.mode,
+    history: (parsed.data.history ?? []).map((m) => ({ role: m.role, content: m.content })),
+    hasExistingCodingArtifacts: guestHasExistingCoding,
+  });
+  const effectiveGuestMode: 'chat' | 'writing' | 'coding' = holdGuestForClarification
+    ? 'chat'
+    : guestIntent.kind === 'coding'
+      ? 'coding'
+      : parsed.data.mode;
   const trioConfig = await getTrioAgentConfig();
   const guestTrioDecision = shouldActivateTrioAgent({
     config: trioConfig,
@@ -1152,7 +1164,7 @@ workspaceRouter.get('/models', requireAuth, async (req, res) => {
     .filter(
       (m) =>
         isModelVisibleForFamilySettings(m, runtime.providerFamilyVisibility) &&
-        (!isChatCapableModel(m) || m.providerSlug === 'openrouter')
+        m.providerSlug === 'openrouter'
     );
 
   res.json({ models: visibleModels });
@@ -1806,7 +1818,17 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
     capabilityOverride: parsed.data.capability,
     hasExistingCodingArtifacts: hasCodingHistory,
   });
-  const effectiveAuthMode = authIntent.kind === 'coding' ? 'coding' : parsed.data.mode;
+  const holdAuthForClarification = needsPreBuildClarification({
+    prompt: parsed.data.content,
+    mode: parsed.data.mode,
+    history: historyRows.map((m) => ({ role: m.role, content: m.content })),
+    hasExistingCodingArtifacts: hasCodingHistory,
+  });
+  const effectiveAuthMode = holdAuthForClarification
+    ? 'chat'
+    : authIntent.kind === 'coding'
+      ? 'coding'
+      : parsed.data.mode;
   const authTrioConfig = await getTrioAgentConfig();
   const authTrioDecision = shouldActivateTrioAgent({
     config: authTrioConfig,
@@ -3108,12 +3130,13 @@ workspaceRouter.post('/voice/transcribe', optionalAuth, voiceRateLimit, async (r
     return;
   }
 
+  const geminiVoiceReady = Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
   const openrouterVoiceReady =
     await isProviderActiveBySlug('openrouter') && Boolean(resolveProviderApiKey('OPENROUTER_API_KEY'));
 
-  if (!openrouterVoiceReady) {
+  if (!geminiVoiceReady && !openrouterVoiceReady) {
     res.status(503).json({
-      error: 'Voice transcription requires OPENROUTER_API_KEY to be configured on the server.',
+      error: 'Voice transcription requires Google AI Studio GEMINI_API_KEY or OPENROUTER_API_KEY on the server.',
     });
     return;
   }
@@ -3135,12 +3158,17 @@ workspaceRouter.post('/voice/transcribe', optionalAuth, voiceRateLimit, async (r
   const startedAt = Date.now();
 
   try {
-    const result = await transcribeAudioViaOpenRouter({
-      audioBase64: parsed.data.audioBase64,
-      mimeType: normalizedMime,
-      prompt:
-        'Automatically detect the spoken language(s) and transcribe this audio verbatim in its exact original language without translating or adding commentary. Output only the spoken transcript. If there is only silence or background noise with no speech, output an empty string.',
-    });
+    const result = geminiVoiceReady
+      ? await transcribeAudioWithGemini({
+          audioBase64: parsed.data.audioBase64,
+          mimeType: normalizedMime,
+        })
+      : await transcribeAudioViaOpenRouter({
+          audioBase64: parsed.data.audioBase64,
+          mimeType: normalizedMime,
+          prompt:
+            'Automatically detect the spoken language(s) and transcribe this audio verbatim in its exact original language without translating or adding commentary. Output only the spoken transcript. If there is only silence or background noise with no speech, output an empty string.',
+        });
     if (!req.authUser) {
       await incrementGuestChatCount(getGuestVoiceKeys(req));
     } else if (userId && !isAdmin && transcribeCredits > 0) {
@@ -3194,13 +3222,12 @@ workspaceRouter.post('/voice/speak', optionalAuth, voiceRateLimit, async (req, r
     return;
   }
 
-  const geminiVoiceReady =
-    await isProviderActiveBySlug('google') && Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
+  const geminiVoiceReady = Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
   const hasAnyTtsProvider = geminiVoiceReady || isAnyServerTtsConfigured();
 
   if (!hasAnyTtsProvider) {
     res.status(503).json({
-      error: 'Neural speech output requires an active TTS provider; using browser speech fallback.',
+      error: 'Neural speech output requires Google AI Studio GEMINI_API_KEY or an active TTS provider.',
     });
     return;
   }
@@ -3223,33 +3250,42 @@ workspaceRouter.post('/voice/speak', optionalAuth, voiceRateLimit, async (req, r
   try {
     let audioBase64 = '';
     let mimeType = 'audio/wav';
+    let lastTtsError: unknown = null;
 
-    try {
-      const tts = await synthesizeMotionTtsClip({
-        text: cleanText,
-        voiceName: parsed.data.voiceName ?? 'Kore',
-        signal: AbortSignal.timeout(20_000),
-      });
-      const match = /^data:([^;]+);base64,(.+)$/i.exec(tts.audioDataUrl);
-      if (match) {
-        mimeType = match[1];
-        audioBase64 = match[2];
+    if (geminiVoiceReady) {
+      try {
+        const result = await synthesizeSpeechWithGemini({
+          text: cleanText,
+          voiceName: parsed.data.voiceName ?? 'Kore',
+        });
+        audioBase64 = result.audioBase64;
+        mimeType = result.mimeType;
+      } catch (err) {
+        lastTtsError = err;
       }
-    } catch {
-      // Fall through to direct Gemini speech backup if configured
-    }
-
-    if (!audioBase64 && geminiVoiceReady) {
-      const result = await synthesizeSpeechWithGemini({
-        text: cleanText,
-        voiceName: parsed.data.voiceName ?? 'Kore',
-      });
-      audioBase64 = result.audioBase64;
-      mimeType = result.mimeType;
     }
 
     if (!audioBase64) {
-      throw new Error('Speech engine returned an invalid audio format.');
+      try {
+        const tts = await synthesizeMotionTtsClip({
+          text: cleanText,
+          voiceName: parsed.data.voiceName ?? 'Kore',
+          signal: AbortSignal.timeout(20_000),
+        });
+        const match = /^data:([^;]+);base64,(.+)$/i.exec(tts.audioDataUrl);
+        if (match) {
+          mimeType = match[1];
+          audioBase64 = match[2];
+        }
+      } catch (err) {
+        lastTtsError = err;
+      }
+    }
+
+    if (!audioBase64) {
+      throw lastTtsError instanceof Error
+        ? lastTtsError
+        : new Error('Speech engine returned an invalid audio format.');
     }
 
     if (!req.authUser) {
@@ -5980,7 +6016,7 @@ workspaceRouter.post('/motion-video/direct-produce', requireAuth, aiRateLimit, a
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid video parameters.' });
     return;
   }
-  if (!checkMotionVideoAccess(req, res, parsed.data.durationSec)) return;
+  if (!(await checkMotionVideoAccess(req, res, parsed.data.durationSec))) return;
 
   const controller = new AbortController();
   let timedOut = false;
@@ -6035,7 +6071,7 @@ workspaceRouter.post('/motion-video/script', requireAuth, aiRateLimit, async (re
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid script parameters.' });
     return;
   }
-  if (!checkMotionVideoAccess(req, res, parsed.data.durationSec)) return;
+  if (!(await checkMotionVideoAccess(req, res, parsed.data.durationSec))) return;
 
   const controller = new AbortController();
   let timedOut = false;
@@ -6087,7 +6123,7 @@ workspaceRouter.post('/motion-video/revise-script', requireAuth, aiRateLimit, as
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid script revision request.' });
     return;
   }
-  if (!checkMotionVideoAccess(req, res, parsed.data.script.totalDurationSec)) return;
+  if (!(await checkMotionVideoAccess(req, res, parsed.data.script.totalDurationSec))) return;
 
   const controller = new AbortController();
   let timedOut = false;
@@ -6132,7 +6168,7 @@ workspaceRouter.post('/motion-video/produce', requireAuth, aiRateLimit, async (r
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid approved voiceover script.' });
     return;
   }
-  if (!checkMotionVideoAccess(req, res, parsed.data.script.totalDurationSec)) return;
+  if (!(await checkMotionVideoAccess(req, res, parsed.data.script.totalDurationSec))) return;
 
   const controller = new AbortController();
   let timedOut = false;
@@ -6179,7 +6215,7 @@ workspaceRouter.post('/motion-video/revise-animation', requireAuth, aiRateLimit,
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid animation revision request.' });
     return;
   }
-  if (!checkMotionVideoAccess(req, res, parsed.data.storyboard.targetDurationSec)) return;
+  if (!(await checkMotionVideoAccess(req, res, parsed.data.storyboard.targetDurationSec))) return;
 
   const controller = new AbortController();
   let timedOut = false;
@@ -6225,7 +6261,7 @@ workspaceRouter.post('/motion-video/storyboard', requireAuth, aiRateLimit, async
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid storyboard parameters.' });
     return;
   }
-  if (!checkMotionVideoAccess(req, res, parsed.data.durationSec)) return;
+  if (!(await checkMotionVideoAccess(req, res, parsed.data.durationSec))) return;
 
   const controller = new AbortController();
   let timedOut = false;
@@ -6269,7 +6305,7 @@ workspaceRouter.post('/motion-video/revise', requireAuth, aiRateLimit, async (re
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid revision request.' });
     return;
   }
-  if (!checkMotionVideoAccess(req, res, parsed.data.storyboard.targetDurationSec)) return;
+  if (!(await checkMotionVideoAccess(req, res, parsed.data.storyboard.targetDurationSec))) return;
 
   const controller = new AbortController();
   let timedOut = false;
@@ -6311,7 +6347,7 @@ workspaceRouter.post('/motion-video/render-code', requireAuth, aiRateLimit, asyn
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid approved storyboard.' });
     return;
   }
-  if (!checkMotionVideoAccess(req, res, parsed.data.storyboard.targetDurationSec)) return;
+  if (!(await checkMotionVideoAccess(req, res, parsed.data.storyboard.targetDurationSec))) return;
 
   const controller = new AbortController();
   let timedOut = false;
@@ -7072,7 +7108,7 @@ workspaceRouter.post(
   aiRateLimit,
   async (req, res) => {
     if (await enforceMaintenanceGate(req, res)) return;
-    if (!checkMotionVideoAccess(req, res)) return;
+    if (!(await checkMotionVideoAccess(req, res))) return;
     const isAdmin = req.authUser?.role === 'admin';
     if (!isAdmin) {
       const snap = await getUserCreditQuotaSnapshot(req.authUser!.id);
@@ -7125,6 +7161,51 @@ workspaceRouter.post(
 // Autonomous Agentic Motion Video Background Jobs (survives chat switches,
 // network drops, tab close, phone sleep, and server restarts)
 // ───────────────────────────────────────────────────────────────────────────
+const approvedMotionPlanSchema = z.object({
+  title: z.string().trim().min(1).max(180),
+  voiceoverScript: z.string().trim().min(2).max(20000),
+  bgmMood: z
+    .enum(['upbeat-cartoon', 'emotional-story', 'village-folk', 'tech-pulse', 'cinematic-epic'])
+    .optional()
+    .default('upbeat-cartoon'),
+  colorPalette: z
+    .object({
+      background: z.string().max(40).default('#0B0F19'),
+      surface: z.string().max(40).default('#141B2D'),
+      primary: z.string().max(40).default('#F8FAFC'),
+      accent: z.string().max(40).default('#F59E0B'),
+      text: z.string().max(40).default('#FFFFFF'),
+    })
+    .optional(),
+  scenes: z
+    .array(
+      z.object({
+        id: z.string().max(64),
+        title: z.string().max(180),
+        startSec: z.number().min(0).max(3600),
+        endSec: z.number().min(0).max(3600),
+        visualBeat: z.string().max(1600),
+        caption: z.string().max(500),
+        sfxCue: z.enum(['whoosh', 'pop', 'impact', 'chime', 'riser', 'click', 'none']).optional(),
+      })
+    )
+    .min(1)
+    .max(40),
+  subtitles: z
+    .array(
+      z.object({
+        id: z.string().max(64),
+        text: z.string().max(500),
+        startSec: z.number().min(0).max(3600),
+        endSec: z.number().min(0).max(3600),
+      })
+    )
+    .max(200)
+    .optional()
+    .default([]),
+  directorNotes: z.string().max(1600).optional().default(''),
+});
+
 const createMotionVideoJobSchema = z.object({
   sessionId: z.string().trim().min(1).max(120),
   prompt: z.string().trim().min(2, 'Please write a video idea first.').max(4000),
@@ -7133,11 +7214,12 @@ const createMotionVideoJobSchema = z.object({
   animationModelId: z.string().trim().max(120).optional().default('auto'),
   continuityContext: z.string().trim().max(600).optional(),
   referenceUrl: z.string().trim().max(600).optional(),
+  approvedPlan: approvedMotionPlanSchema.optional(),
 });
 
 workspaceRouter.post('/motion-video/jobs', requireAuth, aiRateLimit, async (req, res) => {
   if (await enforceMaintenanceGate(req, res)) return;
-  if (!checkMotionVideoAccess(req, res)) return;
+  if (!(await checkMotionVideoAccess(req, res))) return;
 
   const parsed = createMotionVideoJobSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
@@ -7173,7 +7255,19 @@ workspaceRouter.post('/motion-video/jobs', requireAuth, aiRateLimit, async (req,
       : '';
     const combinedContinuity =
       [parsed.data.continuityContext?.trim(), refTag].filter(Boolean).join('\n') || undefined;
-    const job = enqueueMotionVideoJob({
+    const normalizedApprovedPlan = parsed.data.approvedPlan
+      ? {
+          ...parsed.data.approvedPlan,
+          colorPalette: parsed.data.approvedPlan.colorPalette || {
+            background: '#0B0F19',
+            surface: '#141B2D',
+            primary: '#F8FAFC',
+            accent: '#F59E0B',
+            text: '#FFFFFF',
+          },
+        }
+      : undefined;
+    const job = await enqueueMotionVideoJob({
       userId: req.authUser!.id,
       sessionId: parsed.data.sessionId,
       prompt: parsed.data.prompt,
@@ -7181,6 +7275,7 @@ workspaceRouter.post('/motion-video/jobs', requireAuth, aiRateLimit, async (req,
       storyModelId: safeStoryModelId,
       animationModelId: safeAnimationModelId,
       continuityContext: combinedContinuity,
+      approvedPlan: normalizedApprovedPlan,
     });
     res.status(202).json({ job });
   } catch (err) {
@@ -7193,7 +7288,7 @@ workspaceRouter.post('/motion-video/jobs', requireAuth, aiRateLimit, async (req,
 workspaceRouter.get('/motion-video/jobs', requireAuth, async (req, res) => {
   const limitRaw = Number(req.query.limit);
   const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(50, limitRaw) : 30;
-  const jobs = listUserMotionJobs(req.authUser!.id, limit);
+  const jobs = await listUserMotionJobs(req.authUser!.id, limit);
   res.json({ jobs });
 });
 
@@ -7203,7 +7298,7 @@ workspaceRouter.get('/motion-video/jobs/:id', requireAuth, async (req, res) => {
     res.status(400).json({ error: 'Invalid job ID.' });
     return;
   }
-  const job = getUserMotionJob(req.authUser!.id, jobId);
+  const job = await getUserMotionJob(req.authUser!.id, jobId);
   if (!job) {
     res.status(404).json({ error: 'Motion video job not found.' });
     return;
@@ -7213,14 +7308,14 @@ workspaceRouter.get('/motion-video/jobs/:id', requireAuth, async (req, res) => {
 
 workspaceRouter.post('/motion-video/jobs/:id/retry', requireAuth, aiRateLimit, async (req, res) => {
   if (await enforceMaintenanceGate(req, res)) return;
-  if (!checkMotionVideoAccess(req, res)) return;
+  if (!(await checkMotionVideoAccess(req, res))) return;
 
   const jobId = String(req.params.id || '').trim();
   if (!jobId || jobId.length > 120) {
     res.status(400).json({ error: 'Invalid job ID.' });
     return;
   }
-  const job = retryUserMotionJob(req.authUser!.id, jobId);
+  const job = await retryUserMotionJob(req.authUser!.id, jobId);
   if (!job) {
     res.status(404).json({ error: 'Motion video job not found.' });
     return;
@@ -7234,7 +7329,7 @@ workspaceRouter.post('/motion-video/jobs/:id/cancel', requireAuth, async (req, r
     res.status(400).json({ error: 'Invalid job ID.' });
     return;
   }
-  const job = cancelUserMotionJob(req.authUser!.id, jobId);
+  const job = await cancelUserMotionJob(req.authUser!.id, jobId);
   if (!job) {
     res.status(404).json({ error: 'Motion video job not found.' });
     return;
@@ -7271,7 +7366,7 @@ workspaceRouter.post(
   }),
   async (req, res) => {
     if (await enforceMaintenanceGate(req, res)) return;
-    if (!checkMotionVideoAccess(req, res)) return;
+    if (!(await checkMotionVideoAccess(req, res))) return;
 
     const bodyBuf = req.body;
     if (!Buffer.isBuffer(bodyBuf) || bodyBuf.length < 32 || !isValidVideoContainerHeader(bodyBuf)) {

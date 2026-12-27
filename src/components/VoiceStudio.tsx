@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  AlertCircle,
   Check,
   Copy,
   Download,
@@ -32,6 +33,7 @@ type VoiceStudioTab = 'tts' | 'clone' | 'stt';
 interface VoiceStudioProps {
   activeSessionId?: string | null;
   onActiveSessionChange?: (sessionId: string | null) => void;
+  voiceCloningAvailable?: boolean;
 }
 
 const BUILTIN_VOICES: Array<{ value: string; label: string; hint: string }> = [
@@ -291,7 +293,11 @@ function VoiceClipCard({
   );
 }
 
-export function VoiceStudio({ activeSessionId, onActiveSessionChange }: VoiceStudioProps) {
+export function VoiceStudio({
+  activeSessionId,
+  onActiveSessionChange,
+  voiceCloningAvailable = false,
+}: VoiceStudioProps) {
   const [tab, setTab] = useState<VoiceStudioTab>('tts');
   const [sessionId, setSessionId] = useState<string>(() => activeSessionId || createEmptyVoiceSessionId());
   const [clips, setClips] = useState<VoiceClipItem[]>([]);
@@ -439,6 +445,12 @@ export function VoiceStudio({ activeSessionId, onActiveSessionChange }: VoiceStu
 
   const handleCloneVoice = async (e?: FormEvent) => {
     e?.preventDefault();
+    if (!voiceCloningAvailable) {
+      setError(
+        'Voice Cloning requires ELEVENLABS_API_KEY in Settings > Secrets. Text to Speech and Voice to Text are ready via Google AI Studio Voice.',
+      );
+      return;
+    }
     if (!cloneName.trim() || !cloneFile || busy) return;
     setBusy(true);
     setError(null);
@@ -657,28 +669,45 @@ export function VoiceStudio({ activeSessionId, onActiveSessionChange }: VoiceStu
 
           {tab === 'clone' && (
             <form onSubmit={(e) => void handleCloneVoice(e)} className="space-y-2">
+              {!voiceCloningAvailable && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/8 px-3 py-2 flex items-start gap-2 text-[11px] text-amber-800 dark:text-amber-300">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>
+                    Voice Cloning requires ElevenLabs (<span className="font-mono">ELEVENLABS_API_KEY</span>) in Settings &gt; Secrets. Text to Speech and Voice to Text are active via Google AI Studio Voice.
+                  </span>
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-1.5">
                 <input
                   type="text"
                   value={cloneName}
+                  disabled={!voiceCloningAvailable || busy}
                   onChange={(e) => setCloneName(e.target.value)}
                   placeholder="Voice Name (e.g. My Bangla Voice)"
-                  className="flex-1 min-w-[160px] h-7 px-3 rounded-full border border-transparent bg-black/[0.04] dark:bg-white/[0.06] text-[11px] focus:outline-none focus:bg-black/[0.07] dark:focus:bg-white/[0.1]"
+                  className="flex-1 min-w-[160px] h-7 px-3 rounded-full border border-transparent bg-black/[0.04] dark:bg-white/[0.06] text-[11px] focus:outline-none focus:bg-black/[0.07] dark:focus:bg-white/[0.1] disabled:opacity-50 disabled:cursor-not-allowed"
                 />
-                <label className="inline-flex items-center justify-center gap-1.5 h-7 px-3 rounded-full border border-transparent bg-black/[0.04] dark:bg-white/[0.06] hover:bg-black/[0.08] dark:hover:bg-white/[0.1] text-[11px] font-medium cursor-pointer max-w-[190px] truncate">
+                <label
+                  className={`inline-flex items-center justify-center gap-1.5 h-7 px-3 rounded-full border border-transparent bg-black/[0.04] dark:bg-white/[0.06] text-[11px] font-medium max-w-[190px] truncate ${
+                    !voiceCloningAvailable || busy
+                      ? 'opacity-50 cursor-not-allowed'
+                      : 'hover:bg-black/[0.08] dark:hover:bg-white/[0.1] cursor-pointer'
+                  }`}
+                >
                   <Upload className="w-3 h-3 shrink-0" />
                   <span className="truncate">{cloneFile ? cloneFile.name : 'Upload Sample'}</span>
                   <input
                     type="file"
                     accept="audio/*"
+                    disabled={!voiceCloningAvailable || busy}
                     className="hidden"
                     onChange={(e) => void handleFilePick(e, 'clone')}
                   />
                 </label>
                 <button
                   type="button"
+                  disabled={!voiceCloningAvailable || busy}
                   onClick={() => void toggleRecording('clone')}
-                  className={`inline-flex items-center gap-1 h-7 px-3 rounded-full text-[11px] font-semibold cursor-pointer ${
+                  className={`inline-flex items-center gap-1 h-7 px-3 rounded-full text-[11px] font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                     recordingFor === 'clone'
                       ? 'bg-rose-500 text-white animate-pulse'
                       : 'bg-black/[0.04] dark:bg-white/[0.06] hover:bg-black/[0.08] dark:hover:bg-white/[0.1]'
@@ -694,11 +723,17 @@ export function VoiceStudio({ activeSessionId, onActiveSessionChange }: VoiceStu
                 </p>
                 <button
                   type="submit"
-                  disabled={busy || !cloneName.trim() || !cloneFile}
-                  className="inline-flex items-center gap-1.5 h-7 px-3.5 rounded-full bg-gradient-to-r from-emerald-500 to-teal-600 text-white text-[11px] font-semibold shadow-xs hover:opacity-95 disabled:opacity-45 cursor-pointer shrink-0"
+                  disabled={!voiceCloningAvailable || busy || !cloneName.trim() || !cloneFile}
+                  className="inline-flex items-center gap-1.5 h-7 px-3.5 rounded-full bg-gradient-to-r from-emerald-500 to-teal-600 text-white text-[11px] font-semibold shadow-xs hover:opacity-95 disabled:opacity-45 cursor-pointer shrink-0 disabled:cursor-not-allowed"
                 >
                   {busy ? <Loader2 className="w-3 h-3 animate-spin" /> : <UserPlus className="w-3 h-3" />}
-                  <span>{busy ? 'Cloning...' : 'Clone Voice'}</span>
+                  <span>
+                    {!voiceCloningAvailable
+                      ? 'ElevenLabs Key Required'
+                      : busy
+                        ? 'Cloning...'
+                        : 'Clone Voice'}
+                  </span>
                 </button>
               </div>
             </form>

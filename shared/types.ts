@@ -318,6 +318,7 @@ export interface RuntimeConfigMap {
   backgroundModelId?: string;
   appColorTheme?: AppColorThemeId;
   voiceServerAvailable?: boolean;
+  voiceCloningAvailable?: boolean;
   openrouterProfitMarginPercent?: number;
   providerFamilyVisibility?: Record<string, boolean>;
   providerFamilyBranding?: Record<

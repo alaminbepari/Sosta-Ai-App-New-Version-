@@ -3,16 +3,17 @@
 
 @layer base {
   :root {
-    --font-display: "Inter", "Noto Serif Bengali", -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-body: "Inter", "Noto Serif Bengali", -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-mono: "Inter", "Noto Serif Bengali", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-display: "Plus Jakarta Sans", "Hind Siliguri", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-body: "Inter", "Hind Siliguri", "Noto Sans Bengali", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-bangla: "Hind Siliguri", "Noto Sans Bengali", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     --app-height: 100dvh;
     --sat: env(safe-area-inset-top, 0px);
     --sab: env(safe-area-inset-bottom, 0px);
   }
 
-  body, code, pre, textarea, input, select, button {
-    font-family: "Inter", "Noto Serif Bengali", -apple-system, BlinkMacSystemFont, sans-serif;
+  body, textarea, input, select, button {
+    font-family: var(--font-body);
   }
 
   html {
@@ -204,6 +205,7 @@
   width: 100%;
   max-width: 100%;
   min-width: 0;
+  font-family: var(--font-bangla);
   font-size: 16px;
   line-height: 1.7;
   overflow-wrap: anywhere;
@@ -211,7 +213,9 @@
 }
 
 .zelora-prose p {
-  margin-bottom: 0.75rem;
+  margin-top: 0;
+  margin-bottom: 1.125rem;
+  font-family: var(--font-bangla);
   font-size: 16px;
   line-height: 1.7;
 }
@@ -222,7 +226,8 @@
 
 .zelora-prose ul,
 .zelora-prose ol {
-  margin: 0.45rem 0 0.8rem 1.2rem;
+  margin: 0.75rem 0 1.15rem 0;
+  padding-left: 1.5rem;
   max-width: 100%;
 }
 
@@ -235,18 +240,32 @@
 }
 
 .zelora-prose li {
-  margin-bottom: 0.3rem;
+  margin-bottom: 0.45rem;
   line-height: 1.7;
+}
+
+.zelora-prose li > ul,
+.zelora-prose li > ol {
+  margin-top: 0.4rem;
+  margin-bottom: 0.4rem;
 }
 
 .zelora-prose h1,
 .zelora-prose h2,
-.zelora-prose h3 {
-  font-family: var(--font-display);
-  font-weight: 600;
-  margin-top: 1.1rem;
-  margin-bottom: 0.5rem;
+.zelora-prose h3,
+.zelora-prose h4 {
+  font-family: var(--font-bangla);
+  font-weight: 700;
+  margin-top: 1.5rem;
+  margin-bottom: 0.65rem;
+  line-height: 1.35;
   letter-spacing: -0.015em;
+}
+
+.zelora-prose > h1:first-child,
+.zelora-prose > h2:first-child,
+.zelora-prose > h3:first-child {
+  margin-top: 0;
 }
 
 .zelora-prose h1 {
@@ -268,13 +287,21 @@
 }
 
 .zelora-prose pre {
+  font-family: var(--font-mono);
   max-width: 100%;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
 }
 
+.zelora-prose pre code {
+  font-family: var(--font-mono);
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
 .zelora-prose hr {
-  margin: 1.15rem 0;
+  margin: 1.5rem 0;
   border: 0;
   border-top: 1px solid rgba(148, 163, 184, 0.25);
 }
@@ -283,15 +310,21 @@
   width: 100%;
   border-collapse: collapse;
   margin: 0;
-  font-size: 0.84375rem;
+  font-size: 0.875rem;
+  line-height: 1.55;
 }
 
 .zelora-prose th,
 .zelora-prose td {
-  padding: 0.6rem 0.85rem;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+  padding: 0.65rem 0.9rem;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.22);
   text-align: left;
   vertical-align: top;
+}
+
+.dark .zelora-prose th,
+.dark .zelora-prose td {
+  border-bottom-color: rgba(255, 255, 255, 0.09);
 }
 
 .zelora-prose tbody tr:last-child td {
@@ -301,6 +334,21 @@
 .zelora-prose th {
   font-weight: 600;
   white-space: nowrap;
+}
+
+@keyframes zelora-typing-bounce {
+  0%, 80%, 100% {
+    transform: translateY(0);
+    opacity: 0.4;
+  }
+  40% {
+    transform: translateY(-3px);
+    opacity: 1;
+  }
+}
+
+.zelora-typing-dot {
+  animation: zelora-typing-bounce 1.2s ease-in-out infinite;
 }
 
 /* Smoothly animate bottom composer safe-area dock when mobile soft keyboard opens/closes */

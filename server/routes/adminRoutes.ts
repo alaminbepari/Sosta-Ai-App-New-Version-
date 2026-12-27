@@ -3488,7 +3488,7 @@ const cloudRestorePayloadSchema = z.object({
 });
 
 adminRouter.get('/cloud-snapshot', async (_req, res) => {
-  res.json(exportAdminCloudSnapshot());
+  res.json(await exportAdminCloudSnapshot());
 });
 
 const cloudTokenSchema = z.object({
@@ -3564,7 +3564,7 @@ adminRouter.post('/cloud-restore', async (req, res) => {
         },
       });
     if (parsed.data.force) {
-      recordRestoreLog();
+      await recordRestoreLog();
     } else {
       await withSuppressedAdminModifiedTracking(recordRestoreLog);
     }
@@ -3574,7 +3574,7 @@ adminRouter.post('/cloud-restore', async (req, res) => {
     ok: true,
     restored: result.restored,
     sections: result.sections,
-    snapshot: exportAdminCloudSnapshot(),
+    snapshot: await exportAdminCloudSnapshot(),
   });
 });
 

@@ -38,6 +38,25 @@ export function useMotionJobSync(enabled: boolean): MotionJobSyncState {
   const pollTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
 
+  const hasLocalActiveJobs = () =>
+    loadSavedMotionSessions().some((s) =>
+      s.messages.some(
+        (m) => m.role === 'job' && m.status !== 'failed' && m.status !== 'canceled'
+      )
+    );
+
+  const schedulePoll = (delayMs: number) => {
+    if (pollTimerRef.current !== null) {
+      window.clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    if (mountedRef.current) {
+      pollTimerRef.current = window.setTimeout(() => {
+        void syncOnce();
+      }, delayMs);
+    }
+  };
+
   const syncOnce = useCallback(async () => {
     if (!enabled || !mountedRef.current) return;
     try {
@@ -111,18 +130,72 @@ export function useMotionJobSync(enabled: boolean): MotionJobSyncState {
         }
       }
 
-      // Schedule next poll ONLY while jobs are still actively rendering
+      // 3. Reconcile any local active job cards missing from server list (e.g., older/expired job)
+      const knownServerIds = new Set(jobs.map((j) => j.id));
+      for (const sess of loadSavedMotionSessions()) {
+        for (const msg of sess.messages) {
+          if (
+            msg.role === 'job' &&
+            msg.status !== 'failed' &&
+            msg.status !== 'canceled' &&
+            !knownServerIds.has(msg.jobId)
+          ) {
+            try {
+              const { job: detail } = await api.getMotionVideoJob(msg.jobId);
+              if (detail && detail.status === 'completed' && detail.result?.artifact) {
+                hydrateCompletedMotionJobIntoSavedSessions({
+                  jobId: detail.id,
+                  sessionId: detail.sessionId,
+                  prompt: detail.prompt,
+                  artifact: detail.result.artifact,
+                  audioUrl: detail.result.audioUrl,
+                  completedAt: detail.completedAt,
+                });
+              } else if (detail && detail.status !== 'completed') {
+                upsertMotionJobStatusInSavedSessions({
+                  id: detail.id,
+                  sessionId: detail.sessionId,
+                  prompt: detail.prompt,
+                  aspectRatio: detail.aspectRatio,
+                  status: detail.status,
+                  progressPct: detail.progressPct,
+                  stageMessage: detail.stageMessage,
+                  errorMessage: detail.errorMessage,
+                  createdAt: detail.createdAt,
+                });
+              }
+            } catch (err) {
+              const errMsg = err instanceof Error ? err.message : '';
+              if (/not found|404/i.test(errMsg)) {
+                upsertMotionJobStatusInSavedSessions({
+                  id: msg.jobId,
+                  sessionId: sess.id,
+                  prompt: msg.prompt,
+                  aspectRatio: msg.aspectRatio,
+                  status: 'failed',
+                  progressPct: msg.progressPct,
+                  stageMessage: 'Previous video job could not be found on server.',
+                  errorMessage: 'Previous session job expired — click Retry or start a new video.',
+                });
+              }
+            }
+          }
+        }
+      }
+
+      // Schedule next poll while jobs are actively rendering
       if (pollTimerRef.current !== null) {
         window.clearTimeout(pollTimerRef.current);
         pollTimerRef.current = null;
       }
-      if (activeJobs.length > 0 && mountedRef.current) {
-        pollTimerRef.current = window.setTimeout(() => {
-          void syncOnce();
-        }, 2800);
+      if ((activeJobs.length > 0 || hasLocalActiveJobs()) && mountedRef.current) {
+        schedulePoll(2800);
       }
     } catch {
-      // Offline or transient network error — automatically retries when online/visible
+      // Transient network error / rate limit — retry if local jobs are still waiting
+      if (hasLocalActiveJobs()) {
+        schedulePoll(4500);
+      }
     }
   }, [enabled]);
 

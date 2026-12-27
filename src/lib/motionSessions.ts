@@ -1,4 +1,8 @@
-import type { ClaudeMotionArtifact } from '../../shared/claudeMotionArtifact';
+import type {
+  ClaudeMotionArtifact,
+  ClaudeMotionDirectorPlan,
+  ClaudeMotionStyle,
+} from '../../shared/claudeMotionArtifact';
 import type {
   FacetalkAnimationPlan,
   FacetalkAspectRatio,
@@ -18,6 +22,24 @@ export type MotionBackgroundJobStatus =
 
 export type MotionChatItem =
   | { id: string; role: 'user'; text: string }
+  | {
+      id: string;
+      role: 'story-draft';
+      prompt: string;
+      aspectRatio: FacetalkAspectRatio;
+      style: ClaudeMotionStyle;
+      referenceUrl?: string;
+      plan: ClaudeMotionDirectorPlan;
+      gptModelUsed?: string;
+      approved?: boolean;
+      superseded?: boolean;
+      jobId?: string;
+    }
+  | {
+      id: string;
+      role: 'assistant-note';
+      text: string;
+    }
   | {
       id: string;
       role: 'voice';

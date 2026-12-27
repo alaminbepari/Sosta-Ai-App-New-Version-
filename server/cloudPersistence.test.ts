@@ -19,15 +19,15 @@ describe('Cloud Persistence Snapshot & Restore', () => {
         restoreFromCloudSnapshot,
       } from './server/cloudPersistence';
 
-      initDatabase();
+      await initDatabase();
 
       // 1. Fresh DB must NOT be marked as locally modified by admin yet
-      const initialState = hasLocalAdminModifications();
+      const initialState = await hasLocalAdminModifications();
       assert.equal(initialState.hasLocalAdminChanges, false);
 
       // 2. Startup-style restore from cloud backup (simulating container reset + Firestore hydration)
       const nowIso = new Date().toISOString();
-      const cloudRes = restoreFromCloudSnapshot(
+      const cloudRes = await restoreFromCloudSnapshot(
         {
           cloudUpdatedAt: nowIso,
           settings: {
@@ -193,9 +193,9 @@ describe('Cloud Persistence Snapshot & Restore', () => {
       assert.ok(cloudRes.sections.includes('accounts'));
 
       // Startup hydration must keep hasLocalAdminChanges = false until adminVault or an actual admin edit marks it
-      assert.equal(hasLocalAdminModifications().hasLocalAdminChanges, false);
+      assert.equal((await hasLocalAdminModifications()).hasLocalAdminChanges, false);
 
-      const exported = exportAdminCloudSnapshot();
+      const exported = await exportAdminCloudSnapshot();
       assert.equal(exported.settings.siteName, 'SostaAI Pro Cloud');
       assert.equal(exported.settings.maintenanceMode, true);
       assert.equal(exported.settings.openrouterProfitMarginPercent, 42);
@@ -210,14 +210,14 @@ describe('Cloud Persistence Snapshot & Restore', () => {
       assert.ok(exported.accounts.users.some((u) => u.email === 'member@example.com' && u.creditsBalance === 999999));
 
       // 3. Once admin modifies locally, stale older cloud backup must NOT overwrite newer local change
-      saveManualPaymentConfig({
+      await saveManualPaymentConfig({
         ...exported.payments.manualPayment,
         bkashNumber: '01900000000',
       });
-      markLocalAdminModified();
-      assert.equal(hasLocalAdminModifications().hasLocalAdminChanges, true);
+      await markLocalAdminModified();
+      assert.equal((await hasLocalAdminModifications()).hasLocalAdminChanges, true);
 
-      const staleAttempt = restoreFromCloudSnapshot(
+      const staleAttempt = await restoreFromCloudSnapshot(
         {
           cloudUpdatedAt: new Date(Date.now() - 60_000).toISOString(),
           payments: {
@@ -230,9 +230,11 @@ describe('Cloud Persistence Snapshot & Restore', () => {
         { onlyIfLocalUnmodified: true, markAsLocalModified: false }
       );
       assert.equal(staleAttempt.restored, false);
-      assert.equal(exportAdminCloudSnapshot().payments.manualPayment.bkashNumber, '01900000000');
+      assert.equal((await exportAdminCloudSnapshot()).payments.manualPayment.bkashNumber, '01900000000');
 
-      db.close();
+      if (typeof db.close === 'function') {
+        await db.close();
+      }
     `;
 
     try {
@@ -241,7 +243,7 @@ describe('Cloud Persistence Snapshot & Restore', () => {
         ['--import', 'tsx', '--input-type=module', '-e', script],
         {
           cwd: process.cwd(),
-          env: { ...process.env, DATABASE_PATH: tempDb },
+          env: { ...process.env, DATABASE_URL: '', DATABASE_PATH: tempDb, ENABLE_FIRESTORE_SYNC: 'true' },
           stdio: 'pipe',
         }
       );
@@ -284,24 +286,24 @@ describe('Cloud Persistence Snapshot & Restore', () => {
         hasLocalAdminModifications,
       } from './server/cloudPersistence';
 
-      initDatabase();
+      await initDatabase();
 
       // Verify restore_cloud_backup log alone does NOT mark DB as locally modified
-      const adminRow = db.prepare(\`SELECT id FROM users WHERE role = 'admin' LIMIT 1\`).get();
+      const adminRow = await db.prepare(\`SELECT id FROM users WHERE role = 'admin' LIMIT 1\`).get();
       if (adminRow?.id) {
-        db.prepare(\`
+        await db.prepare(\`
           INSERT INTO admin_activity_logs (id, admin_user_id, action, target_type, target_id, details_json, created_at)
           VALUES ('log-restore-only', ?, 'restore_cloud_backup', 'cloud', 'cloud', '{}', ?)
         \`).run(adminRow.id, new Date().toISOString());
       }
-      assert.equal(hasLocalAdminModifications().hasLocalAdminChanges, false);
+      assert.equal((await hasLocalAdminModifications()).hasLocalAdminChanges, false);
 
       // Admin disables a provider, models, provider family, Trio Agent, Visual Browser, Motion Video, File Studio, and built-in MCP connectors
-      db.prepare(\`UPDATE ai_providers SET is_active = 0 WHERE id = 'prov-openrouter'\`).run();
-      db.prepare(\`UPDATE ai_models SET is_active = 0 WHERE id IN ('mdl-or-gpt6-luna', 'mdl-or-claude-sonnet')\`).run();
-      saveProviderFamilyVisibility({ claude: false, grok: false });
+      await db.prepare(\`UPDATE ai_providers SET is_active = 0 WHERE id = 'prov-openrouter'\`).run();
+      await db.prepare(\`UPDATE ai_models SET is_active = 0 WHERE id IN ('mdl-or-gpt6-luna', 'mdl-or-claude-sonnet')\`).run();
+      await saveProviderFamilyVisibility({ claude: false, grok: false });
 
-      saveTrioAgentConfig({
+      await saveTrioAgentConfig({
         enabled: false,
         allowGuests: false,
         activationMode: 'code_studio_heavy_only',
@@ -313,14 +315,14 @@ describe('Cloud Persistence Snapshot & Restore', () => {
         planPolicies: {},
       });
 
-      saveVisualBrowserConfig({
+      await saveVisualBrowserConfig({
         enabled: false,
         allowGuests: false,
         maxChecksPerTurn: 2,
         allowedPlanSlugs: ['enterprise'],
       });
 
-      saveMotionVideoConfig({
+      await saveMotionVideoConfig({
         enabled: false,
         scriptModelId: 'auto',
         storyboardModelId: 'auto',
@@ -334,7 +336,7 @@ describe('Cloud Persistence Snapshot & Restore', () => {
         planModelIds: {},
       });
 
-      saveFileStudioConfig({
+      await saveFileStudioConfig({
         enabled: false,
         modelId: 'auto',
         imageMode: 'builtin_only',
@@ -348,8 +350,8 @@ describe('Cloud Persistence Snapshot & Restore', () => {
         allowedPlanSlugs: ['__none__'],
       });
 
-      const currentMcp = getMcpGlobalConfig();
-      saveMcpGlobalConfig({
+      const currentMcp = await getMcpGlobalConfig();
+      await saveMcpGlobalConfig({
         ...currentMcp,
         enabled: false,
         allowCustomUserServers: false,
@@ -358,21 +360,21 @@ describe('Cloud Persistence Snapshot & Restore', () => {
       });
 
       // Disable a built-in global MCP connector and restrict its plans
-      db.prepare(\`
+      await db.prepare(\`
         UPDATE mcp_servers
         SET is_enabled = 0, allowed_plan_slugs_json = '["pro","enterprise"]'
         WHERE id = 'mcp-builtin-web'
       \`).run();
 
       // Verify normalizeMcpGlobalConfig kept only core keys in SQLite JSON
-      const reloadedMcp = getMcpGlobalConfig();
+      const reloadedMcp = await getMcpGlobalConfig();
       assert.equal(reloadedMcp.enabled, false);
       assert.equal('builtinConnectorStates' in reloadedMcp, false);
 
-      markLocalAdminModified();
-      assert.equal(hasLocalAdminModifications().hasLocalAdminChanges, true);
+      await markLocalAdminModified();
+      assert.equal((await hasLocalAdminModifications()).hasLocalAdminChanges, true);
 
-      const snapshot = exportAdminCloudSnapshot();
+      const snapshot = await exportAdminCloudSnapshot();
       assert.ok(snapshot.settings.mcpGlobalConfig.builtinConnectorStates?.['mcp-builtin-web']);
       assert.equal(
         snapshot.settings.mcpGlobalConfig.builtinConnectorStates['mcp-builtin-web'].isEnabled,
@@ -421,7 +423,9 @@ describe('Cloud Persistence Snapshot & Restore', () => {
       assert.ok(mcpConfigFields.builtinConnectorStates);
 
       fs.writeFileSync(${JSON.stringify(snapshotFile)}, JSON.stringify(snapshot), 'utf8');
-      db.close();
+      if (typeof db.close === 'function') {
+        await db.close();
+      }
     `;
 
     const scriptB = `
@@ -440,11 +444,11 @@ describe('Cloud Persistence Snapshot & Restore', () => {
       import { exportAdminCloudSnapshot, restoreFromCloudSnapshot } from './server/cloudPersistence';
 
       // Brand-new SQLite DB (simulating fresh publish container)
-      initDatabase();
+      await initDatabase();
       const snapshot = JSON.parse(fs.readFileSync(${JSON.stringify(snapshotFile)}, 'utf8'));
 
       // Startup hydration only receives public settings + catalog (before admin visits Admin Panel)
-      const publicHydration = restoreFromCloudSnapshot(
+      const publicHydration = await restoreFromCloudSnapshot(
         {
           cloudUpdatedAt: snapshot.exportedAt,
           settings: snapshot.settings,
@@ -455,39 +459,41 @@ describe('Cloud Persistence Snapshot & Restore', () => {
       assert.equal(publicHydration.restored, true);
 
       // Verify EVERY disabled toggle survived into the fresh DB!
-      const provRow = db.prepare(\`SELECT is_active FROM ai_providers WHERE id = 'prov-openrouter'\`).get();
+      const provRow = await db.prepare(\`SELECT is_active FROM ai_providers WHERE id = 'prov-openrouter'\`).get();
       assert.equal(provRow?.is_active, 0);
 
-      const mdlRow = db.prepare(\`SELECT is_active FROM ai_models WHERE id = 'mdl-or-gpt6-luna'\`).get();
+      const mdlRow = await db.prepare(\`SELECT is_active FROM ai_models WHERE id = 'mdl-or-gpt6-luna'\`).get();
       assert.equal(mdlRow?.is_active, 0);
 
-      const famVis = getProviderFamilyVisibility();
+      const famVis = await getProviderFamilyVisibility();
       assert.equal(famVis.claude, false);
       assert.equal(famVis.grok, false);
 
-      assert.equal(getTrioAgentConfig().enabled, false);
-      assert.equal(getTrioAgentConfig().activationMode, 'code_studio_heavy_only');
-      assert.equal(getVisualBrowserConfig().enabled, false);
-      assert.equal(getMotionVideoConfig().enabled, false);
-      assert.equal(getMotionVideoConfig().voiceoverEnabled, false);
-      assert.equal(getFileStudioConfig().enabled, false);
-      assert.deepEqual(getFileStudioConfig().enabledFormats, ['pdf']);
-      assert.equal(getMcpGlobalConfig().enabled, false);
-      assert.equal(getMcpGlobalConfig().allowCustomUserServers, false);
+      assert.equal((await getTrioAgentConfig()).enabled, false);
+      assert.equal((await getTrioAgentConfig()).activationMode, 'code_studio_heavy_only');
+      assert.equal((await getVisualBrowserConfig()).enabled, false);
+      assert.equal((await getMotionVideoConfig()).enabled, false);
+      assert.equal((await getMotionVideoConfig()).voiceoverEnabled, false);
+      assert.equal((await getFileStudioConfig()).enabled, false);
+      assert.deepEqual((await getFileStudioConfig()).enabledFormats, ['pdf']);
+      assert.equal((await getMcpGlobalConfig()).enabled, false);
+      assert.equal((await getMcpGlobalConfig()).allowCustomUserServers, false);
 
       // Built-in MCP connector state must ALREADY be restored even from public appConfig/settings hydration!
-      const builtinWeb = db
+      const builtinWeb = await db
         .prepare(\`SELECT is_enabled, allowed_plan_slugs_json FROM mcp_servers WHERE id = 'mcp-builtin-web'\`)
         .get();
       assert.equal(builtinWeb?.is_enabled, 0);
       assert.deepEqual(JSON.parse(builtinWeb?.allowed_plan_slugs_json || '[]'), ['pro', 'enterprise']);
 
-      const reExport = exportAdminCloudSnapshot();
+      const reExport = await exportAdminCloudSnapshot();
       assert.equal(reExport.settings.trioAgentConfig.enabled, false);
       assert.equal(reExport.settings.motionVideoConfig.enabled, false);
       assert.equal(reExport.settings.fileStudioConfig?.enabled, false);
       assert.equal(reExport.settings.mcpGlobalConfig.enabled, false);
-      db.close();
+      if (typeof db.close === 'function') {
+        await db.close();
+      }
     `;
 
     try {
@@ -496,7 +502,7 @@ describe('Cloud Persistence Snapshot & Restore', () => {
         ['--import', 'tsx', '--input-type=module', '-e', scriptA],
         {
           cwd: process.cwd(),
-          env: { ...process.env, DATABASE_PATH: dbPathA },
+          env: { ...process.env, DATABASE_URL: '', DATABASE_PATH: dbPathA, ENABLE_FIRESTORE_SYNC: 'true' },
           stdio: 'pipe',
         }
       );
@@ -505,7 +511,7 @@ describe('Cloud Persistence Snapshot & Restore', () => {
         ['--import', 'tsx', '--input-type=module', '-e', scriptB],
         {
           cwd: process.cwd(),
-          env: { ...process.env, DATABASE_PATH: dbPathB },
+          env: { ...process.env, DATABASE_URL: '', DATABASE_PATH: dbPathB, ENABLE_FIRESTORE_SYNC: 'true' },
           stdio: 'pipe',
         }
       );
@@ -537,12 +543,12 @@ describe('Cloud Persistence Snapshot & Restore', () => {
       } from './server/db';
       import { exportAdminCloudSnapshot, buildFirestoreAdminCommitWrites } from './server/cloudPersistence';
 
-      initDatabase();
+      await initDatabase();
       const nowIso = new Date().toISOString();
       const laterIso = new Date(Date.now() + 30 * 86400000).toISOString();
 
       // Seed admin + 2 Gmail users
-      db.prepare(\`
+      await db.prepare(\`
         INSERT INTO users (
           id, email, password_hash, name, role, status, credits_balance, plan_id,
           billing_cycle, cycle_renews_at, default_model_id, created_at, updated_at
@@ -553,20 +559,20 @@ describe('Cloud Persistence Snapshot & Restore', () => {
       \`).run(laterIso, nowIso, nowIso, laterIso, nowIso, nowIso, laterIso, nowIso, nowIso);
 
       // Record a deleted user email so it never resurrects from stale profileOnly docs
-      recordDeletedUserEmail('deleted.user@gmail.com');
+      await recordDeletedUserEmail('deleted.user@gmail.com');
 
       // Seed subscription & payment for Alice
-      db.prepare(\`
+      await db.prepare(\`
         INSERT INTO subscriptions (id, user_id, plan_id, billing_cycle, status, gateway, current_period_start, current_period_end, created_at, updated_at)
         VALUES ('sub-alice-1', 'usr-gmail-1', 'plan-pro', 'yearly', 'active', 'bkash', ?, ?, ?, ?)
       \`).run(nowIso, laterIso, nowIso, nowIso);
-      db.prepare(\`
+      await db.prepare(\`
         INSERT INTO payments (id, user_id, plan_id, billing_cycle, amount_usd, currency, gateway, status, metadata_json, created_at, updated_at)
         VALUES ('pay-alice-1', 'usr-gmail-1', 'plan-pro', 'yearly', 149.0, 'USD', 'bkash', 'verified', '{}', ?, ?)
       \`).run(nowIso, nowIso);
 
       // Seed multi-provider usage logs (openai, anthropic, openrouter, gemini)
-      db.prepare(\`
+      await db.prepare(\`
         INSERT INTO usage_logs (
           id, user_id, conversation_id, model_id, provider_slug, mode,
           input_tokens, output_tokens, credits_used, estimated_cost_usd,
@@ -579,20 +585,20 @@ describe('Cloud Persistence Snapshot & Restore', () => {
       \`).run(nowIso, nowIso, nowIso, nowIso);
 
       // Seed credit transactions & overflow rollup bucket
-      db.prepare(\`
+      await db.prepare(\`
         INSERT INTO credit_transactions (id, user_id, amount, balance_after, type, description, idempotency_key, created_at)
         VALUES
         ('tx-1', 'usr-gmail-1', -2500, 425000, 'usage', 'OpenAI chat turn', 'idk-1', ?),
         ('tx-2', 'usr-gmail-2', -1500, 120000, 'usage', 'OpenRouter image', 'idk-2', ?)
       \`).run(nowIso, nowIso);
 
-      db.prepare(\`
+      await db.prepare(\`
         INSERT INTO archived_usage_rollups (
           day, model_id, provider_slug, mode, requests, input_tokens, output_tokens, credits_used, estimated_cost_usd, latency_ms_sum
         ) VALUES ('2026-11-01', 'mdl-or-gpt6-luna', 'openai', 'chat', 10, 5000, 2500, 10000, 0.2, 4500)
       \`).run();
 
-      const snapshot = exportAdminCloudSnapshot();
+      const snapshot = await exportAdminCloudSnapshot();
       assert.equal(snapshot.accounts.users.length, 3);
       assert.deepEqual(snapshot.accounts.deletedUserEmails, ['deleted.user@gmail.com']);
       assert.equal(snapshot.usage.usageLogs.length, 4);
@@ -606,13 +612,23 @@ describe('Cloud Persistence Snapshot & Restore', () => {
         updatedBy: 'shuvoniloy7@gmail.com',
       });
       assert.equal(writes.length, 7);
+      assert.equal(
+        writes[0].update.name,
+        'projects/peak-helper-ldrm3/databases/ai-studio-db/documents/appConfig/settings'
+      );
+      assert.equal(
+        writes[6].update.name,
+        'projects/peak-helper-ldrm3/databases/ai-studio-db/documents/adminVault/usage'
+      );
       assert.ok(writes[5].update.fields.deletedUserEmails);
       assert.ok(writes[6].update.fields.usageLogs);
       assert.ok(writes[6].update.fields.creditTransactions);
       assert.ok(writes[6].update.fields.usageRollups);
 
       fs.writeFileSync(${JSON.stringify(snapshotFile)}, JSON.stringify(snapshot), 'utf8');
-      db.close();
+      if (typeof db.close === 'function') {
+        await db.close();
+      }
     `;
 
     const scriptB = `
@@ -627,18 +643,18 @@ describe('Cloud Persistence Snapshot & Restore', () => {
       import { exportAdminCloudSnapshot, restoreFromCloudSnapshot } from './server/cloudPersistence';
 
       // Brand-new SQLite DB (simulating fresh publish container)
-      initDatabase();
+      await initDatabase();
 
       // Simulate admin already signed in fresh & toggled a local setting BEFORE cloud sync ran!
       const nowIso = new Date().toISOString();
       const laterIso = new Date(Date.now() + 30 * 86400000).toISOString();
-      db.prepare(\`
+      await db.prepare(\`
         INSERT INTO users (
           id, email, password_hash, name, role, status, credits_balance, plan_id,
           billing_cycle, cycle_renews_at, default_model_id, created_at, updated_at
         ) VALUES ('usr-new-admin', 'shuvoniloy7@gmail.com', '', 'Owner Admin', 'admin', 'active', 150000, 'plan-free', 'monthly', ?, 'mdl-or-gpt6-luna', ?, ?)
       \`).run(laterIso, nowIso, nowIso);
-      markLocalAdminModified();
+      await markLocalAdminModified();
 
       const snapshot = JSON.parse(fs.readFileSync(${JSON.stringify(snapshotFile)}, 'utf8'));
 
@@ -688,7 +704,7 @@ describe('Cloud Persistence Snapshot & Restore', () => {
       };
 
       // Note: Even though markLocalAdminModified() is set, force: false MUST merge missing accounts & usage!
-      const restoreRes = restoreFromCloudSnapshot(
+      const restoreRes = await restoreFromCloudSnapshot(
         {
           cloudUpdatedAt: new Date(Date.now() - 60000).toISOString(),
           settings: snapshot.settings,
@@ -707,7 +723,7 @@ describe('Cloud Persistence Snapshot & Restore', () => {
       assert.ok(restoreRes.sections.includes('usage'));
 
       // Check all 4 valid users exist (admin + alice + bob + profileOnly charlie), and deleted.user is excluded
-      const users = db.prepare('SELECT email, credits_balance, plan_id FROM users ORDER BY email ASC').all();
+      const users = await db.prepare('SELECT email, credits_balance, plan_id FROM users ORDER BY email ASC').all();
       assert.deepEqual(
         users.map((u) => u.email),
         [
@@ -720,10 +736,10 @@ describe('Cloud Persistence Snapshot & Restore', () => {
       const alice = users.find((u) => u.email === 'alice.gmail@gmail.com');
       assert.equal(alice?.credits_balance, 425000);
       assert.equal(alice?.plan_id, 'plan-pro');
-      assert.deepEqual(getDeletedUserEmails(), ['deleted.user@gmail.com']);
+      assert.deepEqual(await getDeletedUserEmails(), ['deleted.user@gmail.com']);
 
       // Verify exact Admin Overview SQL totals (usage_logs + archived_usage_rollups UNION ALL)
-      const totals = db.prepare(\`
+      const totals = await db.prepare(\`
         SELECT
           COALESCE(SUM(requests), 0) AS totalRequests,
           COALESCE(SUM(tokens), 0) AS totalTokens,
@@ -742,7 +758,7 @@ describe('Cloud Persistence Snapshot & Restore', () => {
       assert.ok(Math.abs(totals.totalEstimatedCostUsd - 0.645) < 1e-6);
 
       // Verify provider breakdown
-      const byProvider = db.prepare(\`
+      const byProvider = await db.prepare(\`
         SELECT provider_slug AS providerSlug, SUM(requests) AS requests, SUM(tokens) AS totalTokens, SUM(cost) AS totalCostUsd
         FROM (
           SELECT provider_slug, 1 AS requests, (input_tokens + output_tokens) AS tokens, estimated_cost_usd AS cost FROM usage_logs
@@ -758,7 +774,7 @@ describe('Cloud Persistence Snapshot & Restore', () => {
       assert.equal(openaiRow?.totalTokens, 9500);
 
       // Idempotent second restore MUST NOT duplicate usage logs, transactions, or rollups!
-      restoreFromCloudSnapshot(
+      await restoreFromCloudSnapshot(
         {
           accounts: augmentedAccounts,
           usage: snapshot.usage,
@@ -766,17 +782,19 @@ describe('Cloud Persistence Snapshot & Restore', () => {
         },
         { onlyIfLocalUnmodified: true, markAsLocalModified: false }
       );
-      const logCount = db.prepare('SELECT COUNT(*) AS c FROM usage_logs').get().c;
-      const txCount = db.prepare('SELECT COUNT(*) AS c FROM credit_transactions').get().c;
-      const rollupCount = db.prepare('SELECT COUNT(*) AS c FROM archived_usage_rollups').get().c;
+      const logCount = (await db.prepare('SELECT COUNT(*) AS c FROM usage_logs').get()).c;
+      const txCount = (await db.prepare('SELECT COUNT(*) AS c FROM credit_transactions').get()).c;
+      const rollupCount = (await db.prepare('SELECT COUNT(*) AS c FROM archived_usage_rollups').get()).c;
       assert.equal(logCount, 4);
       assert.equal(txCount, 2);
       assert.equal(rollupCount, 1);
 
-      const reExport = exportAdminCloudSnapshot();
+      const reExport = await exportAdminCloudSnapshot();
       assert.equal(reExport.accounts.users.length, 4);
       assert.equal(reExport.usage.usageLogs.length, 4);
-      db.close();
+      if (typeof db.close === 'function') {
+        await db.close();
+      }
     `;
 
     try {
@@ -785,7 +803,7 @@ describe('Cloud Persistence Snapshot & Restore', () => {
         ['--import', 'tsx', '--input-type=module', '-e', scriptA],
         {
           cwd: process.cwd(),
-          env: { ...process.env, DATABASE_PATH: dbPathA },
+          env: { ...process.env, DATABASE_URL: '', DATABASE_PATH: dbPathA, ENABLE_FIRESTORE_SYNC: 'true' },
           stdio: 'pipe',
         }
       );
@@ -794,7 +812,7 @@ describe('Cloud Persistence Snapshot & Restore', () => {
         ['--import', 'tsx', '--input-type=module', '-e', scriptB],
         {
           cwd: process.cwd(),
-          env: { ...process.env, DATABASE_PATH: dbPathB },
+          env: { ...process.env, DATABASE_URL: '', DATABASE_PATH: dbPathB, ENABLE_FIRESTORE_SYNC: 'true' },
           stdio: 'pipe',
         }
       );

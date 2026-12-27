@@ -34,6 +34,7 @@ import {
   resolveProviderApiKey,
   routeStreamingCompletion,
   synthesizeSpeechWithGemini,
+  transcribeAudioWithGemini,
 } from './aiRouter';
 
 export type MotionPipelineStage = 'script' | 'storyboard' | 'renderCode';
@@ -1867,9 +1868,9 @@ function resolveOrderedVoiceProviders(
   preferred: 'auto' | 'cartesia' | 'elevenlabs' | 'gemini' | 'openai' | undefined
 ): Array<'cartesia' | 'elevenlabs' | 'gemini' | 'openai'> {
   const defaultOrder: Array<'cartesia' | 'elevenlabs' | 'gemini' | 'openai'> = [
+    'gemini',
     'cartesia',
     'elevenlabs',
-    'gemini',
     'openai',
   ];
   if (!preferred || preferred === 'auto') {
@@ -2100,12 +2101,16 @@ export async function synthesizeMotionTtsClip(params: {
     if (provider === 'gemini') {
       if (isProviderEnvConfigured('GEMINI_API_KEY')) {
         try {
-          const tts = await synthesizeSpeechWithGemini({ text: clean, voiceName: safeVoice });
+          const tts = await synthesizeSpeechWithGemini({
+            text: clean,
+            voiceName: safeVoice,
+            emotion: resolvedEmotion,
+          });
           const { wavBase64, durationSec } = ensureWavBufferAndDuration(tts.audioBase64);
           return {
             audioDataUrl: `data:audio/wav;base64,${wavBase64}`,
             audioDurationSec: durationSec,
-            engineLabel: `Gemini Voice (${safeVoice})`,
+            engineLabel: `Google AI Studio Voice (${safeVoice})`,
             resolvedEmotion,
           };
         } catch (err) {
@@ -2246,7 +2251,7 @@ async function synthesizeSceneVoiceoversMultiProvider(params: {
           }
 
           if (provider === 'gemini' && hasGemini) {
-            const ok = await tryProvider('Gemini Voice', async () => {
+            const ok = await tryProvider('Google AI Studio Voice', async () => {
               const tts = await synthesizeSpeechWithGemini({
                 text: snippet,
                 voiceName: safeVoice,
@@ -3113,6 +3118,7 @@ export async function transcribeAudioWithElevenLabs(params: {
   fileName?: string;
   languageCode?: string;
 }): Promise<{ text: string; languageCode?: string; engineLabel: string }> {
+  const geminiKey = resolveProviderApiKey('GEMINI_API_KEY');
   const apiKey = resolveProviderApiKey('ELEVENLABS_API_KEY');
   const openAiKey = resolveProviderApiKey('OPENAI_API_KEY');
   const decoded = decodeBase64AudioPayload(params.audioBase64);
@@ -3125,6 +3131,26 @@ export async function transcribeAudioWithElevenLabs(params: {
     ? 'ogg'
     : 'mp3';
   const safeName = (params.fileName || `audio.${ext}`).replace(/[^a-zA-Z0-9._-]/g, '_');
+
+  if (geminiKey) {
+    try {
+      const out = await transcribeAudioWithGemini({
+        audioBase64: decoded.buffer.toString('base64'),
+        mimeType: mime,
+      });
+      if (out.transcript.trim()) {
+        return {
+          text: out.transcript.trim(),
+          languageCode: params.languageCode,
+          engineLabel: 'Google AI Studio Voice (Gemini 3.5 Transcribe)',
+        };
+      }
+    } catch (geminiErr) {
+      if (!apiKey && !openAiKey) {
+        throw geminiErr instanceof Error ? geminiErr : new Error(String(geminiErr));
+      }
+    }
+  }
 
   if (apiKey) {
     const form = new FormData();
@@ -3177,5 +3203,5 @@ export async function transcribeAudioWithElevenLabs(params: {
     }
   }
 
-  throw new Error('Speech-to-Text engine unavailable. Check ELEVENLABS_API_KEY permissions.');
+  throw new Error('Speech-to-Text engine unavailable. Check GEMINI_API_KEY configuration.');
 }

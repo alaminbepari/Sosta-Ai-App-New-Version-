@@ -10,15 +10,20 @@ import {
   Link2,
   Loader2,
   Mic,
+  Plus,
   RefreshCw,
   RotateCcw,
   Sparkles,
   Square,
   Video,
+  Wand2,
   X,
 } from 'lucide-react';
 import type { FacetalkAspectRatio } from '../../../shared/facetalk';
-import type { ClaudeMotionStyle } from '../../../shared/claudeMotionArtifact';
+import type {
+  ClaudeMotionDirectorPlan,
+  ClaudeMotionStyle,
+} from '../../../shared/claudeMotionArtifact';
 import { useAppVoiceEngine } from '../../hooks/useAppVoiceEngine';
 import { MOTION_JOB_STARTED_EVENT } from '../../hooks/useMotionJobSync';
 import { api } from '../../lib/api';
@@ -39,6 +44,7 @@ import { ClaudeMotionPlayer } from './ClaudeMotionPlayer';
 import { MotionStylePicker } from './MotionStylePicker';
 import { RawFootageFaceTalkCard } from './RawFootageFaceTalkCard';
 import { RemotionVideoCard } from './RemotionVideoCard';
+import { StoryBlueprintCard } from './StoryBlueprintCard';
 import { VoiceCard } from './VoiceCard';
 
 export interface AdminMotionModelOption {
@@ -124,6 +130,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [suggestionSeed, setSuggestionSeed] = useState(0);
   const [referenceUrl, setReferenceUrl] = useState('');
   const [showRefInput, setShowRefInput] = useState(false);
+  const [forceNewTopic, setForceNewTopic] = useState(false);
   const [attachedFootage, setAttachedFootage] = useState<AttachedRawFootage | null>(null);
   const footageInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -173,6 +180,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     });
     setInputText('');
     setAttachedFootage(null);
+    setForceNewTopic(false);
     setErrorMsg(null);
     setStatusStep(null);
   };
@@ -689,6 +697,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       .join(' ') || undefined;
 
     setCreatingVideoId('direct');
+    setForceNewTopic(false);
     try {
       const { job } = await api.startMotionVideoJob({
         sessionId: targetSessionId,
@@ -729,6 +738,347 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     } finally {
       setCreatingVideoId(null);
     }
+  };
+
+  const activePendingDraft = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.role === 'job' || m.role === 'claude-video' || m.role === 'video') {
+        return null;
+      }
+      if (m.role === 'story-draft' && !m.approved && !m.superseded) {
+        return m;
+      }
+    }
+    return null;
+  }, [messages]);
+
+  const latestClaudeVideo = useMemo(() => {
+    if (activeSessionJob || activePendingDraft) return null;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.role === 'claude-video') return m;
+      if (m.role === 'story-draft' && !m.approved && !m.superseded) return null;
+    }
+    return null;
+  }, [messages, activeSessionJob, activePendingDraft]);
+
+  const handlePlanStoryFirst = async () => {
+    if (attachedFootage) {
+      await handleCreateRawFootageFaceTalk();
+      return;
+    }
+    const refUrl = referenceUrl.trim() || undefined;
+    const rawPrompt = inputText.trim();
+    const prompt =
+      rawPrompt ||
+      (refUrl
+        ? `Create a motion video matching the style and topic of this reference video: ${refUrl}`
+        : '');
+    if (!prompt || voiceLoading || creatingVideoId || statusStep) return;
+    if (rawPrompt) recordMotionActivity(rawPrompt);
+    setErrorMsg(null);
+    setForceNewTopic(false);
+
+    const targetSessionId = activeSession?.id || activeSessionId;
+    const displayUserText = refUrl && rawPrompt ? `${rawPrompt}\nRef: ${refUrl}` : prompt;
+    updateSessionMessages(targetSessionId, (prev) => [
+      ...prev,
+      { id: `u-plan-${Date.now()}`, role: 'user', text: displayUserText },
+    ]);
+    setInputText('');
+    setReferenceUrl('');
+    setShowRefInput(false);
+    scrollToBottom();
+
+    setCreatingVideoId('planning');
+    setStatusStep('Writing Story & Voiceover Script for your approval...');
+    try {
+      const res = await api.planClaudeMotionWithGPT({
+        prompt,
+        aspectRatio,
+        style: selectedStyle,
+        referenceUrl: refUrl,
+        modelId: selectedStoryModelId,
+      });
+
+      updateSessionMessages(targetSessionId, (prev) => [
+        ...prev,
+        {
+          id: `draft-${Date.now()}`,
+          role: 'story-draft',
+          prompt,
+          aspectRatio,
+          style: selectedStyle,
+          referenceUrl: refUrl,
+          plan: res.plan,
+          gptModelUsed: res.gptModelUsed,
+          approved: false,
+        },
+      ]);
+      scrollToBottom();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to write story & script plan.');
+    } finally {
+      setStatusStep(null);
+      setCreatingVideoId(null);
+    }
+  };
+
+  const handleApproveStoryDraft = async (
+    draftId: string,
+    approvedPlan: ClaudeMotionDirectorPlan
+  ) => {
+    const draft = messages.find((m) => m.id === draftId && m.role === 'story-draft');
+    if (!draft || draft.role !== 'story-draft' || creatingVideoId || statusStep) return;
+    setErrorMsg(null);
+    setForceNewTopic(false);
+
+    const targetSessionId = activeSession?.id || activeSessionId;
+    const prevClaudeVideos = messages.filter((m) => m.role === 'claude-video');
+    const lastVideo = prevClaudeVideos[prevClaudeVideos.length - 1];
+    const styleTag = draft.style !== 'auto' ? `[Style: ${draft.style}]` : '';
+    const continuityContext =
+      [
+        styleTag,
+        lastVideo && lastVideo.role === 'claude-video'
+          ? `(Context: This is video #${prevClaudeVideos.length + 1} in the same chat after "${lastVideo.artifact.title}".)`
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' ') || undefined;
+
+    setCreatingVideoId(draftId);
+    try {
+      const { job } = await api.startMotionVideoJob({
+        sessionId: targetSessionId,
+        prompt: draft.prompt,
+        aspectRatio: draft.aspectRatio,
+        storyModelId: selectedStoryModelId,
+        animationModelId: selectedAnimationModelId,
+        continuityContext,
+        referenceUrl: draft.referenceUrl,
+        approvedPlan,
+      });
+
+      updateSessionMessages(targetSessionId, (prev) => [
+        ...prev.map((m) =>
+          m.id === draftId && m.role === 'story-draft'
+            ? { ...m, approved: true, plan: approvedPlan, jobId: job.id }
+            : m
+        ),
+        {
+          id: `job-${job.id}`,
+          role: 'job',
+          jobId: job.id,
+          prompt: draft.prompt,
+          aspectRatio: draft.aspectRatio,
+          status: job.status === 'completed' ? 'verifying' : job.status,
+          progressPct: job.progressPct,
+          stageMessage: job.stageMessage,
+          createdAt: Date.now(),
+        },
+      ]);
+
+      scrollToBottom();
+      window.dispatchEvent(new CustomEvent(MOTION_JOB_STARTED_EVENT));
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Failed to start video generation from script.'
+      );
+    } finally {
+      setCreatingVideoId(null);
+    }
+  };
+
+  const handleReviseStoryDraft = async (
+    draftId: string,
+    instruction: string,
+    editedPlan: ClaudeMotionDirectorPlan
+  ) => {
+    const cleanInstr = instruction.trim();
+    if (!cleanInstr || voiceLoading || creatingVideoId || statusStep) return;
+    const draft = messages.find((m) => m.id === draftId && m.role === 'story-draft');
+    if (!draft || draft.role !== 'story-draft') return;
+
+    if (
+      /^(ok|okay|yes|haan|hae|approve|approved|start|banao|make it|shuru koro|generate)$/i.test(
+        cleanInstr
+      )
+    ) {
+      await handleApproveStoryDraft(draftId, editedPlan);
+      return;
+    }
+
+    setErrorMsg(null);
+    const targetSessionId = activeSession?.id || activeSessionId;
+    updateSessionMessages(targetSessionId, (prev) => [
+      ...prev.map((m) =>
+        m.id === draftId && m.role === 'story-draft'
+          ? { ...m, superseded: true, plan: editedPlan }
+          : m
+      ),
+      { id: `u-rev-${Date.now()}`, role: 'user', text: cleanInstr },
+    ]);
+    setInputText('');
+    scrollToBottom();
+
+    setCreatingVideoId(draftId);
+    setStatusStep('Updating Story & Voiceover Script...');
+    try {
+      const revisionPrompt = [
+        `Original Video Topic: ${draft.prompt}`,
+        `Current Title: ${editedPlan.title}`,
+        `Current Voiceover Script:\n${editedPlan.voiceoverScript}`,
+        `Current Scenes:\n${editedPlan.scenes
+          .map((s, idx) => `${idx + 1}. ${s.title}: ${s.visualBeat || s.caption}`)
+          .join('\n')}`,
+        `Requested Revision: ${cleanInstr}`,
+        `Apply the requested changes cleanly and return the updated Story & Voiceover Script plan.`,
+      ].join('\n\n');
+
+      const res = await api.planClaudeMotionWithGPT({
+        prompt: revisionPrompt,
+        aspectRatio: draft.aspectRatio,
+        style: draft.style,
+        referenceUrl: draft.referenceUrl,
+        modelId: selectedStoryModelId,
+      });
+
+      updateSessionMessages(targetSessionId, (prev) => [
+        ...prev,
+        {
+          id: `draft-${Date.now()}`,
+          role: 'story-draft',
+          prompt: draft.prompt,
+          aspectRatio: draft.aspectRatio,
+          style: draft.style,
+          referenceUrl: draft.referenceUrl,
+          plan: res.plan,
+          gptModelUsed: res.gptModelUsed,
+          approved: false,
+        },
+      ]);
+      scrollToBottom();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to revise story draft.');
+    } finally {
+      setStatusStep(null);
+      setCreatingVideoId(null);
+    }
+  };
+
+  const handleEditLatestVideoFromChat = async (instruction: string) => {
+    const cleanInstr = instruction.trim();
+    if (
+      !cleanInstr ||
+      !latestClaudeVideo ||
+      latestClaudeVideo.role !== 'claude-video' ||
+      voiceLoading ||
+      creatingVideoId ||
+      statusStep
+    ) {
+      return;
+    }
+    setErrorMsg(null);
+    const targetSessionId = activeSession?.id || activeSessionId;
+    const baseArtifact = latestClaudeVideo.artifact;
+
+    updateSessionMessages(targetSessionId, (prev) => [
+      ...prev,
+      { id: `u-vedit-${Date.now()}`, role: 'user', text: cleanInstr },
+    ]);
+    setInputText('');
+    scrollToBottom();
+
+    setCreatingVideoId(latestClaudeVideo.id);
+    try {
+      const wantsVoiceOrScriptChange =
+        /\b(voice|script|audio|narration|dialogue|speech|kotha|bolbe|bolte|lekh|caption|subtitle|bangla|english|hindi|story)\b/i.test(
+          cleanInstr
+        );
+
+      let nextScript: string | undefined;
+      let nextDuration = baseArtifact.durationInSeconds;
+      let nextAudioUrl = latestClaudeVideo.audioUrl;
+      let nextWaveformPeaks = latestClaudeVideo.waveformPeaks;
+
+      if (wantsVoiceOrScriptChange) {
+        setStatusStep('Updating script & regenerating voiceover...');
+        const scriptPrompt = `Update this motion video voiceover script based on user instruction.\n\nCurrent Script:\n${baseArtifact.script}\n\nUser Change Request: ${cleanInstr}\n\nKeep the same natural tone and return ONLY the updated voiceover script.`;
+        const scriptOut = await api.writeMotionVoiceoverScript({
+          prompt: scriptPrompt,
+          modelId: selectedStoryModelId,
+          videoType: 'auto',
+        });
+        const candidateScript = (scriptOut.voiceoverScript || '').trim();
+        if (candidateScript && candidateScript !== baseArtifact.script.trim()) {
+          nextScript = candidateScript;
+          if (voiceoverEnabled) {
+            try {
+              const voiceRes = await generateVoice(candidateScript, 'Kore');
+              nextAudioUrl = voiceRes.audioUrl;
+              nextWaveformPeaks = voiceRes.waveformPeaks;
+              if (Number.isFinite(voiceRes.durationInSeconds) && voiceRes.durationInSeconds >= 3) {
+                nextDuration = voiceRes.durationInSeconds;
+              }
+            } catch {
+              // Proceed with visual & subtitle sync if voice TTS fails temporarily
+            }
+          }
+        }
+      }
+
+      setStatusStep('Claude is applying your edit to the motion video...');
+      const editRes = await api.editClaudeMotionArtifact({
+        currentArtifact: baseArtifact,
+        editInstruction: cleanInstr,
+        updatedScript: nextScript,
+        updatedDurationInSeconds: nextScript ? nextDuration : undefined,
+        modelId: selectedAnimationModelId,
+      });
+
+      updateSessionMessages(targetSessionId, (prev) => [
+        ...prev,
+        {
+          id: `cvid-edit-${Date.now()}`,
+          role: 'claude-video',
+          artifact: editRes.artifact,
+          audioUrl: nextAudioUrl,
+          waveformPeaks: nextWaveformPeaks,
+        },
+        {
+          id: `note-${Date.now()}`,
+          role: 'assistant-note',
+          text: nextScript
+            ? 'Video ar voiceover dutoi update hoye geche! Chaile upor-er Download MP4 button theke save korte paro, ba aro change bolo.'
+            : 'Video design update hoye geche! Aro kichu bodlate chaile likho, othoba Download MP4 button theke download kore nao.',
+        },
+      ]);
+      scrollToBottom();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to edit motion video.');
+    } finally {
+      setStatusStep(null);
+      setCreatingVideoId(null);
+    }
+  };
+
+  const handleMotionComposerSubmit = async () => {
+    if (attachedFootage) {
+      await handleCreateRawFootageFaceTalk();
+      return;
+    }
+    const raw = inputText.trim();
+    if (activePendingDraft && !forceNewTopic && raw) {
+      await handleReviseStoryDraft(activePendingDraft.id, raw, activePendingDraft.plan);
+      return;
+    }
+    if (latestClaudeVideo && !forceNewTopic && raw) {
+      await handleEditLatestVideoFromChat(raw);
+      return;
+    }
+    await handlePlanStoryFirst();
   };
 
   return (
@@ -796,6 +1146,42 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-[#F3F3F3] dark:bg-[#212121] border border-[#E5E5E5] dark:border-[#2e2e2e] px-4 py-2.5 text-sm">
                     {item.text}
                   </div>
+                </div>
+              );
+            }
+
+            if (item.role === 'assistant-note') {
+              return (
+                <div key={item.id} className="max-w-xl">
+                  <p className="text-[13px] leading-relaxed text-[#3D3D3D] dark:text-neutral-300 font-['Hind_Siliguri','Noto_Sans_Bengali','Inter',sans-serif] px-1">
+                    {item.text}
+                  </p>
+                </div>
+              );
+            }
+
+            if (item.role === 'story-draft') {
+              return (
+                <div key={item.id} className="max-w-xl">
+                  <StoryBlueprintCard
+                    plan={item.plan}
+                    aspectRatio={item.aspectRatio}
+                    style={item.style}
+                    gptModelUsed={item.gptModelUsed}
+                    approved={item.approved}
+                    superseded={item.superseded}
+                    isBusy={
+                      Boolean(creatingVideoId) ||
+                      Boolean(statusStep) ||
+                      Boolean(activeSessionJob)
+                    }
+                    onApproveAndGenerate={(editedPlan) =>
+                      void handleApproveStoryDraft(item.id, editedPlan)
+                    }
+                    onReviseDraft={(instr, editedPlan) =>
+                      void handleReviseStoryDraft(item.id, instr, editedPlan)
+                    }
+                  />
                 </div>
               );
             }
@@ -1181,6 +1567,30 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             </div>
           )}
 
+          {composerMode === 'motion' &&
+            !forceNewTopic &&
+            (activePendingDraft || latestClaudeVideo) && (
+              <div
+                data-testid="motion-context-banner"
+                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-black/[0.04] dark:bg-white/[0.05] text-[11.5px] text-[#52525B] dark:text-neutral-300 font-['Hind_Siliguri','Noto_Sans_Bengali','Inter',sans-serif]"
+              >
+                <span className="truncate">
+                  {activePendingDraft
+                    ? 'Story draft review cholche — script edit likhte paro ba card theke Approve koro'
+                    : 'Video ready — chat-e likhe design/script edit korte paro'}
+                </span>
+                <button
+                  type="button"
+                  data-testid="motion-new-topic-btn"
+                  onClick={() => setForceNewTopic(true)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white dark:bg-[#2A2B32] border border-[#E5E5E5] dark:border-[#3A3C46] text-[11px] font-medium text-[#0D0D0D] dark:text-neutral-100 hover:bg-[#F3F3F3] dark:hover:bg-[#33353E] shrink-0"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>New Topic</span>
+                </button>
+              </div>
+            )}
+
           <textarea
             rows={2}
             value={inputText}
@@ -1193,7 +1603,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 } else if (composerMode === 'voice') {
                   void handleGenerateVoice();
                 } else {
-                  void handleDirectCreateVideo();
+                  void handleMotionComposerSubmit();
                 }
               }
             }}
@@ -1202,7 +1612,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 ? 'Write what you speak in this clip or caption instructions (Bengali or English)...'
                 : composerMode === 'voice'
                   ? 'Write your topic or script in Bengali, English, or Arabic to generate AI Voiceover...'
-                  : 'Describe your motion video topic, scenes, or dialogue in Bengali or English...'
+                  : activePendingDraft && !forceNewTopic
+                    ? 'Draft-e ki bodlate chao likho (jemon: script short koro, Bangla te koro)...'
+                    : latestClaudeVideo && !forceNewTopic
+                      ? 'Video-te ki edit korte chao likho (color, scene text, animation, ba voice script)...'
+                      : 'Tomar video topic likho — age Story & Voice Script toiri kore dekhabo...'
             }
             className="w-full bg-transparent text-sm text-[#0D0D0D] dark:text-neutral-100 placeholder:text-[#8E8E93] dark:placeholder:text-neutral-500 outline-none resize-none"
           />
@@ -1418,26 +1832,84 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   )}
                   <span>{attachedFootage ? 'Create Head Talk' : 'Select Video Clip'}</span>
                 </button>
-              ) : (
+              ) : activePendingDraft && !forceNewTopic ? (
                 <button
                   type="button"
-                  data-testid="motion-create-video-btn"
-                  onClick={() => void handleDirectCreateVideo()}
+                  data-testid="motion-revise-story-btn"
+                  onClick={() => void handleMotionComposerSubmit()}
                   disabled={
-                    (!inputText.trim() && !referenceUrl.trim()) ||
+                    !inputText.trim() ||
                     voiceLoading ||
                     Boolean(creatingVideoId) ||
                     Boolean(statusStep)
                   }
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-semibold disabled:opacity-45 transition"
                 >
-                  {creatingVideoId === 'direct' ? (
+                  {creatingVideoId ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
-                    <Video className="w-3.5 h-3.5" />
+                    <RefreshCw className="w-3.5 h-3.5" />
                   )}
-                  <span>Create Video</span>
+                  <span>Revise Story</span>
                 </button>
+              ) : latestClaudeVideo && !forceNewTopic ? (
+                <button
+                  type="button"
+                  data-testid="motion-chat-edit-video-btn"
+                  onClick={() => void handleMotionComposerSubmit()}
+                  disabled={
+                    !inputText.trim() ||
+                    voiceLoading ||
+                    Boolean(creatingVideoId) ||
+                    Boolean(statusStep)
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-semibold disabled:opacity-45 transition"
+                >
+                  {creatingVideoId ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Wand2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>Edit Video</span>
+                </button>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="motion-create-video-btn"
+                    onClick={() => void handleDirectCreateVideo()}
+                    disabled={
+                      (!inputText.trim() && !referenceUrl.trim()) ||
+                      voiceLoading ||
+                      Boolean(creatingVideoId) ||
+                      Boolean(statusStep)
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full border border-[#DFDFE3] dark:border-[#343742] bg-white dark:bg-[#252730] hover:bg-[#F3F3F5] dark:hover:bg-[#2E303B] text-[#262626] dark:text-neutral-200 text-[11px] font-medium disabled:opacity-45 transition"
+                    title="Skip Story approval and generate video directly"
+                  >
+                    <Video className="w-3 h-3" />
+                    <span className="hidden sm:inline">Direct Auto</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="motion-plan-story-btn"
+                    onClick={() => void handlePlanStoryFirst()}
+                    disabled={
+                      (!inputText.trim() && !referenceUrl.trim()) ||
+                      voiceLoading ||
+                      Boolean(creatingVideoId) ||
+                      Boolean(statusStep)
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-semibold disabled:opacity-45 transition"
+                  >
+                    {creatingVideoId === 'planning' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    <span>Story &amp; Script</span>
+                  </button>
+                </div>
               )}
             </div>
           </div>

@@ -676,10 +676,13 @@ powerRouter.post('/writing/inline-edit', requireAuth, powerAiRateLimit, async (r
 // ============================================================================
 
 powerRouter.post('/voice/realtime-session', requireAuth, async (_req: Request, res: Response) => {
+  const hasGeminiVoice = Boolean(resolveProviderApiKey('GEMINI_API_KEY'));
   res.json({
     mode: 'low_latency_stream',
+    hasGeminiVoice,
     hasOpenRouter: Boolean(resolveProviderApiKey('OPENROUTER_API_KEY')),
-    sttEngine: 'openrouter',
+    sttEngine: hasGeminiVoice ? 'gemini-3.5-transcribe' : 'openrouter',
+    ttsEngine: hasGeminiVoice ? 'gemini-3.8-flash-lite-tts' : 'browser',
   });
 });
 

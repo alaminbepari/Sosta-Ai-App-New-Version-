@@ -244,7 +244,7 @@ export const MOTION_VOICE_PROVIDER_OPTIONS: ReadonlyArray<{
   {
     id: 'auto',
     label: 'Auto Smart Failover (Recommended)',
-    description: 'Cartesia Sonic → ElevenLabs → Gemini → OpenAI',
+    description: 'Google AI Studio Voice → Cartesia Sonic → ElevenLabs → OpenAI',
   },
   {
     id: 'cartesia',
@@ -258,8 +258,8 @@ export const MOTION_VOICE_PROVIDER_OPTIONS: ReadonlyArray<{
   },
   {
     id: 'gemini',
-    label: 'Gemini Neural Voice',
-    description: 'Native Gemini speech synthesis',
+    label: 'Google AI Studio Voice (Gemini)',
+    description: 'Native Gemini 3.8 TTS & 3.5 Transcribe speech engine',
   },
   {
     id: 'openai',

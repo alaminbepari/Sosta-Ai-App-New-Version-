@@ -19,7 +19,7 @@ import { SOSTAAI_WEB_MANIFEST } from './shared/pwaManifest';
 import { buildAssetLinksPayload } from './shared/twaUtils';
 import { isMethodDowngradedApiPath } from './src/lib/apiRetryUtils';
 import {
-  serveSandboxDistRequest,
+  serveSandboxDistRequestAsync,
   startLocalPreviewRuntimeServer,
 } from './server/previewRuntime';
 
@@ -174,10 +174,11 @@ async function startServer() {
 
   // Fallback origin route for hosted proxies if dedicated preview port isn't reachable
   app.use('/preview-site', (req, res, next) => {
-    if (serveSandboxDistRequest(req.url || '/', res, { enforceSameOriginSandbox: true })) {
-      return;
-    }
-    next();
+    void serveSandboxDistRequestAsync(req.url || '/', res, { enforceSameOriginSandbox: true })
+      .then((handled) => {
+        if (!handled && !res.writableEnded) next();
+      })
+      .catch(next);
   });
 
   // Detect proxy 302 redirects that downgraded a POST-only API route to GET

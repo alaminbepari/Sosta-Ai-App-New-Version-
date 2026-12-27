@@ -196,9 +196,38 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
     };
   }, [artifact.id, artifact.bgmMood, duration]);
 
+  const nativeWidth = Math.max(
+    320,
+    Number(artifact.width) ||
+      (artifact.aspectRatio === '9:16' ? 720 : artifact.aspectRatio === '1:1' ? 1080 : 1280)
+  );
+  const nativeHeight = Math.max(
+    320,
+    Number(artifact.height) ||
+      (artifact.aspectRatio === '9:16' ? 1280 : artifact.aspectRatio === '1:1' ? 1080 : 720)
+  );
+
   const sandboxedSrcDoc = useMemo(() => {
-    const raw = artifact.htmlCode || '';
-    const injectSnippet = `<style id="sosta-hide-inner-subtitles">
+    const viewportMeta = `<meta name="viewport" content="width=${nativeWidth}, initial-scale=1.0">`;
+    const baseRaw = artifact.htmlCode || '';
+    const raw = /<meta\b[^>]*name=["']viewport["'][^>]*>/i.test(baseRaw)
+      ? baseRaw.replace(/<meta\b[^>]*name=["']viewport["'][^>]*>/gi, viewportMeta)
+      : /<head[^>]*>/i.test(baseRaw)
+        ? baseRaw.replace(/<head[^>]*>/i, (m) => `${m}${viewportMeta}`)
+        : `${viewportMeta}${baseRaw}`;
+    const stageLockStyle = `<style id="sosta-stage-lock">
+      html, body {
+        width: ${nativeWidth}px !important;
+        min-width: ${nativeWidth}px !important;
+        max-width: none !important;
+        height: ${nativeHeight}px !important;
+        min-height: ${nativeHeight}px !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        overflow: hidden !important;
+      }
+    </style>`;
+    const injectSnippet = `${stageLockStyle}<style id="sosta-hide-inner-subtitles">
       .subtitle-bar, #subtitle-pill,
       [id*="sub" i]:not(svg):not(g),
       [class*="sub" i]:not(svg):not(g),
@@ -211,7 +240,58 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
     </style>
     <script>
       (function () {
+        var NATIVE_W = ${nativeWidth};
+        var NATIVE_H = ${nativeHeight};
+        function fitUndersizedRootStage() {
+          try {
+            var root =
+              document.querySelector('#stage, .stage, #scene, #app, main') ||
+              Array.prototype.find.call(document.body ? document.body.children : [], function (el) {
+                var tag = (el.tagName || '').toUpperCase();
+                if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'AUDIO' || tag === 'NOSCRIPT') return false;
+                var r = el.getBoundingClientRect();
+                return r.width >= 90 && r.height >= NATIVE_H * 0.4;
+              });
+            if (!root) return;
+            var r = root.getBoundingClientRect();
+            if (r.width >= 90 && r.width < NATIVE_W * 0.86) {
+              var tag = (root.tagName || '').toUpperCase();
+              if (document.body && getComputedStyle(document.body).display.indexOf('flex') !== -1) {
+                document.body.style.display = 'block';
+              }
+              root.style.margin = '0';
+              if (tag === 'SVG' && root.hasAttribute('viewBox')) {
+                root.style.width = '100%';
+                root.style.height = '100%';
+                root.style.maxWidth = 'none';
+                root.style.display = 'block';
+              } else if (r.height >= NATIVE_H * 0.88) {
+                root.style.width = NATIVE_W + 'px';
+                root.style.maxWidth = 'none';
+                var innerSvg = root.querySelector('svg[viewBox]');
+                if (innerSvg) {
+                  var sr = innerSvg.getBoundingClientRect();
+                  if (sr.width >= 90 && sr.width < NATIVE_W * 0.86) {
+                    innerSvg.style.width = '100%';
+                    innerSvg.style.height = '100%';
+                    innerSvg.style.maxWidth = 'none';
+                    innerSvg.style.display = 'block';
+                  }
+                }
+              } else {
+                var sx = NATIVE_W / r.width;
+                var sy = NATIVE_H / r.height;
+                root.style.transformOrigin = 'top left';
+                root.style.maxWidth = 'none';
+                root.style.transform = 'scale(' + sx.toFixed(4) + ', ' + sy.toFixed(4) + ')';
+              }
+            }
+          } catch (_) {}
+        }
+        window.addEventListener('DOMContentLoaded', fitUndersizedRootStage);
+        window.addEventListener('load', fitUndersizedRootStage);
         function captureFrame(width, height, timeSec) {
+          fitUndersizedRootStage();
           try {
             if (typeof window.__motionRender === 'function') {
               window.__motionRender(timeSec);
@@ -245,8 +325,8 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
         window.addEventListener('message', function (e) {
           if (!e || !e.data || e.data.type !== 'motion-capture-frame') return;
           var reqId = e.data.requestId;
-          var w = Math.max(320, Number(e.data.width) || 720);
-          var h = Math.max(320, Number(e.data.height) || 1280);
+          var w = Math.max(320, Number(e.data.width) || NATIVE_W);
+          var h = Math.max(320, Number(e.data.height) || NATIVE_H);
           var t = Number(e.data.timeSec) || 0;
           var dataUrl = captureFrame(w, h, t);
           if (window.parent && window.parent !== window) {
@@ -259,7 +339,7 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
       return raw.replace(/<\/body>/i, `${injectSnippet}</body>`);
     }
     return raw + injectSnippet;
-  }, [artifact.htmlCode]);
+  }, [artifact.htmlCode, nativeWidth, nativeHeight]);
 
   const frameCaptureSeqRef = useRef(0);
   const requestSandboxedFrame = (width: number, height: number, timeSec: number): Promise<string> => {
@@ -642,8 +722,6 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
 
   const stageBoxRef = useRef<HTMLDivElement | null>(null);
   const [stageScale, setStageScale] = useState(1);
-  const nativeWidth = Math.max(320, Number(artifact.width) || (artifact.aspectRatio === '9:16' ? 720 : artifact.aspectRatio === '1:1' ? 1080 : 1280));
-  const nativeHeight = Math.max(320, Number(artifact.height) || (artifact.aspectRatio === '9:16' ? 1280 : artifact.aspectRatio === '1:1' ? 1080 : 720));
 
   useEffect(() => {
     const el = stageBoxRef.current;
@@ -665,8 +743,8 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
   }, [nativeWidth, nativeHeight]);
 
   const aspectBoxClass = useMemo(() => {
-    if (artifact.aspectRatio === '9:16') return 'aspect-[9/16] max-h-[520px] mx-auto';
-    if (artifact.aspectRatio === '1:1') return 'aspect-square max-h-[460px] mx-auto';
+    if (artifact.aspectRatio === '9:16') return 'aspect-[9/16] w-full max-w-[292px] sm:max-w-[300px] mx-auto';
+    if (artifact.aspectRatio === '1:1') return 'aspect-square w-full max-w-[440px] mx-auto';
     return 'aspect-video w-full';
   }, [artifact.aspectRatio]);
 
@@ -734,14 +812,23 @@ export const ClaudeMotionPlayer: React.FC<ClaudeMotionPlayerProps> = ({
             title={artifact.title}
             srcDoc={sandboxedSrcDoc}
             sandbox="allow-scripts"
+            width={nativeWidth}
+            height={nativeHeight}
             onLoad={() => {
               postSeekToIframe(currentTime, playing);
             }}
             style={{
+              position: 'absolute',
+              left: '50%',
+              top: '50%',
               width: `${nativeWidth}px`,
+              minWidth: `${nativeWidth}px`,
+              maxWidth: 'none',
               height: `${nativeHeight}px`,
-              transform: `scale(${stageScale})`,
-              transformOrigin: 'top left',
+              minHeight: `${nativeHeight}px`,
+              maxHeight: 'none',
+              transform: `translate(-50%, -50%) scale(${stageScale})`,
+              transformOrigin: 'center center',
             }}
             className="border-0 block"
           />

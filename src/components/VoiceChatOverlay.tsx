@@ -180,9 +180,11 @@ export function VoiceChatOverlay({
           credentials: 'include',
         });
         if (!res.ok || !active) return;
-        const d = (await res.json()) as { mode?: string; sttEngine?: string };
+        const d = (await res.json()) as { mode?: string; sttEngine?: string; hasGeminiVoice?: boolean };
         if (d.mode === 'openai_realtime_webrtc') {
           setRealtimeEngineLabel('Realtime WebRTC');
+        } else if (d.hasGeminiVoice || d.sttEngine?.includes('gemini')) {
+          setRealtimeEngineLabel('Google AI Studio Voice');
         } else if (d.sttEngine) {
           setRealtimeEngineLabel(d.sttEngine.includes('groq') ? 'Groq Whisper' : 'Low-Latency');
         }

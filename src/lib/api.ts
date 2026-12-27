@@ -1748,6 +1748,7 @@ export const api = {
     animationModelId?: string;
     continuityContext?: string;
     referenceUrl?: string;
+    approvedPlan?: import('../../shared/claudeMotionArtifact').ClaudeMotionDirectorPlan;
   }) =>
     requestJson<{
       job: {

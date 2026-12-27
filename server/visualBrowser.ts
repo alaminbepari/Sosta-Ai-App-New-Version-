@@ -5,22 +5,36 @@ import path from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
 import { getActivePreviewPort, sanitizeSandboxSessionId } from './previewRuntime';
 
-function resolveChromiumExecutablePath(): string | undefined {
-  try {
-    const defaultPath = chromium.executablePath();
-    if (defaultPath && fs.existsSync(defaultPath)) {
-      return defaultPath;
+function resolveChromiumExecutableCandidates(): string[] {
+  const seen = new Set<string>();
+  const existing: string[] = [];
+  const addIfExists = (rawPath?: string) => {
+    const trimmed = rawPath?.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    try {
+      if (fs.existsSync(trimmed)) {
+        existing.push(trimmed);
+      }
+    } catch {
+      // ignore fs access errors
     }
+  };
+
+  addIfExists(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH);
+
+  try {
+    addIfExists(chromium.executablePath());
   } catch {
     // ignore default lookup failure
   }
 
   const staticCandidates = [
-    process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
     '/ms-playwright/chrome-headless-shell-linux64/chrome-headless-shell',
     '/usr/bin/chromium',
     '/usr/bin/chromium-browser',
     '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
     'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
     'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
     'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
@@ -28,31 +42,38 @@ function resolveChromiumExecutablePath(): string | undefined {
     process.env.LOCALAPPDATA
       ? path.join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe')
       : undefined,
-  ].filter((p): p is string => Boolean(p && p.trim()));
+  ];
 
   for (const candidate of staticCandidates) {
-    if (fs.existsSync(candidate)) {
-      return candidate;
-    }
+    addIfExists(candidate);
   }
 
-  // Scan /ms-playwright for any installed headless shell or chromium revision
-  const msRoot = process.env.PLAYWRIGHT_BROWSERS_PATH || '/ms-playwright';
-  try {
-    if (fs.existsSync(msRoot)) {
-      const entries = fs.readdirSync(msRoot);
+  const msRoots = Array.from(
+    new Set(
+      [
+        process.env.PLAYWRIGHT_BROWSERS_PATH,
+        '/ms-playwright',
+        process.env.HOME ? path.join(process.env.HOME, '.cache', 'ms-playwright') : undefined,
+        '/root/.cache/ms-playwright',
+      ].filter((d): d is string => Boolean(d && d.trim()))
+    )
+  );
+
+  for (const msRoot of msRoots) {
+    try {
+      if (!fs.existsSync(msRoot)) continue;
+      const entries = fs.readdirSync(msRoot).sort().reverse();
       for (const entry of entries) {
-        const headlessBin = path.join(msRoot, entry, 'chrome-headless-shell-linux64', 'chrome-headless-shell');
-        if (fs.existsSync(headlessBin)) return headlessBin;
-        const chromeBin = path.join(msRoot, entry, 'chrome-linux64', 'chrome');
-        if (fs.existsSync(chromeBin)) return chromeBin;
+        addIfExists(path.join(msRoot, entry, 'chrome-headless-shell-linux64', 'chrome-headless-shell'));
+        addIfExists(path.join(msRoot, entry, 'chrome-linux64', 'chrome'));
+        addIfExists(path.join(msRoot, entry, 'chrome-linux', 'chrome'));
       }
+    } catch {
+      // ignore directory scan errors
     }
-  } catch {
-    // ignore directory scan errors
   }
 
-  return undefined;
+  return existing;
 }
 
 export type VisualViewportMode = 'desktop' | 'mobile' | 'both';
@@ -222,6 +243,36 @@ function releaseBrowserSlot(): void {
   }
 }
 
+async function launchChromiumWithFallback(): Promise<Browser> {
+  const candidates: Array<string | undefined> = [...resolveChromiumExecutableCandidates()];
+  if (candidates.length === 0) {
+    candidates.push(undefined);
+  }
+  const launchArgs = [
+    '--no-sandbox',
+    '--disable-setuid-sandbox',
+    '--disable-dev-shm-usage',
+    '--disable-gpu',
+    '--no-zygote',
+  ];
+
+  let lastError: unknown;
+  for (const executablePath of candidates) {
+    try {
+      return await chromium.launch({
+        headless: true,
+        ...(executablePath ? { executablePath } : {}),
+        args: launchArgs,
+      });
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('Unable to launch headless Chromium browser.');
+}
+
 async function getBrowserInstance(): Promise<Browser> {
   if (idleCloseTimer) {
     clearTimeout(idleCloseTimer);
@@ -231,19 +282,7 @@ async function getBrowserInstance(): Promise<Browser> {
     return sharedBrowser;
   }
   if (!browserLaunchPromise) {
-    const executablePath = resolveChromiumExecutablePath();
-    browserLaunchPromise = chromium
-      .launch({
-        headless: true,
-        ...(executablePath ? { executablePath } : {}),
-        args: [
-          '--no-sandbox',
-          '--disable-setuid-sandbox',
-          '--disable-dev-shm-usage',
-          '--disable-gpu',
-          '--no-zygote',
-        ],
-      })
+    browserLaunchPromise = launchChromiumWithFallback()
       .then((browser) => {
         sharedBrowser = browser;
         browser.on('disconnected', () => {

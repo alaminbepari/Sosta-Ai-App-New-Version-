@@ -197,6 +197,7 @@ export function CodingArtifactCanvas({
   const [addressBarInput, setAddressBarInput] = useState('localhost:3100');
   const [newTabCustomUrlInput, setNewTabCustomUrlInput] = useState('http://localhost:3000');
   const [newTabUrlError, setNewTabUrlError] = useState<string | null>(null);
+  const [rebuildNonce, setRebuildNonce] = useState(0);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const codeEditorRef = useRef<HTMLTextAreaElement | null>(null);
@@ -212,6 +213,7 @@ export function CodingArtifactCanvas({
   const browserTabsRef = useRef<BrowserTab[]>(browserTabs);
   browserTabsRef.current = browserTabs;
   const sessionIdByArtifactRef = useRef<Record<string, string>>({});
+  const expiredRebuildCountRef = useRef<Record<string, number>>({});
 
   // Jump cleanly to Code tab + requested file when user clicks a file pill inside CodingProgressCard
   useEffect(() => {
@@ -450,11 +452,17 @@ export function CodingArtifactCanvas({
             return { ...t, routeHistory: updated, routeHistoryIndex: updated.length - 1 };
           })
         );
+      } else if (ev.data.type === 'sostaai-preview-expired' && tabArtifact?.id) {
+        const attempts = expiredRebuildCountRef.current[tabArtifact.id] || 0;
+        if (attempts < 2) {
+          expiredRebuildCountRef.current[tabArtifact.id] = attempts + 1;
+          setRebuildNonce((n) => n + 1);
+        }
       }
     };
     window.addEventListener('message', onMsg);
     return () => window.removeEventListener('message', onMsg);
-  }, [activeTab?.id, activeTabId]);
+  }, [activeTab?.id, activeTabId, tabArtifact?.id]);
 
   const hasAnyLocalEdits = useMemo(() => {
     if (!tabArtifact) return false;
@@ -660,6 +668,7 @@ export function CodingArtifactCanvas({
     isStreaming,
     hasAnyLocalEdits,
     filesFingerprint,
+    rebuildNonce,
   ]);
 
   if (!tabArtifact || !activeTab) {
@@ -862,6 +871,9 @@ export function CodingArtifactCanvas({
   const handleReloadPreview = () => {
     setRuntimeError(null);
     setConsoleEntries([]);
+    if (tabArtifact?.id) {
+      expiredRebuildCountRef.current[tabArtifact.id] = 0;
+    }
     setRefreshSeed((n) => n + 1);
   };
 

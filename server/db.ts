@@ -78,6 +78,7 @@ export async function initDatabase(): Promise<void> {
       max_output_tokens INTEGER NOT NULL DEFAULT 4096,
       max_file_size_mb INTEGER NOT NULL DEFAULT 5,
       daily_request_limit INTEGER NOT NULL DEFAULT 50,
+      quota_limits_json TEXT NOT NULL DEFAULT '{}',
       features_json TEXT NOT NULL DEFAULT '[]',
       tier_level INTEGER NOT NULL DEFAULT 0,
       is_active INTEGER NOT NULL DEFAULT 1,
@@ -97,6 +98,16 @@ export async function initDatabase(): Promise<void> {
       billing_cycle TEXT NOT NULL CHECK(billing_cycle IN ('monthly', 'yearly')) DEFAULT 'monthly',
       cycle_renews_at TEXT NOT NULL,
       default_model_id TEXT NOT NULL DEFAULT 'mdl-or-gpt6-luna',
+      phone TEXT,
+      has_password INTEGER NOT NULL DEFAULT 1,
+      totp_secret TEXT,
+      totp_enabled INTEGER NOT NULL DEFAULT 0,
+      canonical_email TEXT,
+      signup_ip TEXT,
+      device_id TEXT,
+      referral_code TEXT,
+      referred_by_user_id TEXT,
+      free_credits_granted INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -237,6 +248,8 @@ export async function initDatabase(): Promise<void> {
       status TEXT NOT NULL CHECK(status IN ('success', 'error', 'aborted')) DEFAULT 'success',
       error_message TEXT,
       idempotency_key TEXT UNIQUE,
+      quota_weight INTEGER NOT NULL DEFAULT 1,
+      is_trio INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_usage_logs_user_date ON usage_logs(user_id, created_at DESC);
@@ -511,6 +524,27 @@ export async function initDatabase(): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_shared_conversations_conv ON shared_conversations(conversation_id, created_at DESC);
   `);
 
+  const ensureColumn = async (table: string, col: string, definition: string) => {
+    try {
+      await db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${definition}`);
+    } catch {
+      // Column already exists
+    }
+  };
+  await ensureColumn('subscription_plans', 'quota_limits_json', "TEXT NOT NULL DEFAULT '{}'");
+  await ensureColumn('users', 'phone', 'TEXT');
+  await ensureColumn('users', 'has_password', 'INTEGER NOT NULL DEFAULT 1');
+  await ensureColumn('users', 'totp_secret', 'TEXT');
+  await ensureColumn('users', 'totp_enabled', 'INTEGER NOT NULL DEFAULT 0');
+  await ensureColumn('users', 'canonical_email', 'TEXT');
+  await ensureColumn('users', 'signup_ip', 'TEXT');
+  await ensureColumn('users', 'device_id', 'TEXT');
+  await ensureColumn('users', 'referral_code', 'TEXT');
+  await ensureColumn('users', 'referred_by_user_id', 'TEXT');
+  await ensureColumn('users', 'free_credits_granted', 'INTEGER NOT NULL DEFAULT 1');
+  await ensureColumn('usage_logs', 'quota_weight', 'INTEGER NOT NULL DEFAULT 1');
+  await ensureColumn('usage_logs', 'is_trio', 'INTEGER NOT NULL DEFAULT 0');
+
   await db.exec(`
     CREATE INDEX IF NOT EXISTS idx_users_canonical_email ON users(canonical_email);
     CREATE INDEX IF NOT EXISTS idx_users_device_id ON users(device_id);
@@ -575,6 +609,20 @@ export async function initDatabase(): Promise<void> {
       hit_count INTEGER NOT NULL DEFAULT 0,
       cached_at BIGINT
     );
+
+    CREATE TABLE IF NOT EXISTS preview_sessions (
+      session_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'react',
+      framework TEXT NOT NULL DEFAULT 'nextjs',
+      entry_file_path TEXT,
+      files_json TEXT NOT NULL,
+      routes_json TEXT NOT NULL DEFAULT '["/"]',
+      compile_error TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_preview_sessions_updated ON preview_sessions(updated_at DESC);
 
     CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone) WHERE phone IS NOT NULL;
   `);
@@ -752,7 +800,7 @@ async function seedInitialCatalog(): Promise<void> {
   // Only seed Groq provider & starter models when GROQ_API_KEY is configured in server env
   if (isProviderEnvConfigured('GROQ_API_KEY')) {
     const groqActive = 1;
-    db.prepare(`
+    await db.prepare(`
       INSERT OR IGNORE INTO ai_providers (
         id, slug, name, base_url, env_key_name, is_active, timeout_ms, max_retries, rate_limit_rpm, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -909,7 +957,7 @@ async function seedInitialCatalog(): Promise<void> {
 
   // Ensure full Google Gemini model lineup exists on both fresh and pre-existing databases
   const isOpenRouterOnly = Boolean(
-    db.prepare("SELECT value FROM system_settings WHERE key = 'removeNonOpenRouterProvidersSyncV8'").get()
+    await db.prepare("SELECT value FROM system_settings WHERE key = 'removeNonOpenRouterProvidersSyncV8'").get()
   );
   if (!isOpenRouterOnly) {
     const upsertGeminiModel = await db.prepare(`
@@ -1008,7 +1056,7 @@ async function seedInitialCatalog(): Promise<void> {
   }
 
   // Ensure OpenRouter unified multi-provider gateway exists on both fresh and pre-existing databases
-  db.prepare(`
+  await db.prepare(`
     INSERT OR IGNORE INTO ai_providers (
       id, slug, name, base_url, env_key_name, is_active, timeout_ms, max_retries, rate_limit_rpm, updated_at
     ) VALUES ('prov-openrouter', 'openrouter', 'OpenRouter', 'https://openrouter.ai/api/v1', 'OPENROUTER_API_KEY', 1, 90000, 2, 120, ?)
@@ -1478,7 +1526,7 @@ async function seedInitialCatalog(): Promise<void> {
   }
 
   // Strip provider name suffixes from existing model display names so only clean model names appear
-  db.prepare(
+  await db.prepare(
     "UPDATE ai_models SET display_name = TRIM(REPLACE(display_name, '(OpenRouter)', '')) WHERE display_name LIKE '%(OpenRouter)%'"
   ).run();
   await db.prepare(
@@ -1715,7 +1763,7 @@ async function seedInitialCatalog(): Promise<void> {
       'plan-business'
     );
 
-    db.prepare(
+    await db.prepare(
       'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
     ).run('defaultFreeCredits', '250000', now);
 
@@ -1945,7 +1993,7 @@ async function seedInitialCatalog(): Promise<void> {
       ['mdl-or-grok-47', 0, 4800, 2],
     ];
     for (const [id, baseCost, per1kCost, tier] of latestCalibration) {
-      db.prepare(
+      await db.prepare(
         'UPDATE ai_models SET credit_cost_base = ?, credit_cost_per_1k_tokens = ?, min_plan_tier = ?, is_active = 1, updated_at = ? WHERE id = ?'
       ).run(baseCost, per1kCost, tier, now, id);
     }
@@ -2071,7 +2119,7 @@ async function seedInitialCatalog(): Promise<void> {
       ['mdl-or-gemini-omni-12-video', 250000, 0, 2],
     ];
     for (const [id, baseCost, per1kCost, tier] of mediaCalibration) {
-      db.prepare(
+      await db.prepare(
         'UPDATE ai_models SET credit_cost_base = ?, credit_cost_per_1k_tokens = ?, min_plan_tier = ?, is_active = 1, updated_at = ? WHERE id = ?'
       ).run(baseCost, per1kCost, tier, now, id);
     }
@@ -2181,7 +2229,7 @@ async function seedInitialCatalog(): Promise<void> {
       'plan-business'
     );
 
-    db.prepare(
+    await db.prepare(
       'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
     ).run('defaultFreeCredits', '2500', now);
 
@@ -2335,7 +2383,7 @@ async function seedInitialCatalog(): Promise<void> {
         'plan-business'
       );
 
-      db.prepare(
+      await db.prepare(
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       ).run('defaultFreeCredits', '100000', now);
 
@@ -2377,7 +2425,7 @@ async function seedInitialCatalog(): Promise<void> {
       await updateImgCost.run(0.05, 0.05, now, 'mdl-or-gpt5-image'); // ~$0.042/medium
       await updateImgCost.run(0.14, 0.14, now, 'mdl-or-nano-banana-pro'); // ~$0.134/1K (4K scaled 1.8x)
       await updateImgCost.run(0.04, 0.04, now, 'mdl-or-gpt54-image-2'); // ~$0.032/medium
-      db.prepare(
+      await db.prepare(
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       ).run('imageFallbackCostSyncV1', 'true', now);
     });
@@ -2477,7 +2525,7 @@ async function seedInitialCatalog(): Promise<void> {
         'plan-business'
       );
 
-      db.prepare(
+      await db.prepare(
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       ).run('defaultFreeCredits', '150000', now);
 
@@ -2831,7 +2879,7 @@ async function seedInitialCatalog(): Promise<void> {
         );
       }
 
-      db.prepare(
+      await db.prepare(
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       ).run('bdQuotaSystemNoCreditsV1', 'true', now);
     });
@@ -3061,7 +3109,7 @@ async function seedInitialCatalog(): Promise<void> {
         );
       }
 
-      db.prepare(
+      await db.prepare(
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       ).run('sostaPackagesBdtV2', 'true', now);
     });
@@ -3086,7 +3134,7 @@ async function seedInitialCatalog(): Promise<void> {
       for (const p of usd20Plans) {
         await updatePlanPrices.run(p.audience, p.m, p.y, p.c, now, p.id);
       }
-      db.prepare(
+      await db.prepare(
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       ).run('sostaPackagesUsd20V3', 'true', now);
     });
@@ -3141,7 +3189,7 @@ async function seedInitialCatalog(): Promise<void> {
     });
 
   } else {
-    db.prepare(
+    await db.prepare(
       "UPDATE system_settings SET value = 'SostaAI', updated_at = ? WHERE key = 'siteName' AND LOWER(TRIM(value)) = 'zelora ai'"
     ).run(now);
     await db.prepare(
@@ -3340,7 +3388,7 @@ async function seedInitialCatalog(): Promise<void> {
         'plan-business-ultra'
       );
 
-      db.prepare(
+      await db.prepare(
         'INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
       ).run('creditPackageCopySyncV2', 'true', now);
     });
@@ -3816,6 +3864,28 @@ async function seedInitialCatalog(): Promise<void> {
       await upsertSettingStmt.run('localAdminModifiedAt', now, now);
     }
   }
+
+  // Sanitize any accidentally prefixed model keys (e.g. leading '~' in '~z-ai/glm-latest:free')
+  const tildeModels = await db
+    .prepare("SELECT id, model_key FROM ai_models WHERE model_key LIKE '~%'")
+    .all() as Array<{ id: string; model_key: string }>;
+  for (const row of tildeModels) {
+    const cleanedKey = row.model_key.replace(/^~+/, '').trim();
+    if (!cleanedKey) {
+      await db.prepare('DELETE FROM ai_models WHERE id = ?').run(row.id);
+      continue;
+    }
+    const dup = await db
+      .prepare('SELECT id FROM ai_models WHERE LOWER(model_key) = LOWER(?) AND id != ? LIMIT 1')
+      .get(cleanedKey, row.id) as { id: string } | undefined;
+    if (dup) {
+      await db.prepare('DELETE FROM ai_models WHERE id = ?').run(row.id);
+    } else {
+      await db
+        .prepare('UPDATE ai_models SET model_key = ?, updated_at = ? WHERE id = ?')
+        .run(cleanedKey, now, row.id);
+    }
+  }
 }
 
 export async function getSystemSettings(): Promise<Record<string, string>> {
@@ -3849,7 +3919,7 @@ export async function withSuppressedAdminModifiedTracking<T>(fn: () => Promise<T
   const prev = suppressAdminModifiedTracking;
   suppressAdminModifiedTracking = true;
   try {
-    return fn();
+    return await fn();
   } finally {
     suppressAdminModifiedTracking = prev;
   }
@@ -4276,7 +4346,7 @@ export async function logAdminActivity(params: {
   targetId: string;
   details?: Record<string, unknown>;
 }): Promise<void> {
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO admin_activity_logs (id, admin_user_id, action, target_type, target_id, details_json, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?)
   `).run(
@@ -4628,4 +4698,180 @@ export function formatActiveSkillsSystemBlock(skills: UserSkillRecord[]): string
     'Active User Custom Skills & Instructions (Follow these active skills faithfully across your response unless contradicted by platform safety rules):',
     ...sections,
   ].join('\n\n');
+}
+
+export interface PersistedPreviewSessionFile {
+  path: string;
+  language: string;
+  content: string;
+  isScaffold?: boolean;
+}
+
+export interface PersistedPreviewSessionRecord {
+  sessionId: string;
+  title: string;
+  kind: 'html' | 'react' | 'svg';
+  framework: string;
+  entryFilePath?: string;
+  files: PersistedPreviewSessionFile[];
+  routes: string[];
+  compileError?: string;
+  updatedAt: string;
+}
+
+let previewSessionsTableReady: Promise<void> | null = null;
+
+async function ensurePreviewSessionsTable(): Promise<void> {
+  if (!previewSessionsTableReady) {
+    previewSessionsTableReady = (async () => {
+      await ensureDbBackendReady();
+      await db.exec(`
+        CREATE TABLE IF NOT EXISTS preview_sessions (
+          session_id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          kind TEXT NOT NULL DEFAULT 'react',
+          framework TEXT NOT NULL DEFAULT 'nextjs',
+          entry_file_path TEXT,
+          files_json TEXT NOT NULL,
+          routes_json TEXT NOT NULL DEFAULT '["/"]',
+          compile_error TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_preview_sessions_updated ON preview_sessions(updated_at DESC);
+      `);
+    })().catch((err) => {
+      previewSessionsTableReady = null;
+      throw err;
+    });
+  }
+  await previewSessionsTableReady;
+}
+
+export async function savePersistentPreviewSession(params: {
+  sessionId: string;
+  title: string;
+  kind: 'html' | 'react' | 'svg';
+  framework?: string;
+  entryFilePath?: string;
+  files: PersistedPreviewSessionFile[];
+  routes: string[];
+  compileError?: string;
+}): Promise<void> {
+  const cleanId = String(params.sessionId || '')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 48);
+  if (!cleanId || !Array.isArray(params.files) || params.files.length === 0) return;
+
+  await ensurePreviewSessionsTable();
+  const nowIso = new Date().toISOString();
+  const filesJson = JSON.stringify(params.files);
+  const routesJson = JSON.stringify(Array.isArray(params.routes) && params.routes.length > 0 ? params.routes : ['/']);
+
+  await db
+    .prepare(
+      `INSERT INTO preview_sessions (
+         session_id, title, kind, framework, entry_file_path,
+         files_json, routes_json, compile_error, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(session_id) DO UPDATE SET
+         title = excluded.title,
+         kind = excluded.kind,
+         framework = excluded.framework,
+         entry_file_path = excluded.entry_file_path,
+         files_json = excluded.files_json,
+         routes_json = excluded.routes_json,
+         compile_error = excluded.compile_error,
+         updated_at = excluded.updated_at`
+    )
+    .run(
+      cleanId,
+      String(params.title || 'App Preview').slice(0, 160),
+      params.kind === 'html' || params.kind === 'svg' ? params.kind : 'react',
+      String(params.framework || 'nextjs').slice(0, 40),
+      params.entryFilePath ? String(params.entryFilePath).slice(0, 240) : null,
+      filesJson,
+      routesJson,
+      params.compileError ? String(params.compileError).slice(0, 4000) : null,
+      nowIso,
+      nowIso
+    );
+
+  // Keep storage bounded to latest 400 preview sessions
+  await db
+    .prepare(
+      `DELETE FROM preview_sessions
+       WHERE session_id NOT IN (
+         SELECT session_id FROM preview_sessions ORDER BY updated_at DESC LIMIT 400
+       )`
+    )
+    .run()
+    .catch(() => {});
+}
+
+export async function loadPersistentPreviewSession(
+  rawSessionId: string
+): Promise<PersistedPreviewSessionRecord | null> {
+  const cleanId = String(rawSessionId || '')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 48);
+  if (!cleanId) return null;
+
+  await ensurePreviewSessionsTable();
+  const row = (await db
+    .prepare(
+      `SELECT session_id, title, kind, framework, entry_file_path,
+              files_json, routes_json, compile_error, updated_at
+       FROM preview_sessions
+       WHERE session_id = ?`
+    )
+    .get(cleanId)) as Record<string, unknown> | undefined;
+
+  if (!row) return null;
+
+  let files: PersistedPreviewSessionFile[] = [];
+  let routes: string[] = ['/'];
+  try {
+    const parsedFiles = JSON.parse(String(row.files_json || '[]'));
+    if (Array.isArray(parsedFiles)) {
+      files = parsedFiles.filter(
+        (f): f is PersistedPreviewSessionFile =>
+          Boolean(f && typeof f.path === 'string' && typeof f.content === 'string')
+      );
+    }
+  } catch {
+    return null;
+  }
+  if (files.length === 0) return null;
+
+  try {
+    const parsedRoutes = JSON.parse(String(row.routes_json || '["/"]'));
+    if (Array.isArray(parsedRoutes) && parsedRoutes.length > 0) {
+      routes = parsedRoutes.map((r) => String(r));
+    }
+  } catch {
+    routes = ['/'];
+  }
+
+  const rawKind = String(row.kind || 'react');
+  const kind: 'html' | 'react' | 'svg' =
+    rawKind === 'html' || rawKind === 'svg' ? rawKind : 'react';
+
+  return {
+    sessionId: String(row.session_id || cleanId),
+    title: String(row.title || 'App Preview'),
+    kind,
+    framework: String(row.framework || 'nextjs'),
+    entryFilePath:
+      typeof row.entry_file_path === 'string' && row.entry_file_path.trim()
+        ? row.entry_file_path
+        : undefined,
+    files,
+    routes,
+    compileError:
+      typeof row.compile_error === 'string' && row.compile_error.trim()
+        ? row.compile_error
+        : undefined,
+    updatedAt: String(row.updated_at || ''),
+  };
 }

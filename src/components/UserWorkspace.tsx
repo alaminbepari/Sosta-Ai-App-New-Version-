@@ -2587,6 +2587,7 @@ export function UserWorkspace({
                   <VoiceStudio
                     activeSessionId={activeVoiceSessionId}
                     onActiveSessionChange={setActiveVoiceSessionId}
+                    voiceCloningAvailable={runtimeConfig?.voiceCloningAvailable ?? false}
                   />
                 </Suspense>
               </div>

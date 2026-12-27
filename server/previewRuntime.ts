@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as esbuild from 'esbuild';
 import type { ArtifactPreviewKind, ArtifactProjectFile } from '../src/lib/artifactParser';
+import { loadPersistentPreviewSession, savePersistentPreviewSession } from './db';
 
 export interface PreviewSessionInput {
   sessionId?: string;
@@ -778,13 +779,16 @@ export async function validateWorkspaceSourceFiles(
   return issues;
 }
 
-export async function buildPreviewSession(input: PreviewSessionInput): Promise<PreviewBuildResult> {
+export async function buildPreviewSession(
+  input: PreviewSessionInput,
+  options?: { skipPersist?: boolean }
+): Promise<PreviewBuildResult> {
   const sessionId = sanitizeSandboxSessionId(input.sessionId);
   const prevLock = sessionBuildLocks.get(sessionId) ?? Promise.resolve();
 
   const currentRun = prevLock
     .catch(() => undefined)
-    .then(() => buildPreviewSessionUnlocked({ ...input, sessionId }));
+    .then(() => buildPreviewSessionUnlocked({ ...input, sessionId }, options));
 
   sessionBuildLocks.set(sessionId, currentRun);
   try {
@@ -796,8 +800,35 @@ export async function buildPreviewSession(input: PreviewSessionInput): Promise<P
   }
 }
 
+async function persistBuiltPreviewSession(
+  input: PreviewSessionInput & { sessionId: string },
+  routes: string[],
+  compileError: string | undefined,
+  options?: { skipPersist?: boolean }
+): Promise<void> {
+  if (options?.skipPersist) return;
+  try {
+    await savePersistentPreviewSession({
+      sessionId: input.sessionId,
+      title: input.title,
+      kind: input.kind === 'html' || input.kind === 'svg' ? input.kind : 'react',
+      framework: input.framework,
+      entryFilePath: input.entryFilePath,
+      files: input.files,
+      routes,
+      compileError,
+    });
+  } catch (err) {
+    console.warn(
+      '[PreviewRuntime] Failed to persist preview session:',
+      err instanceof Error ? err.message : err
+    );
+  }
+}
+
 async function buildPreviewSessionUnlocked(
-  input: PreviewSessionInput & { sessionId: string }
+  input: PreviewSessionInput & { sessionId: string },
+  options?: { skipPersist?: boolean }
 ): Promise<PreviewBuildResult> {
   const startedAt = Date.now();
   ensureSandboxRoot();
@@ -871,6 +902,7 @@ ${PREVIEW_BRIDGE_INLINE}
     }
 
     fs.writeFileSync(path.join(distDir, 'index.html'), doc, 'utf8');
+    await persistBuiltPreviewSession(input, ['/'], undefined, options);
     return {
       sessionId,
       localPort: activePreviewPort,
@@ -1107,57 +1139,24 @@ ${PREVIEW_BRIDGE_INLINE}
   }
   fs.writeFileSync(path.join(distDir, 'index.html'), indexHtml, 'utf8');
 
+  const resolvedRoutes = routes.length > 0 ? routes : ['/'];
+  await persistBuiltPreviewSession(input, resolvedRoutes, compileError, options);
+
   return {
     sessionId,
     localPort: activePreviewPort,
     relativePath: baseHref,
-    routes: routes.length > 0 ? routes : ['/'],
+    routes: resolvedRoutes,
     compileError,
     compileTimeMs: Date.now() - startedAt,
   };
 }
 
-export function serveSandboxDistRequest(
-  reqPath: string,
+function sendSandboxDistFile(
+  targetFile: string,
   res: http.ServerResponse,
   options?: { enforceSameOriginSandbox?: boolean }
 ): boolean {
-  // Matches /p/<sessionId>/<file?>
-  const cleanPath = reqPath.split('?')[0];
-  const match = /^\/p\/([a-zA-Z0-9_-]{4,48})(?:\/(.*))?$/.exec(cleanPath);
-  if (!match) return false;
-
-  const sessionId = match[1];
-  const rawFilePart = (match[2] || '').replace(/\.\./g, '');
-  // Resolve relative ./bundle.js even when navigated to nested SPA routes like /p/<id>/pricing/bundle.js
-  const filePart =
-    rawFilePart === 'bundle.js' || rawFilePart.endsWith('/bundle.js')
-      ? 'bundle.js'
-      : rawFilePart || 'index.html';
-  const distDir = path.resolve(SANDBOX_ROOT, sessionId, '.dist');
-  let targetFile = path.resolve(distDir, filePart);
-
-  if (!targetFile.startsWith(distDir + path.sep) && targetFile !== distDir) {
-    res.writeHead(403, { 'Content-Type': 'text/plain' });
-    res.end('Forbidden');
-    return true;
-  }
-
-  if (!fs.existsSync(targetFile) || fs.statSync(targetFile).isDirectory()) {
-    if (/\.(js|mjs|css|json|svg|png|ico|map)$/i.test(filePart)) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('Not found');
-      return true;
-    }
-    // SPA fallback to index.html inside sandbox for page routes
-    targetFile = path.join(distDir, 'index.html');
-  }
-  if (!fs.existsSync(targetFile)) {
-    res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
-    res.end('<div style="padding:24px;font-family:sans-serif;color:#555">Preview session expired or not found. Reload from Canvas to rebuild.</div>');
-    return true;
-  }
-
   const ext = path.extname(targetFile).toLowerCase();
   const contentType =
     ext === '.js' || ext === '.mjs'
@@ -1202,6 +1201,142 @@ export function serveSandboxDistRequest(
   return true;
 }
 
+export async function serveSandboxDistRequestAsync(
+  reqPath: string,
+  res: http.ServerResponse,
+  options?: { enforceSameOriginSandbox?: boolean }
+): Promise<boolean> {
+  // Matches /p/<sessionId>/<file?>
+  const qIdx = reqPath.indexOf('?');
+  const cleanPath = qIdx >= 0 ? reqPath.slice(0, qIdx) : reqPath;
+  const querySuffix = qIdx >= 0 ? reqPath.slice(qIdx) : '';
+  const match = /^\/p\/([a-zA-Z0-9_-]{4,48})(?:\/(.*))?$/.exec(cleanPath);
+  if (!match) return false;
+
+  const sessionId = match[1];
+  // Ensure trailing slash on /p/<sessionId> so relative ./bundle.js resolves inside the session directory
+  if (match[2] === undefined && !cleanPath.endsWith('/')) {
+    res.writeHead(302, { Location: `${sessionId}/${querySuffix}` });
+    res.end();
+    return true;
+  }
+
+  const rawFilePart = (match[2] || '').replace(/\.\./g, '');
+  // Resolve relative ./bundle.js even when navigated to nested SPA routes like /p/<id>/pricing/bundle.js
+  const filePart =
+    rawFilePart === 'bundle.js' || rawFilePart.endsWith('/bundle.js')
+      ? 'bundle.js'
+      : rawFilePart || 'index.html';
+  const distDir = path.resolve(SANDBOX_ROOT, sessionId, '.dist');
+  let targetFile = path.resolve(distDir, filePart);
+
+  if (!targetFile.startsWith(distDir + path.sep) && targetFile !== distDir) {
+    res.writeHead(403, { 'Content-Type': 'text/plain' });
+    res.end('Forbidden');
+    return true;
+  }
+
+  const indexFile = path.join(distDir, 'index.html');
+  if (!fs.existsSync(indexFile)) {
+    const inflight = sessionBuildLocks.get(sessionId);
+    if (inflight) {
+      await inflight.catch(() => undefined);
+    }
+    if (!fs.existsSync(indexFile)) {
+      const persisted = await loadPersistentPreviewSession(sessionId).catch(() => null);
+      if (persisted) {
+        await buildPreviewSession(
+          {
+            sessionId: persisted.sessionId,
+            title: persisted.title,
+            kind: persisted.kind,
+            framework: persisted.framework,
+            entryFilePath: persisted.entryFilePath,
+            files: persisted.files,
+          },
+          { skipPersist: true }
+        ).catch((err) => {
+          console.warn(
+            '[PreviewRuntime] Auto-rebuild failed:',
+            err instanceof Error ? err.message : err
+          );
+        });
+      }
+    }
+  }
+
+  if (!fs.existsSync(targetFile) || fs.statSync(targetFile).isDirectory()) {
+    if (/\.(js|mjs|css|json|svg|png|ico|map)$/i.test(filePart)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not found');
+      return true;
+    }
+    // SPA fallback to index.html inside sandbox for page routes
+    targetFile = indexFile;
+  }
+  if (!fs.existsSync(targetFile)) {
+    res.writeHead(404, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
+      ...(options?.enforceSameOriginSandbox
+        ? { 'Content-Security-Policy': 'sandbox allow-scripts allow-forms allow-modals allow-popups' }
+        : {}),
+    });
+    res.end(
+      `<!doctype html><html><head><meta charset="utf-8" /></head><body style="margin:0;padding:24px;font-family:sans-serif;color:#555"><div>Preview session expired or not found. Reload from Canvas to rebuild.</div><script>try{window.parent&&window.parent.postMessage({type:'sostaai-preview-expired',sessionId:${JSON.stringify(
+        sessionId
+      )}},'*');}catch(e){}</script></body></html>`
+    );
+    return true;
+  }
+
+  return sendSandboxDistFile(targetFile, res, options);
+}
+
+export function serveSandboxDistRequest(
+  reqPath: string,
+  res: http.ServerResponse,
+  options?: { enforceSameOriginSandbox?: boolean }
+): boolean {
+  // Matches /p/<sessionId>/<file?>
+  const cleanPath = reqPath.split('?')[0];
+  const match = /^\/p\/([a-zA-Z0-9_-]{4,48})(?:\/(.*))?$/.exec(cleanPath);
+  if (!match) return false;
+
+  const sessionId = match[1];
+  const rawFilePart = (match[2] || '').replace(/\.\./g, '');
+  const filePart =
+    rawFilePart === 'bundle.js' || rawFilePart.endsWith('/bundle.js')
+      ? 'bundle.js'
+      : rawFilePart || 'index.html';
+  const distDir = path.resolve(SANDBOX_ROOT, sessionId, '.dist');
+  let targetFile = path.resolve(distDir, filePart);
+
+  if (!targetFile.startsWith(distDir + path.sep) && targetFile !== distDir) {
+    res.writeHead(403, { 'Content-Type': 'text/plain' });
+    res.end('Forbidden');
+    return true;
+  }
+
+  if (!fs.existsSync(targetFile) || fs.statSync(targetFile).isDirectory()) {
+    if (/\.(js|mjs|css|json|svg|png|ico|map)$/i.test(filePart)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not found');
+      return true;
+    }
+    targetFile = path.join(distDir, 'index.html');
+  }
+  if (!fs.existsSync(targetFile)) {
+    res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(
+      '<div style="padding:24px;font-family:sans-serif;color:#555">Preview session expired or not found. Reload from Canvas to rebuild.</div>'
+    );
+    return true;
+  }
+
+  return sendSandboxDistFile(targetFile, res, options);
+}
+
 export function getActivePreviewPort(): number | null {
   return activePreviewPort;
 }
@@ -1221,11 +1356,22 @@ export async function startLocalPreviewRuntimeServer(preferredPort = 3100): Prom
           res.end(JSON.stringify({ ok: true, service: 'sostaai-preview-runtime', port: activePreviewPort }));
           return;
         }
-        if (serveSandboxDistRequest(urlPath, res)) {
-          return;
-        }
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end('<!doctype html><html><body style="font-family:sans-serif;padding:24px">SostaAI Local Preview Runtime Active</body></html>');
+        void serveSandboxDistRequestAsync(urlPath, res)
+          .then((handled) => {
+            if (handled || res.writableEnded) return;
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end(
+              '<!doctype html><html><body style="font-family:sans-serif;padding:24px">SostaAI Local Preview Runtime Active</body></html>'
+            );
+          })
+          .catch(() => {
+            if (!res.headersSent) {
+              res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+            }
+            if (!res.writableEnded) {
+              res.end('Preview runtime error');
+            }
+          });
       });
 
       srv.once('error', (err: NodeJS.ErrnoException) => {
