@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { Check, Copy, Download, Eye, FileEdit, Loader2, Printer, X } from 'lucide-react';
+import { authFetch } from '../lib/api';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface WritingDocumentCanvasProps {
@@ -96,7 +97,7 @@ export const WritingDocumentCanvas: React.FC<WritingDocumentCanvasProps> = ({
     setEditing(true);
     setError(null);
     try {
-      const res = await fetch('/api/writing/inline-edit', {
+      const res = await authFetch('/api/writing/inline-edit', {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },

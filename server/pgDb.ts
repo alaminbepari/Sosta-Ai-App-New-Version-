@@ -11,6 +11,7 @@ types.setTypeParser(20, (val) => parseInt(val, 10));
 
 const requireFromHere = createRequire(import.meta.url);
 const sqliteTxStorage = new AsyncLocalStorage<{ depth: number }>();
+const pgTxStorage = new AsyncLocalStorage<{ client: PoolClient; depth: number }>();
 
 type DbBackend = 'pg' | 'sqlite';
 
@@ -18,6 +19,7 @@ let pool: Pool | null = null;
 let sqliteInstance: BetterSqlite3.Database | null = null;
 let sqliteTxQueue: Promise<unknown> = Promise.resolve();
 let sqliteSavepointSeq = 0;
+let pgSavepointSeq = 0;
 let activeBackend: DbBackend | null = null;
 let backendReadyPromise: Promise<DbBackend> | null = null;
 
@@ -468,7 +470,8 @@ function makeSqliteClientAdapter(sqlite: BetterSqlite3.Database): PgDbClient {
 
 function getActiveAdapter(): PgDbClient {
   if (usePostgresBackend()) {
-    return makeClientAdapter(getPgPool());
+    const activePgTx = pgTxStorage.getStore();
+    return makeClientAdapter(activePgTx ? activePgTx.client : getPgPool());
   }
   return makeSqliteClientAdapter(getSqliteDb());
 }
@@ -538,14 +541,43 @@ export const pgDb: PgDbClient & {
       return next;
     }
 
+    const currentPgTx = pgTxStorage.getStore();
+    if (currentPgTx) {
+      const sp = `sp_pg_${++pgSavepointSeq}`;
+      const adapter = makeClientAdapter(currentPgTx.client);
+      await currentPgTx.client.query(`SAVEPOINT ${sp}`);
+      try {
+        const result = await pgTxStorage.run(
+          { client: currentPgTx.client, depth: currentPgTx.depth + 1 },
+          () => fn(adapter)
+        );
+        await currentPgTx.client.query(`RELEASE SAVEPOINT ${sp}`);
+        return result;
+      } catch (err) {
+        try {
+          await currentPgTx.client.query(`ROLLBACK TO SAVEPOINT ${sp}`);
+          await currentPgTx.client.query(`RELEASE SAVEPOINT ${sp}`);
+        } catch {
+          // ignore savepoint rollback error if connection already aborted
+        }
+        throw err;
+      }
+    }
+
     const client = await getPgPool().connect();
     try {
       await client.query('BEGIN');
-      const result = await fn(makeClientAdapter(client));
+      const result = await pgTxStorage.run({ client, depth: 1 }, () =>
+        fn(makeClientAdapter(client))
+      );
       await client.query('COMMIT');
       return result;
     } catch (err) {
-      await client.query('ROLLBACK');
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // ignore rollback error if connection already closed
+      }
       throw err;
     } finally {
       client.release();

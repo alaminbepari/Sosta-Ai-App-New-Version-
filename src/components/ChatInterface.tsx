@@ -85,7 +85,7 @@ import type {
   WorkspaceMode,
 } from '../../shared/types';
 import { MAX_ACTIVE_SKILLS_PER_CHAT } from '../../shared/skillParser';
-import { api, streamChatRequest, streamGuestChatRequest } from '../lib/api';
+import { api, authFetch, streamChatRequest, streamGuestChatRequest } from '../lib/api';
 import {
   detectSpeechLocale,
   splitSpeechSentences,
@@ -899,7 +899,7 @@ export function ChatInterface({
   const handleShareConversation = useCallback(async () => {
     if (!conversation?.id) return;
     try {
-      const res = await fetch(`/api/conversations/${encodeURIComponent(conversation.id)}/share`, {
+      const res = await authFetch(`/api/conversations/${encodeURIComponent(conversation.id)}/share`, {
         method: 'POST',
         credentials: 'include',
       });
@@ -1093,14 +1093,44 @@ export function ChatInterface({
     [cancelActiveScrollAnimation]
   );
 
-  // Always open a newly selected conversation cleanly at its latest message
+  const activeConvIdRef = useRef<string | null>(conversation?.id ?? null);
+  const streamingTargetConvIdRef = useRef<string | null | undefined>(undefined);
+  activeConvIdRef.current = conversation?.id ?? null;
+
+  // Abort any in-flight stream from a different conversation when switching chats
   useEffect(() => {
+    const nextConvId = conversation?.id ?? null;
+    if (
+      abortRef.current &&
+      streamingTargetConvIdRef.current !== undefined &&
+      streamingTargetConvIdRef.current !== nextConvId
+    ) {
+      abortRef.current.abort();
+      abortRef.current = null;
+      streamingTargetConvIdRef.current = undefined;
+      cancelStreamTextFlush();
+      setIsStreaming(false);
+      setStreamingText('');
+      setStreamingReasoning('');
+      setStreamingMedia([]);
+      setStreamingGrounding([]);
+      setAgentSteps([]);
+    }
     isNearBottomRef.current = true;
     setShowScrollToBottom(false);
     requestAnimationFrame(() => {
       scrollToBottom('auto');
     });
-  }, [conversation?.id, scrollToBottom]);
+  }, [conversation?.id, scrollToBottom, cancelStreamTextFlush]);
+
+  // Abort active stream on unmount
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+      streamingTargetConvIdRef.current = undefined;
+    };
+  }, []);
 
   useEffect(() => {
     const prevCount = prevMsgCountRef.current;
@@ -1942,6 +1972,9 @@ export function ChatInterface({
       setIsStreaming(false);
     } finally {
       abortRef.current = null;
+      streamingTargetConvIdRef.current = undefined;
+      setIsStreaming(false);
+      setStreamingText('');
     }
   };
 
@@ -1964,6 +1997,7 @@ export function ChatInterface({
 
     const controller = new AbortController();
     abortRef.current = controller;
+    streamingTargetConvIdRef.current = conversation?.id ?? null;
     cancelStreamTextFlush();
     setThinkingContext({
       prompt: opts.content,
@@ -2086,6 +2120,7 @@ export function ChatInterface({
           onMeta: (meta) => {
             serverAccepted = true;
             resolvedConvId = meta.conversationId;
+            streamingTargetConvIdRef.current = meta.conversationId;
           },
           onAgentStage: (ev) => {
             serverAccepted = true;
@@ -2143,6 +2178,16 @@ export function ChatInterface({
             cancelStreamTextFlush();
             serverAccepted = true;
             resolvedConvId = summary.conversationId;
+            streamingTargetConvIdRef.current = summary.conversationId;
+            const currentConvId = activeConvIdRef.current;
+            if (currentConvId !== null && currentConvId !== summary.conversationId) {
+              setStreamingText('');
+              setStreamingMedia([]);
+              setStreamingReasoning('');
+              setStreamingGrounding([]);
+              setIsStreaming(false);
+              return;
+            }
             const rawSteps =
               summary.agentSteps && summary.agentSteps.length > 0
                 ? summary.agentSteps
@@ -2258,6 +2303,9 @@ export function ChatInterface({
       setIsStreaming(false);
     } finally {
       abortRef.current = null;
+      streamingTargetConvIdRef.current = undefined;
+      setIsStreaming(false);
+      setStreamingText('');
     }
   };
 

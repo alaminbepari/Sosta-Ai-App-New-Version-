@@ -141,17 +141,34 @@ const revokedBeforeByUserId = new Map<string, number>();
 
 export function markTokenRevoked(tokenOrHash: string, isHash = false): void {
   const tokenHash = isHash ? tokenOrHash : hashSessionToken(tokenOrHash);
-  revokedTokenHashes.set(tokenHash, Date.now());
+  const now = Date.now();
+  revokedTokenHashes.set(tokenHash, now);
   if (revokedTokenHashes.size > 10_000) {
-    const cutoff = Date.now() - USER_SESSION_TTL_MS;
+    const cutoff = now - USER_SESSION_TTL_MS;
     for (const [k, ts] of revokedTokenHashes.entries()) {
       if (ts < cutoff) revokedTokenHashes.delete(k);
     }
   }
+  const expiresAt = new Date(now + USER_SESSION_TTL_MS).toISOString();
+  void db
+    .prepare('INSERT OR IGNORE INTO revoked_sessions (token_hash, expires_at) VALUES (?, ?)')
+    .run(tokenHash, expiresAt)
+    .catch(() => {
+      // Non-fatal if DB is not yet initialized in isolated unit tests
+    });
 }
 
 export async function revokeUserSessions(userId: string, keepTokenHash?: string): Promise<number> {
   clearAdminFirebaseTokenByUser(userId, keepTokenHash);
+  const now = Date.now();
+  revokedBeforeByUserId.set(userId, now);
+  try {
+    await db
+      .prepare('UPDATE users SET sessions_revoked_before = ? WHERE id = ?')
+      .run(now, userId);
+  } catch {
+    // Non-fatal if column is absent in isolated unit tests
+  }
   if (keepTokenHash) {
     return (
       await db
@@ -159,7 +176,6 @@ export async function revokeUserSessions(userId: string, keepTokenHash?: string)
         .run(userId, keepTokenHash)
     ).changes;
   }
-  revokedBeforeByUserId.set(userId, Date.now());
   return (await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId)).changes;
 }
 
@@ -448,6 +464,19 @@ export async function authenticateSessionToken(token: string): Promise<SessionLo
     return { row, tokenHash, expired: false, revoked: false };
   }
 
+  // Check persistent revocation table before falling back to stateless v2 token
+  try {
+    const revokedRow = await db
+      .prepare('SELECT 1 AS ok FROM revoked_sessions WHERE token_hash = ?')
+      .get(tokenHash);
+    if (revokedRow) {
+      revokedTokenHashes.set(tokenHash, nowMs);
+      return { tokenHash, expired: false, revoked: true };
+    }
+  } catch {
+    // Ignore if table not present in minimal unit-test fixtures
+  }
+
   // Fallback: verify stateless HMAC-signed v2 session token & re-hydrate SQLite sessions row if user exists
   const signed = await verifySignedSessionToken(token);
   if (!signed) {
@@ -464,14 +493,22 @@ export async function authenticateSessionToken(token: string): Promise<SessionLo
   const userRow = await db
     .prepare(
       `SELECT id, email, name, role, status, credits_balance, plan_id,
-              billing_cycle, cycle_renews_at, default_model_id, created_at
+              billing_cycle, cycle_renews_at, default_model_id, created_at,
+              sessions_revoked_before
        FROM users
        WHERE id = ?`
     )
-    .get(signed.uid) as AuthenticatedUserRow | undefined;
+    .get(signed.uid) as (AuthenticatedUserRow & { sessions_revoked_before?: number | null }) | undefined;
 
   if (!userRow) {
     return { tokenHash, expired: false, revoked: false };
+  }
+  if (
+    userRow.sessions_revoked_before != null &&
+    signed.iat <= Number(userRow.sessions_revoked_before)
+  ) {
+    revokedBeforeByUserId.set(signed.uid, Number(userRow.sessions_revoked_before));
+    return { tokenHash, expired: false, revoked: true };
   }
 
   const ttlMs = userRow.role === 'admin' ? ADMIN_SESSION_TTL_MS : USER_SESSION_TTL_MS;
@@ -493,75 +530,87 @@ export async function authenticateSessionToken(token: string): Promise<SessionLo
 }
 
 export async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
-  const { bearerToken, cookieToken } = extractSessionCandidates(req);
-  if (!bearerToken && !cookieToken) {
-    res.status(401).json({ code: 'SESSION_INVALID', error: 'Authentication required. Please sign in.' });
-    return;
-  }
-
-  let matched: SessionLookupResult | null = null;
-  let shouldClearCookie = false;
-
-  if (bearerToken) {
-    const resBearer = await authenticateSessionToken(bearerToken);
-    if (resBearer.row) {
-      matched = resBearer;
-    } else if (cookieToken === bearerToken && (resBearer.expired || resBearer.revoked)) {
-      shouldClearCookie = true;
+  try {
+    const { bearerToken, cookieToken } = extractSessionCandidates(req);
+    if (!bearerToken && !cookieToken) {
+      res.status(401).json({ code: 'SESSION_INVALID', error: 'Authentication required. Please sign in.' });
+      return;
     }
-  }
 
-  if (!matched && cookieToken && cookieToken !== bearerToken) {
-    const resCookie = await authenticateSessionToken(cookieToken);
-    if (resCookie.row) {
-      matched = resCookie;
-    } else if (resCookie.expired || resCookie.revoked) {
-      shouldClearCookie = true;
+    let matched: SessionLookupResult | null = null;
+    let shouldClearCookie = false;
+
+    if (bearerToken) {
+      const resBearer = await authenticateSessionToken(bearerToken);
+      if (resBearer.row) {
+        matched = resBearer;
+      } else if (cookieToken === bearerToken && (resBearer.expired || resBearer.revoked)) {
+        shouldClearCookie = true;
+      }
     }
-  }
 
-  if (!matched || !matched.row) {
-    if (shouldClearCookie) {
-      clearSessionCookie(req, res);
+    if (!matched && cookieToken && cookieToken !== bearerToken) {
+      const resCookie = await authenticateSessionToken(cookieToken);
+      if (resCookie.row) {
+        matched = resCookie;
+      } else if (resCookie.expired || resCookie.revoked) {
+        shouldClearCookie = true;
+      }
     }
-    res.status(401).json({
-      code: 'SESSION_INVALID',
-      error: matched?.expired
-        ? 'Session expired. Please sign in again.'
-        : 'Invalid or expired session. Please sign in again.',
-    });
-    return;
-  }
 
-  if (matched.row.status === 'suspended') {
-    res.status(403).json({ error: 'Your account has been suspended. Contact support for assistance.' });
-    return;
-  }
+    if (!matched || !matched.row) {
+      if (shouldClearCookie) {
+        clearSessionCookie(req, res);
+      }
+      res.status(401).json({
+        code: 'SESSION_INVALID',
+        error: matched?.expired
+          ? 'Session expired. Please sign in again.'
+          : 'Invalid or expired session. Please sign in again.',
+      });
+      return;
+    }
 
-  req.authUser = matched.row;
-  req.sessionTokenHash = matched.tokenHash;
-  next();
+    if (matched.row.status === 'suspended') {
+      res.status(403).json({ error: 'Your account has been suspended. Contact support for assistance.' });
+      return;
+    }
+
+    req.authUser = matched.row;
+    req.sessionTokenHash = matched.tokenHash;
+    next();
+  } catch (err) {
+    next(err);
+  }
 }
 
 export async function optionalAuth(req: Request, _res: Response, next: NextFunction): Promise<void> {
-  const { bearerToken, cookieToken } = extractSessionCandidates(req);
-  const candidates = [bearerToken, cookieToken].filter(
-    (token, idx, arr): token is string => Boolean(token) && arr.indexOf(token) === idx
-  );
+  try {
+    const { bearerToken, cookieToken } = extractSessionCandidates(req);
+    const candidates = [bearerToken, cookieToken].filter(
+      (token, idx, arr): token is string => Boolean(token) && arr.indexOf(token) === idx
+    );
 
-  for (const token of candidates) {
-    const resLookup = await authenticateSessionToken(token);
-    if (resLookup.row && resLookup.row.status !== 'suspended') {
-      req.authUser = resLookup.row;
-      req.sessionTokenHash = resLookup.tokenHash;
-      return next();
+    for (const token of candidates) {
+      const resLookup = await authenticateSessionToken(token);
+      if (resLookup.row && resLookup.row.status !== 'suspended') {
+        req.authUser = resLookup.row;
+        req.sessionTokenHash = resLookup.tokenHash;
+        return next();
+      }
     }
+    next();
+  } catch (err) {
+    next(err);
   }
-  next();
 }
 
 export async function requireAdmin(req: Request, res: Response, next: NextFunction): Promise<void> {
-  await requireAuth(req, res, () => {
+  await requireAuth(req, res, (err?: unknown) => {
+    if (err) {
+      next(err);
+      return;
+    }
     if (!req.authUser || req.authUser.role !== 'admin') {
       res.status(403).json({ error: 'Administrator privileges required.' });
       return;

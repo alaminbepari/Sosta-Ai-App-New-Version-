@@ -105,6 +105,44 @@ export function getAuthToken(): string | null {
   return authToken;
 }
 
+/**
+ * Authenticated fetch wrapper for direct component requests (SSE, binary uploads, etc.)
+ * that injects the in-memory Bearer token, CSRF header (`X-Requested-With`), and performs
+ * single-flight 401 session recovery on retry.
+ */
+export async function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+  const method = (init.method || 'GET').toUpperCase();
+  const buildHeaders = (token: string | null) => {
+    const headers = new Headers(init.headers);
+    if (token && !headers.has('Authorization')) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+    if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS' && !headers.has('X-Requested-With')) {
+      headers.set('X-Requested-With', 'fetch');
+    }
+    return headers;
+  };
+
+  let res = await fetch(input, {
+    ...init,
+    credentials: init.credentials ?? 'include',
+    headers: buildHeaders(authToken),
+  });
+
+  if (res.status === 401 && !init.signal?.aborted) {
+    const recoveredToken = await recoverSessionTokenSingleFlight();
+    if (recoveredToken) {
+      res = await fetch(input, {
+        ...init,
+        credentials: init.credentials ?? 'include',
+        headers: buildHeaders(recoveredToken),
+      });
+    }
+  }
+
+  return res;
+}
+
 export function isSessionActive(): boolean {
   return hasActiveSession;
 }
@@ -2395,6 +2433,92 @@ export interface StreamChatCallbacks {
   onError: (message: string) => void;
 }
 
+interface SseStreamConsumerCallbacks {
+  onMeta?: (meta: any) => void;
+  onAgentStage?: (stage: AgentStageEvent) => void;
+  onAgentStep?: (step: AgentStepEvent) => void;
+  onMedia?: (media: GeneratedMediaItem) => void;
+  onReasoning?: (text: string) => void;
+  onGrounding?: (sources: GroundingSource[]) => void;
+  onChunk: (delta: string) => void;
+  onDone: (summary: any) => void;
+  onError: (message: string) => void;
+}
+
+async function consumeSseEventStream(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  signal: AbortSignal | undefined,
+  callbacks: SseStreamConsumerCallbacks
+): Promise<void> {
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let currentEvent = 'message';
+  let receivedTerminalEvent = false;
+
+  const processLines = (lines: string[]) => {
+    for (const rawLine of lines) {
+      const line = rawLine.trimEnd();
+      if (!line) {
+        currentEvent = 'message';
+        continue;
+      }
+      if (line.startsWith('event:')) {
+        currentEvent = line.slice(6).trim() || 'message';
+      } else if (line.startsWith('data:')) {
+        const jsonStr = line.slice(5).trim();
+        if (!jsonStr) continue;
+        try {
+          const parsed = JSON.parse(jsonStr);
+          if (currentEvent === 'meta') {
+            callbacks.onMeta?.(parsed);
+          } else if (currentEvent === 'agent') {
+            callbacks.onAgentStage?.(parsed as AgentStageEvent);
+          } else if (currentEvent === 'agent_step') {
+            callbacks.onAgentStep?.(parsed as AgentStepEvent);
+          } else if (currentEvent === 'media') {
+            callbacks.onMedia?.(parsed as GeneratedMediaItem);
+          } else if (currentEvent === 'reasoning') {
+            if (parsed.text) callbacks.onReasoning?.(String(parsed.text));
+          } else if (currentEvent === 'grounding') {
+            if (Array.isArray(parsed.sources)) {
+              callbacks.onGrounding?.(parsed.sources as GroundingSource[]);
+            }
+          } else if (currentEvent === 'chunk') {
+            callbacks.onChunk(parsed.text || '');
+          } else if (currentEvent === 'done') {
+            receivedTerminalEvent = true;
+            callbacks.onDone(parsed);
+          } else if (currentEvent === 'error') {
+            receivedTerminalEvent = true;
+            callbacks.onError(parsed.error || 'AI generation error.');
+          }
+        } catch {
+          // Ignore malformed event chunk
+        }
+      }
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) {
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        processLines(buffer.split('\n'));
+      }
+      break;
+    }
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() ?? '';
+    processLines(lines);
+  }
+
+  if (!receivedTerminalEvent && !signal?.aborted) {
+    callbacks.onError('Streaming connection closed before completion.');
+  }
+}
+
 export async function streamChatRequest(
   payload: {
     conversationId?: string;
@@ -2514,53 +2638,7 @@ export async function streamChatRequest(
     return;
   }
 
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let currentEvent = 'message';
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split('\n');
-    buffer = lines.pop() ?? '';
-
-    for (const rawLine of lines) {
-      const line = rawLine.trimEnd();
-      if (line.startsWith('event:')) {
-        currentEvent = line.slice(6).trim();
-      } else if (line.startsWith('data:')) {
-        const jsonStr = line.slice(5).trim();
-        if (!jsonStr) continue;
-        try {
-          const parsed = JSON.parse(jsonStr);
-          if (currentEvent === 'meta') {
-            callbacks.onMeta?.(parsed);
-          } else if (currentEvent === 'agent') {
-            callbacks.onAgentStage?.(parsed as AgentStageEvent);
-          } else if (currentEvent === 'agent_step') {
-            callbacks.onAgentStep?.(parsed as AgentStepEvent);
-          } else if (currentEvent === 'media') {
-            callbacks.onMedia?.(parsed as GeneratedMediaItem);
-          } else if (currentEvent === 'reasoning') {
-            if (parsed.text) callbacks.onReasoning?.(String(parsed.text));
-          } else if (currentEvent === 'grounding') {
-            if (Array.isArray(parsed.sources)) {
-              callbacks.onGrounding?.(parsed.sources as GroundingSource[]);
-            }
-          } else if (currentEvent === 'chunk') {
-            callbacks.onChunk(parsed.text || '');
-          } else if (currentEvent === 'done') {
-            callbacks.onDone(parsed);
-          } else if (currentEvent === 'error') {
-            callbacks.onError(parsed.error || 'AI generation error.');
-          }
-        } catch {
-          // Ignore malformed event chunk
-        }
-      }
-    }
-  }
+  await consumeSseEventStream(reader, signal, callbacks);
 }
 
 export interface GuestStreamCallbacks {
@@ -2682,51 +2760,7 @@ export async function streamGuestChatRequest(
     return;
   }
 
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let currentEvent = 'message';
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split('\n');
-    buffer = lines.pop() ?? '';
-
-    for (const rawLine of lines) {
-      const line = rawLine.trimEnd();
-      if (line.startsWith('event:')) {
-        currentEvent = line.slice(6).trim();
-      } else if (line.startsWith('data:')) {
-        const jsonStr = line.slice(5).trim();
-        if (!jsonStr) continue;
-        try {
-          const parsed = JSON.parse(jsonStr);
-          if (currentEvent === 'agent') {
-            callbacks.onAgentStage?.(parsed as AgentStageEvent);
-          } else if (currentEvent === 'agent_step') {
-            callbacks.onAgentStep?.(parsed as AgentStepEvent);
-          } else if (currentEvent === 'media') {
-            callbacks.onMedia?.(parsed as GeneratedMediaItem);
-          } else if (currentEvent === 'reasoning') {
-            if (parsed.text) callbacks.onReasoning?.(String(parsed.text));
-          } else if (currentEvent === 'grounding') {
-            if (Array.isArray(parsed.sources)) {
-              callbacks.onGrounding?.(parsed.sources as GroundingSource[]);
-            }
-          } else if (currentEvent === 'chunk') {
-            callbacks.onChunk(parsed.text || '');
-          } else if (currentEvent === 'done') {
-            callbacks.onDone(parsed);
-          } else if (currentEvent === 'error') {
-            callbacks.onError(parsed.error || 'AI generation error.');
-          }
-        } catch {
-          // Ignore malformed event chunk
-        }
-      }
-    }
-  }
+  await consumeSseEventStream(reader, signal, callbacks);
 }
 
 export async function createPreviewSession(payload: {

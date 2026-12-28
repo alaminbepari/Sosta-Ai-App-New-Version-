@@ -708,7 +708,7 @@ powerRouter.post('/conversations/:id/share', requireAuth, async (req: Request, r
 });
 
 powerRouter.get('/public/share/:token', async (req: Request, res: Response) => {
-  const shared = getSharedConversationByToken(String(req.params.token));
+  const shared = await getSharedConversationByToken(String(req.params.token));
   if (!shared) {
     res.status(404).json({ error: 'Shared conversation not found.' });
     return;

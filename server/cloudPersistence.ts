@@ -1364,12 +1364,12 @@ export async function restoreFromCloudSnapshot(
             credits_used, estimated_cost_usd, latency_ms_sum
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(day, model_id, provider_slug, mode) DO UPDATE SET
-            requests = MAX(archived_usage_rollups.requests, excluded.requests),
-            input_tokens = MAX(archived_usage_rollups.input_tokens, excluded.input_tokens),
-            output_tokens = MAX(archived_usage_rollups.output_tokens, excluded.output_tokens),
-            credits_used = MAX(archived_usage_rollups.credits_used, excluded.credits_used),
-            estimated_cost_usd = MAX(archived_usage_rollups.estimated_cost_usd, excluded.estimated_cost_usd),
-            latency_ms_sum = MAX(archived_usage_rollups.latency_ms_sum, excluded.latency_ms_sum)
+            requests = CASE WHEN excluded.requests > archived_usage_rollups.requests THEN excluded.requests ELSE archived_usage_rollups.requests END,
+            input_tokens = CASE WHEN excluded.input_tokens > archived_usage_rollups.input_tokens THEN excluded.input_tokens ELSE archived_usage_rollups.input_tokens END,
+            output_tokens = CASE WHEN excluded.output_tokens > archived_usage_rollups.output_tokens THEN excluded.output_tokens ELSE archived_usage_rollups.output_tokens END,
+            credits_used = CASE WHEN excluded.credits_used > archived_usage_rollups.credits_used THEN excluded.credits_used ELSE archived_usage_rollups.credits_used END,
+            estimated_cost_usd = CASE WHEN excluded.estimated_cost_usd > archived_usage_rollups.estimated_cost_usd THEN excluded.estimated_cost_usd ELSE archived_usage_rollups.estimated_cost_usd END,
+            latency_ms_sum = CASE WHEN excluded.latency_ms_sum > archived_usage_rollups.latency_ms_sum THEN excluded.latency_ms_sum ELSE archived_usage_rollups.latency_ms_sum END
         `);
         for (const r of payload.usage!.usageRollups!) {
           if (!r || !r.day || !r.modelId) continue;

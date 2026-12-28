@@ -203,6 +203,9 @@ export async function initDatabase(): Promise<void> {
       credits_charged INTEGER NOT NULL DEFAULT 0,
       agent_steps_json TEXT NOT NULL DEFAULT '[]',
       generated_media_json TEXT NOT NULL DEFAULT '[]',
+      reasoning_text TEXT,
+      grounding_sources_json TEXT NOT NULL DEFAULT '[]',
+      feedback TEXT,
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id, created_at ASC);
@@ -542,13 +545,22 @@ export async function initDatabase(): Promise<void> {
   await ensureColumn('users', 'referral_code', 'TEXT');
   await ensureColumn('users', 'referred_by_user_id', 'TEXT');
   await ensureColumn('users', 'free_credits_granted', 'INTEGER NOT NULL DEFAULT 1');
+  await ensureColumn('users', 'sessions_revoked_before', 'INTEGER');
   await ensureColumn('usage_logs', 'quota_weight', 'INTEGER NOT NULL DEFAULT 1');
   await ensureColumn('usage_logs', 'is_trio', 'INTEGER NOT NULL DEFAULT 0');
+  await ensureColumn('messages', 'reasoning_text', 'TEXT');
+  await ensureColumn('messages', 'grounding_sources_json', "TEXT NOT NULL DEFAULT '[]'");
+  await ensureColumn('messages', 'feedback', 'TEXT');
 
   await db.exec(`
     CREATE INDEX IF NOT EXISTS idx_users_canonical_email ON users(canonical_email);
     CREATE INDEX IF NOT EXISTS idx_users_device_id ON users(device_id);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_users_referral_code ON users(referral_code) WHERE referral_code IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS revoked_sessions (
+      token_hash TEXT PRIMARY KEY,
+      expires_at TEXT NOT NULL
+    );
 
     CREATE TABLE IF NOT EXISTS daily_bonus_claims (
       id TEXT PRIMARY KEY,

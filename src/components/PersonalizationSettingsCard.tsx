@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { authFetch } from '../lib/api';
 import { Brain, Pin, Plus, Trash2 } from 'lucide-react';
 import type { UserCustomInstructions, UserMemoryRecord } from '../../shared/types';
 
@@ -26,9 +27,9 @@ export const PersonalizationSettingsCard: React.FC = () => {
     void (async () => {
       try {
         const [prefRes, memRes, brainRes] = await Promise.all([
-          fetch('/api/memory/instructions', { credentials: 'include' }),
-          fetch('/api/memory/items', { credentials: 'include' }),
-          fetch('/api/memory/brain', { credentials: 'include' }),
+          authFetch('/api/memory/instructions', { credentials: 'include' }),
+          authFetch('/api/memory/items', { credentials: 'include' }),
+          authFetch('/api/memory/brain', { credentials: 'include' }),
         ]);
         if (!active) return;
         if (prefRes.ok) {
@@ -57,7 +58,7 @@ export const PersonalizationSettingsCard: React.FC = () => {
     setSaving(true);
     setSavedNotice(null);
     try {
-      const res = await fetch('/api/memory/instructions', {
+      const res = await authFetch('/api/memory/instructions', {
         method: 'PUT',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
@@ -77,7 +78,7 @@ export const PersonalizationSettingsCard: React.FC = () => {
   async function handleAddMemory(e: React.FormEvent) {
     e.preventDefault();
     if (!newMemory.trim()) return;
-    const res = await fetch('/api/memory/items', {
+    const res = await authFetch('/api/memory/items', {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
@@ -91,7 +92,7 @@ export const PersonalizationSettingsCard: React.FC = () => {
   }
 
   async function handleTogglePin(mem: UserMemoryRecord) {
-    const res = await fetch(`/api/memory/items/${mem.id}`, {
+    const res = await authFetch(`/api/memory/items/${mem.id}`, {
       method: 'PATCH',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
@@ -105,7 +106,7 @@ export const PersonalizationSettingsCard: React.FC = () => {
   }
 
   async function handleDelete(id: string) {
-    const res = await fetch(`/api/memory/items/${id}`, {
+    const res = await authFetch(`/api/memory/items/${id}`, {
       method: 'DELETE',
       credentials: 'include',
     });
@@ -249,7 +250,7 @@ export const PersonalizationSettingsCard: React.FC = () => {
             <button
               type="button"
               onClick={async () => {
-                const res = await fetch('/api/memory/brain', {
+                const res = await authFetch('/api/memory/brain', {
                   method: 'DELETE',
                   credentials: 'include',
                 });

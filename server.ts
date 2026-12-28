@@ -41,7 +41,8 @@ async function startServer() {
     );
   }
   const app = express();
-  app.set('trust proxy', true);
+  const trustProxyHops = Number(process.env.TRUST_PROXY_HOPS || 1);
+  app.set('trust proxy', Number.isFinite(trustProxyHops) && trustProxyHops >= 0 ? trustProxyHops : 1);
   const isCloudRun = Boolean(
     process.env.K_SERVICE || process.env.K_REVISION || process.env.CLOUD_RUN_JOB
   );
@@ -157,6 +158,7 @@ async function startServer() {
   });
 
   app.use('/api/auth', verifySameOriginMutation, authRouter);
+  app.use('/api/admin', verifySameOriginMutation, adminRouter);
   app.use(
     '/api',
     (req, res, next) => {
@@ -170,7 +172,6 @@ async function startServer() {
     powerRouter,
     growthRouter
   );
-  app.use('/api/admin', verifySameOriginMutation, adminRouter);
 
   // Fallback origin route for hosted proxies if dedicated preview port isn't reachable
   app.use('/preview-site', (req, res, next) => {
@@ -320,6 +321,18 @@ export function injectQuery(url) {
     });
   }
 
+  // Global Express error handler so async/middleware errors return clean JSON
+  app.use((err: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    console.error('[ServerError]', req.method, req.originalUrl, err);
+    if (res.headersSent) {
+      if (!res.writableEnded) res.end();
+      return;
+    }
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Internal server error.',
+    });
+  });
+
   const httpServer = app.listen(port, '0.0.0.0', () => {
     console.log(`SostaAI server listening on http://localhost:${port}`);
     startAiGuardianScheduler();
@@ -343,6 +356,10 @@ export function injectQuery(url) {
       console.warn('Preview runtime port binding skipped:', err instanceof Error ? err.message : err);
     });
 }
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[UnhandledRejection]', reason);
+});
 
 startServer().catch((err) => {
   console.error('Failed to start SostaAI server:', err);

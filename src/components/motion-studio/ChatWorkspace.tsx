@@ -26,7 +26,7 @@ import type {
 } from '../../../shared/claudeMotionArtifact';
 import { useAppVoiceEngine } from '../../hooks/useAppVoiceEngine';
 import { MOTION_JOB_STARTED_EVENT } from '../../hooks/useMotionJobSync';
-import { api } from '../../lib/api';
+import { api, authFetch } from '../../lib/api';
 import {
   getDynamicMotionSuggestions,
   recordMotionActivity,
@@ -514,7 +514,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
     try {
       setStatusStep('Directing multi-character Cartoon Story...');
-      const res = await fetch('/api/motion-video/cartoon-story', {
+      const res = await authFetch('/api/motion-video/cartoon-story', {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },

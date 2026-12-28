@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { authFetch } from '../lib/api';
 import {
   Brain,
   Code2,
@@ -145,8 +146,8 @@ export const PowerSuiteModal: React.FC<PowerSuiteModalProps> = ({
     setError(null);
     try {
       const [prefRes, memRes] = await Promise.all([
-        fetch('/api/memory/instructions', { credentials: 'include' }),
-        fetch('/api/memory/items', { credentials: 'include' }),
+        authFetch('/api/memory/instructions', { credentials: 'include' }),
+        authFetch('/api/memory/items', { credentials: 'include' }),
       ]);
       if (prefRes.ok) {
         const d = (await prefRes.json()) as { instructions: UserCustomInstructions };
@@ -168,7 +169,7 @@ export const PowerSuiteModal: React.FC<PowerSuiteModalProps> = ({
     setSavingPrefs(true);
     setError(null);
     try {
-      const res = await fetch('/api/memory/instructions', {
+      const res = await authFetch('/api/memory/instructions', {
         method: 'PUT',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
@@ -189,7 +190,7 @@ export const PowerSuiteModal: React.FC<PowerSuiteModalProps> = ({
     if (!newMemoryText.trim()) return;
     setError(null);
     try {
-      const res = await fetch('/api/memory/items', {
+      const res = await authFetch('/api/memory/items', {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
@@ -205,7 +206,7 @@ export const PowerSuiteModal: React.FC<PowerSuiteModalProps> = ({
   }
 
   async function handleTogglePin(mem: UserMemoryRecord) {
-    const res = await fetch(`/api/memory/items/${mem.id}`, {
+    const res = await authFetch(`/api/memory/items/${mem.id}`, {
       method: 'PATCH',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
@@ -219,7 +220,7 @@ export const PowerSuiteModal: React.FC<PowerSuiteModalProps> = ({
   }
 
   async function handleDeleteMemory(id: string) {
-    const res = await fetch(`/api/memory/items/${id}`, {
+    const res = await authFetch(`/api/memory/items/${id}`, {
       method: 'DELETE',
       credentials: 'include',
     });
@@ -233,7 +234,7 @@ export const PowerSuiteModal: React.FC<PowerSuiteModalProps> = ({
     setRagLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/projects/${activeProjectId}/knowledge`, {
+      const res = await authFetch(`/api/projects/${activeProjectId}/knowledge`, {
         credentials: 'include',
       });
       if (res.ok) {
@@ -253,7 +254,7 @@ export const PowerSuiteModal: React.FC<PowerSuiteModalProps> = ({
     setRagLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/projects/${activeProjectId}/knowledge`, {
+      const res = await authFetch(`/api/projects/${activeProjectId}/knowledge`, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
@@ -284,7 +285,7 @@ export const PowerSuiteModal: React.FC<PowerSuiteModalProps> = ({
 
   async function handleDeleteDoc(docId: string) {
     if (!activeProjectId) return;
-    const res = await fetch(`/api/projects/${activeProjectId}/knowledge/${docId}`, {
+    const res = await authFetch(`/api/projects/${activeProjectId}/knowledge/${docId}`, {
       method: 'DELETE',
       credentials: 'include',
     });
@@ -298,7 +299,7 @@ export const PowerSuiteModal: React.FC<PowerSuiteModalProps> = ({
     setSandboxRunning(true);
     setError(null);
     try {
-      const res = await fetch('/api/code/execute', {
+      const res = await authFetch('/api/code/execute', {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
@@ -329,7 +330,7 @@ export const PowerSuiteModal: React.FC<PowerSuiteModalProps> = ({
     setError(null);
 
     try {
-      const res = await fetch('/api/research/stream', {
+      const res = await authFetch('/api/research/stream', {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
@@ -387,7 +388,7 @@ export const PowerSuiteModal: React.FC<PowerSuiteModalProps> = ({
     setCompareRunning(true);
     setError(null);
     try {
-      const res = await fetch('/api/chat/compare', {
+      const res = await authFetch('/api/chat/compare', {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
@@ -425,7 +426,7 @@ export const PowerSuiteModal: React.FC<PowerSuiteModalProps> = ({
     setCanvasEditing(true);
     setError(null);
     try {
-      const res = await fetch('/api/writing/inline-edit', {
+      const res = await authFetch('/api/writing/inline-edit', {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
