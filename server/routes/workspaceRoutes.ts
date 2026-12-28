@@ -831,6 +831,7 @@ workspaceRouter.post('/chat/guest-stream', aiRateLimit, async (req, res) => {
     effectiveMode: effectiveGuestMode,
     originalMode: parsed.data.mode,
     prompt: parsed.data.content,
+    history: (parsed.data.history ?? []).map((m) => ({ role: m.role, content: m.content })),
     isGuest: true,
     hasExistingCodingArtifacts: guestHasExistingCoding,
   });
@@ -1836,6 +1837,7 @@ workspaceRouter.post('/chat/stream', requireAuth, aiRateLimit, async (req, res) 
     effectiveMode: effectiveAuthMode,
     originalMode: parsed.data.mode,
     prompt: parsed.data.content,
+    history: historyRows.map((m) => ({ role: m.role, content: m.content })),
     isGuest: false,
     plan,
     hasExistingCodingArtifacts: hasCodingHistory,

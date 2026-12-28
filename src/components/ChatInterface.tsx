@@ -2473,11 +2473,11 @@ export function ChatInterface({
     if (latest && latest.id !== lastArtifactIdRef.current) {
       lastArtifactIdRef.current = latest.id;
       setSelectedArtifactId(latest.id);
-      if (isStreaming) {
+      if (isStreaming && mode === 'coding') {
         setCanvasOpen(true);
       }
     }
-  }, [conversation?.id, supportsUnifiedCanvas, codingArtifacts, isStreaming]);
+  }, [conversation?.id, supportsUnifiedCanvas, codingArtifacts, isStreaming, mode]);
 
   const showArtifactCanvas = supportsUnifiedCanvas && canvasOpen && codingArtifacts.length > 0;
 

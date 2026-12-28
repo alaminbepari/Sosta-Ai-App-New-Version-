@@ -347,12 +347,51 @@ export function resolvePlanTrioPolicy(
   };
 }
 
+function isHeavyOrConfirmedBuild(params: {
+  prompt: string;
+  mode: WorkspaceMode;
+  history?: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>;
+  hasExistingCodingArtifacts?: boolean;
+}): boolean {
+  if (
+    isHeavyProjectBuildPrompt({
+      prompt: params.prompt,
+      mode: params.mode,
+      hasExistingCodingArtifacts: params.hasExistingCodingArtifacts,
+    })
+  ) {
+    return true;
+  }
+
+  // When a user replies to pre-build clarification or confirms a build plan (e.g. "Yes, start building" / "হ্যাঁ, বানানো শুরু করো"),
+  // the latest turn's prompt is short, so check recent user turns in history for the original heavy project request.
+  if (!params.hasExistingCodingArtifacts && Array.isArray(params.history) && params.history.length > 0) {
+    const recentUserMessages = params.history
+      .filter((m) => m.role === 'user' && typeof m.content === 'string' && m.content.trim().length > 0)
+      .slice(-4);
+    for (const msg of recentUserMessages) {
+      if (
+        isHeavyProjectBuildPrompt({
+          prompt: msg.content,
+          mode: params.mode,
+          hasExistingCodingArtifacts: false,
+        })
+      ) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 export function shouldActivateTrioAgent(params: {
   config: TrioAgentConfig;
   requestedAgentMode?: CodingAgentMode;
   effectiveMode: WorkspaceMode;
   originalMode: WorkspaceMode;
   prompt: string;
+  history?: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>;
   isGuest: boolean;
   plan?: Pick<SubscriptionPlanRecord, 'id' | 'slug' | 'tierLevel' | 'isActive'> | null;
   hasExistingCodingArtifacts?: boolean;
@@ -381,9 +420,10 @@ export function shouldActivateTrioAgent(params: {
   }
 
   if (params.config.activationMode === 'heavy_only') {
-    const heavy = isHeavyProjectBuildPrompt({
+    const heavy = isHeavyOrConfirmedBuild({
       prompt: params.prompt,
       mode: params.originalMode,
+      history: params.history,
       hasExistingCodingArtifacts: params.hasExistingCodingArtifacts,
     });
     if (!heavy) {
@@ -393,9 +433,10 @@ export function shouldActivateTrioAgent(params: {
     if (params.originalMode !== 'coding') {
       return { active: false, reason: 'chat-mode-uses-builtin-agent', enabledStages: [] };
     }
-    const heavy = isHeavyProjectBuildPrompt({
+    const heavy = isHeavyOrConfirmedBuild({
       prompt: params.prompt,
       mode: params.originalMode,
+      history: params.history,
       hasExistingCodingArtifacts: params.hasExistingCodingArtifacts,
     });
     if (!heavy) {

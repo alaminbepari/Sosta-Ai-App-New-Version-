@@ -218,8 +218,12 @@ export function extractCodingProgressFiles(
   markdown: string,
   isStreaming: boolean
 ): CodingProgressFileItem[] {
-  const closedCount = extractFencedCodeBlocks(markdown, false).length;
-  const allBlocks = extractFencedCodeBlocks(markdown, isStreaming);
+  const closedCount = extractFencedCodeBlocks(markdown, false).filter(
+    (b) => b.language.toLowerCase() !== 'clarify'
+  ).length;
+  const allBlocks = extractFencedCodeBlocks(markdown, isStreaming).filter(
+    (b) => b.language.toLowerCase() !== 'clarify'
+  );
   const seen = new Set<string>();
   const items: CodingProgressFileItem[] = [];
 
@@ -1244,7 +1248,9 @@ export function extractArtifactsFromMessage(params: {
   content: string;
   isStreaming?: boolean;
 }): ParsedCodingArtifact[] {
-  const blocks = extractFencedCodeBlocks(params.content, true);
+  const blocks = extractFencedCodeBlocks(params.content, true).filter(
+    (b) => b.language.toLowerCase() !== 'clarify'
+  );
   if (blocks.length === 0) return [];
 
   const htmlBlock = blocks.find((b) => b.language === 'html' || b.language === 'htm');

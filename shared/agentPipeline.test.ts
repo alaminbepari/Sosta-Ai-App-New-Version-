@@ -129,6 +129,25 @@ test('shouldActivateTrioAgent blocks simple questions, guests by default, and fr
   });
   assert.equal(proDecision.active, true);
   assert.deepEqual(proDecision.enabledStages, ['architect', 'builder', 'reviewer']);
+
+  // Plan confirmation reply after clarification still activates Trio using prior heavy prompt in history
+  const confirmedPlanDecision = shouldActivateTrioAgent({
+    config: DEFAULT_TRIO_AGENT_CONFIG,
+    requestedAgentMode: 'trio',
+    effectiveMode: 'coding',
+    originalMode: 'coding',
+    prompt: 'হ্যাঁ, বানানো শুরু করো',
+    history: [
+      { role: 'user', content: 'Amar ekta modern landing page banate hobe' },
+      { role: 'assistant', content: 'Clarifying questions...' },
+      { role: 'user', content: 'Dark theme, SaaS product' },
+      { role: 'assistant', content: 'Plan summary...' },
+    ],
+    isGuest: false,
+    plan: proPlan,
+  });
+  assert.equal(confirmedPlanDecision.active, true);
+  assert.deepEqual(confirmedPlanDecision.enabledStages, ['architect', 'builder', 'reviewer']);
 });
 
 test('selectCodingAgentTrio honors admin slot model assignments and per-package stage & model overrides', () => {

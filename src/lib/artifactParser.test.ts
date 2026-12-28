@@ -176,3 +176,32 @@ export default function Page() {
   assert.equal(progress[1].path, 'app/page.tsx');
   assert.equal(progress[1].isWriting, true);
 });
+
+test('extractArtifactsFromMessage and extractCodingProgressFiles ignore clarify protocol blocks', () => {
+  const clarifyMd = `এখানে আপনার জন্য প্ল্যান তৈরি করা হলো।
+
+\`\`\`clarify
+{
+  "kind": "plan_confirm",
+  "questions": [
+    {
+      "id": "go",
+      "question": "এই প্ল্যান অনুযায়ী বানানো শুরু করবো?",
+      "options": ["হ্যাঁ, বানানো শুরু করো", "প্ল্যানে কিছু পরিবর্তন করব"]
+    }
+  ],
+  "allowCustom": true,
+  "allowSkip": false
+}
+\`\`\``;
+
+  const artifacts = extractArtifactsFromMessage({
+    messageId: 'm-clarify',
+    content: clarifyMd,
+    isStreaming: true,
+  });
+  assert.equal(artifacts.length, 0);
+
+  const progress = extractCodingProgressFiles(clarifyMd, true);
+  assert.equal(progress.length, 0);
+});
