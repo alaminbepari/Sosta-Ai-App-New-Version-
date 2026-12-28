@@ -5285,7 +5285,7 @@ workspaceRouter.post('/mcp/oauth/start', requireAuth, mcpManageRateLimit, async 
   // 1) Fast path: public / no-sign-in MCP server (e.g., Cloudflare Docs)
   const publicProbe = await discoverRemoteMcpTools({ endpointUrl: urlCheck.url });
   if (publicProbe.ok && publicProbe.tools.length > 0) {
-    const savedRow = upsertUserConnectedMcpServer({
+    const savedRow = await upsertUserConnectedMcpServer({
       userId,
       name: parsed.data.name,
       description: parsed.data.description,
@@ -5298,7 +5298,7 @@ workspaceRouter.post('/mcp/oauth/start', requireAuth, mcpManageRateLimit, async 
     });
     res.json({
       mode: 'connected',
-      server: mapMcpServerRow(await savedRow),
+      server: mapMcpServerRow(savedRow),
       redirectUri,
     });
     return;
@@ -5446,7 +5446,7 @@ export async function handleMcpOAuthCallback(req: Request, res: Response): Promi
       authHeaderValue: bearerValue,
     });
 
-    const savedRow = upsertUserConnectedMcpServer({
+    const savedRow = await upsertUserConnectedMcpServer({
       userId: pending.userId,
       name: pending.name,
       description: pending.description,
@@ -5458,7 +5458,7 @@ export async function handleMcpOAuthCallback(req: Request, res: Response): Promi
       discoveryError: discovery.ok ? null : discovery.error,
     });
 
-    const mapped = mapMcpServerRow(await savedRow);
+    const mapped = mapMcpServerRow(savedRow);
     res
       .status(200)
       .type('html')
