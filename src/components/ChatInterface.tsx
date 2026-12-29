@@ -186,8 +186,9 @@ interface ChatInterfaceProps {
   siteName: string;
   mode: WorkspaceMode;
   models: AIModelRecord[];
+  modelsReady?: boolean;
   selectedModelId: string;
-  onSelectModel: (modelId: string) => void;
+  onSelectModel: (modelId: string, options?: { persist?: boolean }) => void;
   conversation: Conversation | null;
   messages: ChatMessage[];
   onMessagesChange: (updater: (prev: ChatMessage[]) => ChatMessage[]) => void;
@@ -301,6 +302,7 @@ export function ChatInterface({
   siteName,
   mode,
   models,
+  modelsReady = true,
   selectedModelId,
   onSelectModel,
   conversation,
@@ -343,9 +345,12 @@ export function ChatInterface({
     [chatModels, selectedModelId]
   );
 
-  const [selectedProviderFamily, setSelectedProviderFamily] = useState<AIProviderFamilyId>(
-    DEFAULT_PROVIDER_FAMILY
-  );
+  const [selectedProviderFamily, setSelectedProviderFamily] = useState<AIProviderFamilyId>(() => {
+    if (activeModel) {
+      return classifyModelProviderFamily(activeModel) || DEFAULT_PROVIDER_FAMILY;
+    }
+    return DEFAULT_PROVIDER_FAMILY;
+  });
   const [isAutoModelMode, setIsAutoModelMode] = useState(true);
   const lastSyncedModelIdRef = useRef<string | null>(null);
 
@@ -359,25 +364,53 @@ export function ChatInterface({
   );
 
   const activeModelId = activeModel?.id || null;
-  useEffect(() => {
-    if (!activeModel || !activeModelId) return;
-    if (lastSyncedModelIdRef.current === activeModelId) return;
-    lastSyncedModelIdRef.current = activeModelId;
-    const detectedFamily = classifyModelProviderFamily(activeModel);
-    if (detectedFamily) {
-      setSelectedProviderFamily((prev) => (prev === detectedFamily ? prev : detectedFamily));
-    }
-  }, [activeModelId]);
+  const detectedActiveFamily = activeModel ? classifyModelProviderFamily(activeModel) : null;
+  const familyMismatchPending = Boolean(
+    modelsReady &&
+      lastSyncedModelIdRef.current === null &&
+      detectedActiveFamily &&
+      detectedActiveFamily !== selectedProviderFamily
+  );
+  const familyVisibilityRedirectPending = Boolean(
+    modelsReady &&
+      chatModels.length > 0 &&
+      firstVisibleFamilyId &&
+      !isSelectedFamilyVisible
+  );
+  const isProviderDropdownLoading =
+    !modelsReady || familyMismatchPending || familyVisibilityRedirectPending;
 
   useEffect(() => {
-    if (chatModels.length === 0 || !firstVisibleFamilyId || isSelectedFamilyVisible) return;
+    if (!modelsReady || !activeModelId) return;
+    if (lastSyncedModelIdRef.current === activeModelId) return;
+    lastSyncedModelIdRef.current = activeModelId;
+    if (detectedActiveFamily) {
+      setSelectedProviderFamily((prev) =>
+        prev === detectedActiveFamily ? prev : detectedActiveFamily
+      );
+    }
+  }, [modelsReady, activeModelId, detectedActiveFamily]);
+
+  useEffect(() => {
+    if (!modelsReady || chatModels.length === 0 || !firstVisibleFamilyId || isSelectedFamilyVisible) {
+      return;
+    }
+    if (familyMismatchPending) return;
     setSelectedProviderFamily(firstVisibleFamilyId);
     const fallbackModel = resolveDefaultModelForFamily(chatModels, firstVisibleFamilyId);
     if (fallbackModel && fallbackModel.id !== activeModelId) {
       lastSyncedModelIdRef.current = fallbackModel.id;
-      onSelectModel(fallbackModel.id);
+      onSelectModel(fallbackModel.id, { persist: false });
     }
-  }, [chatModels.length, firstVisibleFamilyId, isSelectedFamilyVisible, activeModelId, onSelectModel]);
+  }, [
+    modelsReady,
+    chatModels,
+    firstVisibleFamilyId,
+    isSelectedFamilyVisible,
+    familyMismatchPending,
+    activeModelId,
+    onSelectModel,
+  ]);
 
   const familyModels = filterModelsByProviderFamily(chatModels, selectedProviderFamily);
   const activeFamilyMeta = getProviderFamilyMeta(selectedProviderFamily, providerFamilyBranding);
@@ -405,16 +438,24 @@ export function ChatInterface({
   const autoResolvedModelId = autoResolvedModel?.id || null;
 
   useEffect(() => {
-    if (!isAutoModelMode || !autoResolvedModelId) return;
+    if (!modelsReady || !isAutoModelMode || !autoResolvedModelId) return;
+    if (familyMismatchPending) return;
     if (autoResolvedModelId !== activeModelId) {
       lastSyncedModelIdRef.current = autoResolvedModelId;
-      onSelectModel(autoResolvedModelId);
+      onSelectModel(autoResolvedModelId, { persist: false });
     }
-  }, [isAutoModelMode, autoResolvedModelId, activeModelId, onSelectModel]);
+  }, [
+    modelsReady,
+    isAutoModelMode,
+    autoResolvedModelId,
+    familyMismatchPending,
+    activeModelId,
+    onSelectModel,
+  ]);
 
   // If a user is logged out (guest), never allow a paid model to remain active; snap back to Auto
   useEffect(() => {
-    if (!isGuest || !activeModel) return;
+    if (!modelsReady || !isGuest || !activeModel) return;
     if (!isGuestEligibleModel(activeModel) || activeModel.accessibleOnCurrentPlan === false) {
       setIsAutoModelMode(true);
       const guestFallback =
@@ -423,10 +464,10 @@ export function ChatInterface({
         null;
       if (guestFallback && guestFallback.id !== activeModelId) {
         lastSyncedModelIdRef.current = guestFallback.id;
-        onSelectModel(guestFallback.id);
+        onSelectModel(guestFallback.id, { persist: false });
       }
     }
-  }, [isGuest, activeModel, activeModelId, autoResolvedModel, chatModels, onSelectModel]);
+  }, [modelsReady, isGuest, activeModel, activeModelId, autoResolvedModel, chatModels, onSelectModel]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingText, setStreamingText] = useState('');
   const [thinkingContext, setThinkingContext] = useState<{
@@ -3137,12 +3178,13 @@ export function ChatInterface({
           )}
 
           {/* Top-Bar AI Provider Switcher (Admin-enabled providers with official logos) */}
-          <div className="min-w-0 flex-1 max-w-[180px] sm:max-w-[260px] md:max-w-[300px]">
+          <div className="min-w-0 flex-initial max-w-[190px] sm:max-w-[260px] md:max-w-[300px]">
             <ProviderSelectorDropdown
               selectedFamily={selectedProviderFamily}
               onSelectFamily={handleProviderFamilyChange}
               modelCountsByFamily={modelCountsByFamily}
               visibleFamilies={visibleProviderFamilies}
+              loading={isProviderDropdownLoading}
             />
           </div>
 

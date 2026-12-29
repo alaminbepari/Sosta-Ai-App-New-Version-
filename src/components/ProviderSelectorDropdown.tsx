@@ -16,6 +16,7 @@ interface ProviderSelectorDropdownProps {
   onSelectFamily: (family: AIProviderFamilyId) => void;
   modelCountsByFamily: Record<string, number>;
   visibleFamilies?: readonly AIProviderFamilyMeta[];
+  loading?: boolean;
 }
 
 export function ProviderSelectorDropdown({
@@ -23,6 +24,7 @@ export function ProviderSelectorDropdown({
   onSelectFamily,
   modelCountsByFamily,
   visibleFamilies = AI_PROVIDER_FAMILIES,
+  loading = false,
 }: ProviderSelectorDropdownProps) {
   const [open, setOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(0);
@@ -131,6 +133,20 @@ export function ProviderSelectorDropdown({
     }
   };
 
+  if (loading) {
+    return (
+      <div
+        aria-busy="true"
+        aria-label="Loading AI provider"
+        className="inline-flex items-center gap-2 min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-full select-none"
+      >
+        <span className="w-[18px] h-[18px] rounded-[5px] bg-[#E8E8EB] dark:bg-[#323236] animate-pulse shrink-0" />
+        <span className="w-20 h-3.5 rounded-full bg-[#E8E8EB] dark:bg-[#323236] animate-pulse" />
+        <ChevronDown className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 text-[#A1A1AA] dark:text-[#66666E]" />
+      </div>
+    );
+  }
+
   return (
     <div ref={containerRef} className="relative inline-flex min-w-0 max-w-full">
       <button
@@ -142,24 +158,26 @@ export function ProviderSelectorDropdown({
         aria-controls={open ? listboxId : undefined}
         onClick={() => setOpen((prev) => !prev)}
         onKeyDown={handleTriggerKeyDown}
-        className={`group inline-flex items-center gap-2 min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-full text-[14.5px] sm:text-[15px] font-semibold tracking-[-0.01em] text-[#0D0D0D] dark:text-[#ECECEC] transition-all duration-200 max-w-full min-w-0 cursor-pointer select-none whitespace-nowrap active:scale-[0.98] ${
+        className={`group inline-flex items-center gap-2 min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-full text-[14.5px] sm:text-[15px] font-semibold tracking-[-0.01em] text-[#0D0D0D] dark:text-[#ECECEC] transition-colors duration-150 max-w-full min-w-0 cursor-pointer select-none whitespace-nowrap active:scale-[0.98] ${
           open
             ? 'bg-[#F2F2F2] dark:bg-[#2F2F2F]'
             : 'hover:bg-[#F4F4F4] dark:hover:bg-[#2C2C2C]'
         }`}
       >
-        <ProviderBrandLogo
-          family={activeMeta.id}
-          brandingOverride={{
-            label: activeMeta.label,
-            shortLabel: activeMeta.shortLabel,
-            subtitle: activeMeta.subtitle,
-            logoUrl: activeMeta.logoUrl ?? null,
-            badgeText: activeMeta.badgeText ?? null,
-            badgeColor: activeMeta.badgeColor ?? null,
-          }}
-          size="md"
-        />
+        <span className="w-[18px] h-[18px] shrink-0 inline-flex items-center justify-center">
+          <ProviderBrandLogo
+            family={activeMeta.id}
+            brandingOverride={{
+              label: activeMeta.label,
+              shortLabel: activeMeta.shortLabel,
+              subtitle: activeMeta.subtitle,
+              logoUrl: activeMeta.logoUrl ?? null,
+              badgeText: activeMeta.badgeText ?? null,
+              badgeColor: activeMeta.badgeColor ?? null,
+            }}
+            size="md"
+          />
+        </span>
         <span className="truncate">{activeMeta.label}</span>
         <ChevronDown
           className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 text-[#737373] dark:text-[#A1A1AA] transition-transform duration-200 ease-out ${

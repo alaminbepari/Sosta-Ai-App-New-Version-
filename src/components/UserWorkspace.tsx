@@ -411,6 +411,7 @@ export function UserWorkspace({
     return parseAndroidLaunchIntent(window.location.search).sharedDraft;
   });
   const [models, setModels] = useState<AIModelRecord[]>([]);
+  const [modelsReadyForAccount, setModelsReadyForAccount] = useState<string | null>(null);
   const [publicPlans, setPublicPlans] = useState<SubscriptionPlanRecord[]>([]);
   const [publicBdtRate, setPublicBdtRate] = useState<number>(DEFAULT_MANUAL_BDT_RATE);
   const [publicPromoCampaign, setPublicPromoCampaign] = useState<PromoCampaignConfig | null>(
@@ -536,7 +537,11 @@ export function UserWorkspace({
   });
 
   const userId = user?.id ?? null;
+  const currentAccountKey = userId || 'guest';
   const userDefaultModelId = user?.defaultModelId ?? 'mdl-or-gpt6-luna';
+  const userDefaultModelIdRef = useRef<string | undefined>(user?.defaultModelId);
+  userDefaultModelIdRef.current = user?.defaultModelId;
+  const catalogRequestSeqRef = useRef(0);
 
   useEffect(() => {
     if (runtimeConfig?.promoCampaign) {
@@ -545,24 +550,37 @@ export function UserWorkspace({
   }, [runtimeConfig?.promoCampaign]);
 
   const loadModelsAndCatalog = useCallback(async () => {
+    const reqSeq = ++catalogRequestSeqRef.current;
+    const targetAccountKey = userId || 'guest';
     try {
-      const catalog = await api.getPublicCatalog();
-      setPublicPlans(catalog.plans);
-      if (typeof catalog.bdtRate === 'number' && Number.isFinite(catalog.bdtRate)) {
-        setPublicBdtRate(catalog.bdtRate);
-      }
-      if (catalog.runtimeConfig?.promoCampaign) {
-        setPublicPromoCampaign(catalog.runtimeConfig.promoCampaign);
-      }
       if (userId) {
-        const res = await api.getModels();
+        const [catalog, res] = await Promise.all([api.getPublicCatalog(), api.getModels()]);
+        if (catalogRequestSeqRef.current !== reqSeq) return;
+        setPublicPlans(catalog.plans);
+        if (typeof catalog.bdtRate === 'number' && Number.isFinite(catalog.bdtRate)) {
+          setPublicBdtRate(catalog.bdtRate);
+        }
+        if (catalog.runtimeConfig?.promoCampaign) {
+          setPublicPromoCampaign(catalog.runtimeConfig.promoCampaign);
+        }
         setModels(res.models);
-        setSelectedModelId((prev) =>
-          res.models.length > 0 && !res.models.some((m) => m.id === prev)
-            ? findDefaultChatGptModelId(res.models, user?.defaultModelId)
-            : prev
-        );
+        const preferredId = userDefaultModelIdRef.current;
+        setSelectedModelId((prev) => {
+          const candidate =
+            preferredId && res.models.some((m) => m.id === preferredId) ? preferredId : prev;
+          return findDefaultChatGptModelId(res.models, candidate);
+        });
+        setModelsReadyForAccount(targetAccountKey);
       } else {
+        const catalog = await api.getPublicCatalog();
+        if (catalogRequestSeqRef.current !== reqSeq) return;
+        setPublicPlans(catalog.plans);
+        if (typeof catalog.bdtRate === 'number' && Number.isFinite(catalog.bdtRate)) {
+          setPublicBdtRate(catalog.bdtRate);
+        }
+        if (catalog.runtimeConfig?.promoCampaign) {
+          setPublicPromoCampaign(catalog.runtimeConfig.promoCampaign);
+        }
         setModels(catalog.models);
         let savedGuestId: string | undefined;
         try {
@@ -578,9 +596,12 @@ export function UserWorkspace({
           preferredId
         );
         setSelectedModelId(guestDefault);
+        setModelsReadyForAccount(targetAccountKey);
       }
     } catch {
-      // ignore transient error
+      if (catalogRequestSeqRef.current === reqSeq) {
+        setModelsReadyForAccount(targetAccountKey);
+      }
     }
   }, [userId]);
 
@@ -722,21 +743,18 @@ export function UserWorkspace({
         .then((quota) => setGuestQuota(quota))
         .catch(() => {});
     } else {
-      setSelectedModelId((prev) => {
-        if (models.length > 0) {
-          return findDefaultChatGptModelId(models, userDefaultModelId || prev);
-        }
-        return userDefaultModelId || prev || 'mdl-or-gpt6-luna';
-      });
+      // Preserve user's saved default model ID until loadModelsAndCatalog reconciles against authenticated models
+      setSelectedModelId((prev) => userDefaultModelId || prev || 'mdl-or-gpt6-luna');
       // Clear ephemeral guest messages so authenticated chats start a fresh persisted conversation
       setMessages((prev) => (prev.some((m) => m.conversationId === 'guest') ? [] : prev));
     }
   }, [userId, userDefaultModelId]);
 
   const handleSelectModel = useCallback(
-    (nextModelId: string) => {
+    (nextModelId: string, options?: { persist?: boolean }) => {
       if (!nextModelId) return;
       setSelectedModelId(nextModelId);
+      if (options?.persist === false) return;
       if (user) {
         if (user.defaultModelId !== nextModelId) {
           onUserUpdated({ ...user, defaultModelId: nextModelId });
@@ -2478,6 +2496,7 @@ export function UserWorkspace({
                 siteName={siteName}
                 mode={lastChatMode}
                 models={models}
+                modelsReady={modelsReadyForAccount === currentAccountKey}
                 selectedModelId={selectedModelId}
                 onSelectModel={handleSelectModel}
                 conversation={activeConversation}
